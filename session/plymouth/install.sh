@@ -62,17 +62,29 @@ case " $GRUB_CMDLINE_LINUX_DEFAULT " in
     *' plymouth.ignore-serial-consoles '*) ;;
     *) GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT plymouth.ignore-serial-consoles" ;;
 esac
+# Preserve firmware graphics through the kernel handoff where supported.
+GRUB_GFXMODE="${GRUB_GFXMODE:-auto}"
+GRUB_GFXPAYLOAD_LINUX="${GRUB_GFXPAYLOAD_LINUX:-keep}"
 GRUB
     # Debian's generator can print Loading Linux/initrd even with quiet
     # on the kernel command line. Opt into its built-in quiet normal-entry
     # behavior, retaining verbose advanced/recovery entries.
     generator=/etc/grub.d/10_linux
-    if [ -f "$generator" ] && grep -qx 'quiet_boot="0"' "$generator"; then
+    if [ -f "$generator" ]; then
         install -d -m 755 /var/lib/vantage
         if [ ! -e /var/lib/vantage/10_linux.pre-quiet ]; then
             cp -p "$generator" /var/lib/vantage/10_linux.pre-quiet
         fi
-        sed -i 's/^quiet_boot="0"$/quiet_boot="1"/' "$generator"
+        # Debian also labels non-recovery entries in the advanced submenu
+        # as non-simple. Suppress routine loading echoes for those too.
+        python3 - "$generator" <<'PYGRUB'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+s = s.replace('quiet_boot="0"', 'quiet_boot="1"')
+s = s.replace('[ x"$type" != xsimple ]', '[ x"$type" = xrecovery ]')
+p.write_text(s)
+PYGRUB
         sh -n "$generator"
     fi
     update-grub

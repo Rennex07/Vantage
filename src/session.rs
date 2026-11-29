@@ -12,8 +12,7 @@ use smithay::{
         renderer::{
             Bind, Frame, Offscreen, Renderer, Texture,
             element::{
-                Element, Id, Kind,
-                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+                Element, Id,
                 utils::{Relocate, RelocateRenderElement},
             },
             gles::{
@@ -24,7 +23,7 @@ use smithay::{
             utils::draw_render_elements,
         },
     },
-    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    input::pointer::CursorImageStatus,
     reexports::{
         calloop::{
             Interest, LoopHandle, Mode, PostAction,
@@ -35,7 +34,7 @@ use smithay::{
         wayland_server::{Display, DisplayHandle},
     },
     utils::{Logical, Physical, Rectangle, Size, Transform},
-    wayland::{compositor::with_states, socket::ListeningSocketSource},
+    wayland::socket::ListeningSocketSource,
 };
 
 use crate::{
@@ -481,12 +480,11 @@ impl Scene {
         animating: bool,
     ) -> Result<SyncPoint, Box<dyn Error>> {
         // Experimental until compared against reference frames on the test VM.
-        // Avoid caching client cursor surfaces or any private desktop frame.
+        // The compositor owns the visible cursor; never retain private lock frames.
         let eligible = std::env::var_os("VANTAGE_PARTIAL_RENDER").is_some_and(|value| value == "1")
             && !animating
             && !state.lock_active()
-            && self.cursor.is_some()
-            && !matches!(state.cursor(), CursorImageStatus::Surface(_));
+            && self.cursor.is_some();
         if !eligible {
             self.invalidate_retained();
             return self.draw(
@@ -540,12 +538,8 @@ impl Scene {
             )?;
         }
         let pointer = state.pointer_location().to_i32_round();
-        let current = (!matches!(state.cursor(), CursorImageStatus::Hidden)).then(|| {
-            Rectangle::new(
-                (pointer.x, pointer.y).into(),
-                cursor_dimensions(scale).into(),
-            )
-        });
+        let current = (!matches!(state.cursor(), CursorImageStatus::Hidden))
+            .then(|| Rectangle::new((pointer.x, pointer.y).into(), cursor_dimensions().into()));
         let damage = retained.damage.regions(age, current, bounds);
         let mut frame = renderer.render(target, size, Transform::Normal)?;
         if !damage.is_empty() {
@@ -588,7 +582,7 @@ impl Scene {
             state.appearance.reduce_motion,
         )?;
         let bounds = Rectangle::from_size(size);
-        let cursor_size = cursor_dimensions(scale);
+        let cursor_size = cursor_dimensions();
         let light = state.appearance.theme.mode == ColorMode::Light;
         let lock_wallpaper = if light { 0.56 } else { 0.94 };
         let unlocking = state.unlock_amount(now);
@@ -974,29 +968,6 @@ impl Scene {
             (panel, banner)
         };
         let pointer = state.pointer_location().to_i32_round();
-        let cursor_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-            if self.cursor.is_some()
-                && let CursorImageStatus::Surface(surface) = state.cursor()
-            {
-                let hotspot = with_states(surface, |states| {
-                    states
-                        .data_map
-                        .get::<CursorImageSurfaceData>()
-                        .and_then(|data| data.lock().ok().map(|data| data.hotspot))
-                        .unwrap_or_default()
-                });
-                let origin = pointer - hotspot;
-                render_elements_from_surface_tree(
-                    renderer,
-                    surface,
-                    (origin.x, origin.y),
-                    1.0,
-                    1.0,
-                    Kind::Cursor,
-                )
-            } else {
-                Vec::new()
-            };
         if fullscreen || unlocking > 0.0 || overview > 0.0 {
             state.dock_menu = None;
         }
@@ -1339,9 +1310,7 @@ impl Scene {
             let opacity = 1.0 - f32::from(state.display_brightness) / 100.0;
             frame.draw_solid(bounds, &[bounds], [0.0, 0.0, 0.0, opacity].into())?;
         }
-        if include_cursor && !cursor_elements.is_empty() {
-            draw_render_elements(&mut frame, 1.0, &cursor_elements, &[bounds])?;
-        } else if include_cursor
+        if include_cursor
             && let Some(cursor) = &self.cursor
             && !matches!(state.cursor(), CursorImageStatus::Hidden)
         {
@@ -1566,27 +1535,28 @@ fn overview_controls_texture(
     })
 }
 
-fn cursor_dimensions(scale: f64) -> (i32, i32) {
-    ((22.0 * scale).round() as i32, (28.0 * scale).round() as i32)
+// Match the footprint of a conventional 100%-scale Windows-style arrow.
+// Shell chrome scaling is not the output's pointer scale.
+fn cursor_dimensions() -> (i32, i32) {
+    (16, 24)
 }
 
 fn load_cursor(renderer: &mut GlesRenderer) -> Result<GlesTexture, Box<dyn Error>> {
-    // Supersampled vector arrow, independent of the desktop palette.
-    theme::texture(renderer, (44, 56).into(), |ctx| {
+    theme::texture(renderer, (32, 48).into(), |ctx| {
         ctx.scale(2.0, 2.0);
-        ctx.move_to(1.0, 1.0);
-        ctx.line_to(1.0, 22.5);
-        ctx.line_to(6.7, 17.0);
-        ctx.line_to(11.3, 26.2);
-        ctx.line_to(15.1, 24.3);
-        ctx.line_to(10.5, 15.3);
-        ctx.line_to(19.8, 15.3);
+        ctx.move_to(0.8, 0.8);
+        ctx.line_to(0.8, 18.8);
+        ctx.line_to(5.3, 14.7);
+        ctx.line_to(9.0, 22.8);
+        ctx.line_to(12.2, 21.3);
+        ctx.line_to(8.5, 13.4);
+        ctx.line_to(15.1, 13.4);
         ctx.close_path();
         theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
         ctx.fill_preserve()?;
-        ctx.set_line_width(1.4);
+        ctx.set_line_width(1.0);
         ctx.set_line_join(vte4::gtk::cairo::LineJoin::Round);
-        theme::ink(ctx, (0.055, 0.065, 0.08), 1.0);
+        theme::ink(ctx, (0.06, 0.06, 0.06), 1.0);
         ctx.stroke()
     })
 }
@@ -1597,9 +1567,9 @@ mod cursor_damage_tests {
     #[test]
     fn cursor_damage_tracks_the_buffer_actually_reused() {
         let bounds = Rectangle::from_size((1920, 1080).into());
-        let a = Rectangle::new((10, 10).into(), cursor_dimensions(1.0).into());
-        let b = Rectangle::new((30, 30).into(), cursor_dimensions(1.0).into());
-        let c = Rectangle::new((1915, 1075).into(), cursor_dimensions(1.0).into());
+        let a = Rectangle::new((10, 10).into(), cursor_dimensions().into());
+        let b = Rectangle::new((30, 30).into(), cursor_dimensions().into());
+        let c = Rectangle::new((1915, 1075).into(), cursor_dimensions().into());
         let mut d = CursorDamage::default();
         assert_eq!(d.regions(1, Some(a), bounds), vec![bounds]);
         d.record(Some(a));

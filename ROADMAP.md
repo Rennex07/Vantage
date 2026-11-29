@@ -226,6 +226,19 @@ notification hit-testing uses the same size policy. A regression test was
 added for compact header hit geometry. Formatting and diff checks only;
 Linux compilation and visual verification pending (test VM powered off).
 
+### Cursor and boot handoff verification (2026-11-29)
+
+Release build passed 68 tests; both executables were installed and compared
+byte-for-byte in Vantage Test. After recovering a frozen VM by reset, the
+16x24 compositor-owned white arrow rendered intact over the desktop and
+Console. Client-specific visible cursor artwork is overridden; hidden cursor
+requests still apply. The VM-specific 1920x1080 kernel video mode and GRUB
+handoff settings produced a full-resolution Plymouth splash. GRUB syntax
+validation passed and loading Linux/initramfs messages were absent from the
+captured normal boot; the GRUB core still displayed its Booting Debian
+GNU/Linux message before Plymouth. Complete silent startup remains open.
+The resolution override is VM-local, not a fixed resolution for all hardware.
+
 ## Milestone 1 Visual identity and motion
 
 ### Design direction
