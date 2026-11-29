@@ -1315,7 +1315,7 @@ impl Scene {
             && !matches!(state.cursor(), CursorImageStatus::Hidden)
         {
             let target = Rectangle::new((pointer.x, pointer.y).into(), cursor_size.into());
-            // Sample the entire supersampled cursor, not the legacy 14x18 crop.
+            // Sample the complete native-resolution cursor.
             draw_texture(&mut frame, cursor, target, bounds)?;
         }
         let sync = frame.finish()?;
@@ -1541,29 +1541,66 @@ fn cursor_dimensions() -> (i32, i32) {
     (16, 24)
 }
 
+// Paint at the actual pointer resolution, not a scaled shell texture.
+// A black stroke behind an opaque white fill gives a stable outline even
+// against white windows, without theme-dependent tinting or downsampling.
+fn paint_cursor(ctx: &vte4::gtk::cairo::Context) -> Result<(), vte4::gtk::cairo::Error> {
+    ctx.move_to(1.0, 1.0);
+    ctx.line_to(1.0, 18.5);
+    ctx.line_to(5.5, 14.5);
+    ctx.line_to(9.1, 22.5);
+    ctx.line_to(12.0, 21.2);
+    ctx.line_to(8.5, 13.4);
+    ctx.line_to(15.0, 13.4);
+    ctx.close_path();
+    ctx.set_line_width(2.0);
+    ctx.set_line_join(vte4::gtk::cairo::LineJoin::Round);
+    ctx.set_source_rgb(0.0, 0.0, 0.0);
+    ctx.stroke_preserve()?;
+    ctx.set_source_rgb(1.0, 1.0, 1.0);
+    ctx.fill()
+}
+
 fn load_cursor(renderer: &mut GlesRenderer) -> Result<GlesTexture, Box<dyn Error>> {
-    theme::texture(renderer, (32, 48).into(), |ctx| {
-        ctx.scale(2.0, 2.0);
-        ctx.move_to(0.8, 0.8);
-        ctx.line_to(0.8, 18.8);
-        ctx.line_to(5.3, 14.7);
-        ctx.line_to(9.0, 22.8);
-        ctx.line_to(12.2, 21.3);
-        ctx.line_to(8.5, 13.4);
-        ctx.line_to(15.1, 13.4);
-        ctx.close_path();
-        theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
-        ctx.fill_preserve()?;
-        ctx.set_line_width(1.0);
-        ctx.set_line_join(vte4::gtk::cairo::LineJoin::Round);
-        theme::ink(ctx, (0.06, 0.06, 0.06), 1.0);
-        ctx.stroke()
-    })
+    theme::texture(renderer, cursor_dimensions().into(), paint_cursor)
 }
 
 #[cfg(test)]
 mod cursor_damage_tests {
     use super::*;
+    #[test]
+    fn cursor_remains_white_with_black_outline_on_both_backgrounds() {
+        use vte4::gtk::cairo::{Context, Format, ImageSurface};
+        for background in [0.0, 1.0] {
+            let mut surface = ImageSurface::create(Format::ARgb32, 16, 24).unwrap();
+            {
+                let ctx = Context::new(&surface).unwrap();
+                ctx.set_source_rgb(background, background, background);
+                ctx.paint().unwrap();
+                paint_cursor(&ctx).unwrap();
+            }
+            let stride = surface.stride() as usize;
+            let pixels = surface.data().unwrap();
+            let at = |x: usize, y: usize| {
+                u32::from_ne_bytes(
+                    pixels[y * stride + x * 4..y * stride + x * 4 + 4]
+                        .try_into()
+                        .unwrap(),
+                )
+            };
+            assert_eq!(at(3, 7), 0xffff_ffff);
+            assert_eq!(at(0, 7), 0xff00_0000);
+            assert_eq!(
+                at(15, 0),
+                if background == 0.0 {
+                    0xff00_0000
+                } else {
+                    0xffff_ffff
+                }
+            );
+        }
+    }
+
     #[test]
     fn cursor_damage_tracks_the_buffer_actually_reused() {
         let bounds = Rectangle::from_size((1920, 1080).into());
