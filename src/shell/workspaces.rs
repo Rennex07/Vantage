@@ -16,12 +16,16 @@ impl Workspaces {
         if index >= WORKSPACE_COUNT || index == self.active {
             return;
         }
-        self.slide.retarget(
-            index as f64,
-            now,
-            if animate { SWITCH } else { Duration::ZERO },
-            Ease::Smooth,
-        );
+        let target = index as f64;
+        let distance = (target - self.slide.value(now)).abs();
+        // Full workspace switches retain their normal duration. A small
+        // reversal should not spend another full 300 ms crawling back.
+        let duration = if animate {
+            SWITCH.mul_f64(distance.clamp(0.30, 1.0))
+        } else {
+            Duration::ZERO
+        };
+        self.slide.retarget(target, now, duration, Ease::Smooth);
         self.active = index;
     }
 
@@ -42,9 +46,86 @@ impl Workspaces {
     }
 }
 
+#[derive(Default)]
+pub struct Swipe {
+    delta: Option<(f64, f64)>,
+}
+impl Swipe {
+    pub fn begin(&mut self, fingers: u32, eligible: bool) {
+        self.delta = (fingers == 3 && eligible).then_some((0.0, 0.0));
+    }
+    pub fn update(&mut self, x: f64, y: f64) {
+        if let Some((dx, dy)) = &mut self.delta {
+            *dx += x;
+            *dy += y;
+        }
+    }
+    pub fn cancel(&mut self) {
+        self.delta = None;
+    }
+    pub fn end(&mut self, cancelled: bool, current: usize) -> Option<usize> {
+        let (x, y) = self.delta.take()?;
+        if cancelled
+            || !x.is_finite()
+            || !y.is_finite()
+            || x.abs() < 70.0
+            || x.abs() < y.abs() * 1.5
+        {
+            return None;
+        }
+        let next = current.checked_add_signed(if x < 0.0 { 1 } else { -1 })?;
+        (next < WORKSPACE_COUNT).then_some(next)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_finger_swipe_checks_direction_threshold_cancel_and_edges() {
+        let mut s = Swipe::default();
+        s.begin(3, true);
+        s.update(-80.0, 5.0);
+        assert_eq!(s.end(false, 0), Some(1));
+        s.begin(3, true);
+        s.update(90.0, 0.0);
+        assert_eq!(s.end(false, 1), Some(0));
+        s.begin(2, true);
+        s.update(-100.0, 0.0);
+        assert_eq!(s.end(false, 0), None);
+        s.begin(3, true);
+        s.update(-100.0, 0.0);
+        assert_eq!(s.end(true, 0), None);
+        s.begin(3, true);
+        s.update(-100.0, 100.0);
+        assert_eq!(s.end(false, 0), None);
+        s.begin(3, true);
+        s.update(-100.0, 0.0);
+        s.update(90.0, 0.0);
+        assert_eq!(s.end(false, 0), None);
+        s.begin(3, true);
+        s.update(-100.0, 0.0);
+        assert_eq!(s.end(false, 2), None);
+    }
+
+    #[test]
+    fn short_workspace_reversal_finishes_without_full_switch_delay() {
+        let start = Instant::now();
+        let mut workspaces = Workspaces::default();
+        workspaces.select(1, start, true);
+        let reversal = start + SWITCH / 5;
+        let visible = workspaces.position(reversal);
+        assert!(visible > 0.0 && visible < 0.3);
+        workspaces.select(0, reversal, true);
+        assert_eq!(workspaces.position(reversal), visible);
+        assert_eq!(
+            workspaces.position(reversal + Duration::from_millis(90)),
+            0.0
+        );
+        workspaces.finish_frame(reversal + Duration::from_millis(90));
+        assert!(!workspaces.is_animating());
+    }
 
     #[test]
     fn switching_again_continues_from_the_visible_position() {

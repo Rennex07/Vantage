@@ -20,14 +20,72 @@ use crate::{
     },
 };
 
-const DIM_AFTER_LOCK: Duration = Duration::from_secs(5);
-const DIM_AFTER_INPUT: Duration = Duration::from_secs(18);
+const DIM_AFTER_LOCK: Duration = Duration::from_secs(3);
+const DIM_AFTER_INPUT: Duration = Duration::from_secs(3);
+const DIM_AFTER_PASSWORD_INPUT: Duration = Duration::from_secs(18);
 const DIM_DURATION: Duration = Duration::from_millis(850);
 const WAKE_DURATION: Duration = Duration::from_millis(360);
 const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 const DOUBLE_CLICK_RADIUS: f64 = 16.0;
 const SIGN_DURATION: Duration = Duration::from_millis(310);
 const UNLOCK_DURATION: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LockInput {
+    Ignore,
+    Cancel,
+    WakeOnly,
+    Open,
+    Insert(char),
+    Backspace,
+    Submit,
+}
+
+fn lock_input(
+    ambient: bool,
+    signing_in: bool,
+    symbol: u32,
+    character: Option<char>,
+    shortcut: bool,
+) -> LockInput {
+    if shortcut {
+        return LockInput::Ignore;
+    }
+    if symbol == keysyms::KEY_Escape {
+        return if signing_in {
+            LockInput::Cancel
+        } else {
+            LockInput::Ignore
+        };
+    }
+    let enter = matches!(symbol, keysyms::KEY_Return | keysyms::KEY_KP_Enter);
+    let space = character == Some(' ') || symbol == keysyms::KEY_space;
+    let backspace = symbol == keysyms::KEY_BackSpace;
+    let printable = character.filter(|c| !c.is_control());
+    if !enter && !backspace && !space && printable.is_none() {
+        return LockInput::Ignore;
+    }
+    if ambient {
+        return LockInput::WakeOnly;
+    }
+    if !signing_in && (enter || space || backspace) {
+        return LockInput::Open;
+    }
+    if enter {
+        return LockInput::Submit;
+    }
+    if backspace {
+        return LockInput::Backspace;
+    }
+    printable.map_or(LockInput::Ignore, LockInput::Insert)
+}
+
+// The clock layout is fixed; four masks rotate once per minute.
+// Never alternate masks at display refresh frequency.
+fn aod_phase(elapsed: Duration) -> (i8, i8) {
+    const PHASES: [(i8, i8); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
+    PHASES[((elapsed.as_secs() / 60) % PHASES.len() as u64) as usize]
+}
 
 struct Idle {
     dim_at: Instant,
@@ -84,6 +142,7 @@ pub(super) struct Lock {
     wake_click: Option<WakeClick>,
     signing_in: bool,
     sign_motion: Animation,
+    aod_shift: (i8, i8),
     password: Password,
     user: String,
     status: SignInStatus,
@@ -105,6 +164,7 @@ impl Lock {
             wake_click: None,
             signing_in: false,
             sign_motion: Animation::default(),
+            aod_shift: (0, 0),
             password: Password::default(),
             user: vte4::gtk::glib::user_name().to_string_lossy().into_owned(),
             status: SignInStatus::Ready,
@@ -152,20 +212,26 @@ impl State {
         if !std::path::Path::new(SERVICE_PATH).is_file() {
             return Err(io::Error::new(io::ErrorKind::NotFound, SERVICE_PATH));
         }
+        self.workspace_swipe.cancel();
         self.lock.active = true;
+        self.close_event = None;
         self.notifications.borrow_mut().set_private(true);
         self.notification_hits = Default::default();
         self.lock.covered_at = None;
         self.lock.unlocked_at = None;
         self.lock.wake_click = None;
+        self.lock.aod_shift = (0, 0);
         self.lock.show_sign_in(false, Instant::now(), true);
         if self.overview.open {
             self.toggle_overview();
         }
         self.status_panel = Panel::Closed;
+        self.close_tray_menu();
         self.dock_pressed = None;
+        self.status_slider = None;
         self.dock_menu = None;
         self.minimize_motion.clear();
+        self.minimize_anchors.clear();
         self.dock_menu_press = None;
         self.dock_right_pressed = false;
         self.status_pressed = None;
@@ -227,6 +293,19 @@ impl State {
                 self.lock.idle.dim_started = true;
                 self.lock
                     .show_sign_in(false, now, self.appearance.reduce_motion);
+                self.redraw = true;
+            }
+            let phase = if self.appearance.aod_pixel_shift
+                && self.appearance.aod != Aod::Off
+                && !self.lock.signing_in
+                && self.lock.idle.amount(now, self.appearance.reduce_motion) >= 1.0
+            {
+                aod_phase(now.saturating_duration_since(self.lock.idle.dim_at))
+            } else {
+                (0, 0)
+            };
+            if self.lock.aod_shift != phase {
+                self.lock.aod_shift = phase;
                 self.redraw = true;
             }
         }
@@ -330,50 +409,63 @@ impl State {
         self.appearance.aod != Aod::Off && now >= self.lock.idle.dim_at
     }
 
-    fn wake_lock_sign_in(&mut self, now: Instant) {
-        self.lock.password.clear();
-        self.lock.status = SignInStatus::Ready;
-        self.show_lock_sign_in(now);
+    pub fn lock_raster_shift(&self) -> (i8, i8) {
+        if self.appearance.aod_pixel_shift && self.appearance.aod != Aod::Off {
+            self.lock.aod_shift
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn wake_lock_screen(&mut self, now: Instant) {
+        self.lock.wake_click = None;
+        self.lock.aod_shift = (0, 0);
+        self.lock.idle.wake(now, self.appearance.reduce_motion);
+        self.lock
+            .show_sign_in(false, now, self.appearance.reduce_motion);
+        self.redraw = true;
     }
 
     fn show_lock_sign_in(&mut self, now: Instant) {
         self.lock.wake_click = None;
+        self.lock.aod_shift = (0, 0);
         self.lock.idle.wake(now, self.appearance.reduce_motion);
+        self.lock.idle.dim_at = now + DIM_AFTER_PASSWORD_INPUT;
         self.lock
             .show_sign_in(true, now, self.appearance.reduce_motion);
         self.redraw = true;
     }
 
-    pub(super) fn lock_key(&mut self, symbol: u32, character: Option<char>) {
-        if self.lock.covered_at.is_none() {
+    pub(super) fn lock_key(&mut self, symbol: u32, character: Option<char>, shortcut: bool) {
+        if self.lock.covered_at.is_none() || self.lock.auth_job.is_some() {
             return;
         }
         let now = Instant::now();
-        if self.lock_is_ambient(now) {
-            self.wake_lock_sign_in(now);
-            return;
-        }
-        if symbol == keysyms::KEY_Escape && self.lock.auth_job.is_none() {
-            self.lock.idle.wake(now, self.appearance.reduce_motion);
-            self.lock
-                .show_sign_in(false, now, self.appearance.reduce_motion);
-            self.redraw = true;
-            return;
-        }
-
-        let was_signing_in = self.lock.signing_in;
-        self.show_lock_sign_in(now);
-        if self.lock.auth_job.is_some() {
-            return;
-        }
-        match symbol {
-            keysyms::KEY_Return | keysyms::KEY_KP_Enter if was_signing_in => self.submit_password(),
-            keysyms::KEY_BackSpace => self.lock.password.pop(),
-            _ => {
-                if let Some(character) = character.filter(|character| !character.is_control()) {
-                    self.lock.status = SignInStatus::Ready;
-                    self.lock.password.push(character);
-                }
+        match lock_input(
+            self.lock_is_ambient(now),
+            self.lock.signing_in,
+            symbol,
+            character,
+            shortcut,
+        ) {
+            LockInput::Ignore => {
+                // Caps Lock can update the existing sign-in indicator without waking AOD.
+                self.redraw |= self.lock.signing_in && symbol == keysyms::KEY_Caps_Lock;
+            }
+            LockInput::Cancel | LockInput::WakeOnly => self.wake_lock_screen(now),
+            LockInput::Open => self.show_lock_sign_in(now),
+            LockInput::Insert(character) => {
+                self.show_lock_sign_in(now);
+                self.lock.status = SignInStatus::Ready;
+                self.lock.password.push(character);
+            }
+            LockInput::Backspace => {
+                self.show_lock_sign_in(now);
+                self.lock.password.pop();
+            }
+            LockInput::Submit => {
+                self.show_lock_sign_in(now);
+                self.submit_password();
             }
         }
     }
@@ -394,13 +486,14 @@ impl State {
                 .take()
                 .is_some_and(|previous| click.follows(&previous))
             {
-                self.wake_lock_sign_in(now);
+                self.wake_lock_screen(now);
             } else {
                 self.lock.wake_click = Some(click);
             }
             return;
         }
         if self.lock.signing_in
+            && self.lock_amounts(now).2 >= 1.0
             && let Some(mode) = self.output.current_mode()
             && lockscreen::submit_contains(
                 mode.size.w,
@@ -448,6 +541,7 @@ impl State {
 
     fn unlock_session(&mut self) {
         self.lock.active = false;
+        self.last_activity = Instant::now();
         self.lock.unlocked_at = Some(Instant::now());
         self.lock.show_sign_in(false, Instant::now(), true);
         self.focus_last_window();
@@ -458,6 +552,56 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_keys_distinguish_ambient_wake_and_password_entry() {
+        assert_eq!(
+            lock_input(true, false, 97, Some('a'), false),
+            LockInput::WakeOnly
+        );
+        assert_eq!(
+            lock_input(false, false, 97, Some('a'), false),
+            LockInput::Insert('a')
+        );
+        assert_eq!(
+            lock_input(false, false, keysyms::KEY_Return, None, false),
+            LockInput::Open
+        );
+        assert_eq!(
+            lock_input(false, false, keysyms::KEY_space, Some(' '), false),
+            LockInput::Open
+        );
+        assert_eq!(
+            lock_input(false, true, keysyms::KEY_space, Some(' '), false),
+            LockInput::Insert(' ')
+        );
+        assert_eq!(
+            lock_input(false, true, keysyms::KEY_Return, None, false),
+            LockInput::Submit
+        );
+        assert_eq!(
+            lock_input(true, false, keysyms::KEY_Shift_L, None, false),
+            LockInput::Ignore
+        );
+        assert_eq!(
+            lock_input(true, false, 97, Some('a'), true),
+            LockInput::Ignore
+        );
+        assert_eq!(
+            lock_input(false, true, keysyms::KEY_Escape, None, false),
+            LockInput::Cancel
+        );
+    }
+
+    #[test]
+    fn aod_phase_is_bounded_balanced_and_changes_once_per_minute() {
+        let phases = [0, 60, 120, 180].map(|s| aod_phase(Duration::from_secs(s)));
+        assert_eq!(phases.iter().map(|p| i32::from(p.0)).sum::<i32>(), 0);
+        assert_eq!(phases.iter().map(|p| i32::from(p.1)).sum::<i32>(), 0);
+        assert_eq!(aod_phase(Duration::from_secs(59)), phases[0]);
+        assert_eq!(aod_phase(Duration::from_secs(60)), phases[1]);
+        assert_eq!(aod_phase(Duration::from_secs(240)), phases[0]);
+    }
 
     #[test]
     fn double_click_requires_close_presses_in_time_and_space() {

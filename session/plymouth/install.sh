@@ -47,9 +47,33 @@ case " $GRUB_CMDLINE_LINUX_DEFAULT " in
     *) GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT systemd.show_status=auto" ;;
 esac
 case " $GRUB_CMDLINE_LINUX_DEFAULT " in
+    *' rd.systemd.show_status='*) ;;
+    *) GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT rd.systemd.show_status=auto" ;;
+esac
+case " $GRUB_CMDLINE_LINUX_DEFAULT " in
+    *' udev.log_level='*) ;;
+    *) GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT udev.log_level=3" ;;
+esac
+case " $GRUB_CMDLINE_LINUX_DEFAULT " in
+    *' rd.udev.log_level='*) ;;
+    *) GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT rd.udev.log_level=3" ;;
+esac
+case " $GRUB_CMDLINE_LINUX_DEFAULT " in
     *' plymouth.ignore-serial-consoles '*) ;;
     *) GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT plymouth.ignore-serial-consoles" ;;
 esac
 GRUB
+    # Debian's generator can print Loading Linux/initrd even with quiet
+    # on the kernel command line. Opt into its built-in quiet normal-entry
+    # behavior, retaining verbose advanced/recovery entries.
+    generator=/etc/grub.d/10_linux
+    if [ -f "$generator" ] && grep -qx 'quiet_boot="0"' "$generator"; then
+        install -d -m 755 /var/lib/vantage
+        if [ ! -e /var/lib/vantage/10_linux.pre-quiet ]; then
+            cp -p "$generator" /var/lib/vantage/10_linux.pre-quiet
+        fi
+        sed -i 's/^quiet_boot="0"$/quiet_boot="1"/' "$generator"
+        sh -n "$generator"
+    fi
     update-grub
 fi

@@ -10,10 +10,11 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Frame, ImportMem, Renderer, Texture,
+            Bind, Frame, Offscreen, Renderer, Texture,
             element::{
-                Kind,
+                Element, Id, Kind,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+                utils::{Relocate, RelocateRenderElement},
             },
             gles::{
                 GlesFrame, GlesPixelProgram, GlesRenderer, GlesTarget, GlesTexture, Uniform,
@@ -43,7 +44,7 @@ use crate::{
     shell::{
         dock::{Dock, DockFrame},
         glass::{FrostedWindow, Glass, GlassStyle},
-        launch::{self, App, Target},
+        launch::{self, Target},
         lockscreen::LockScreen,
         notifications as notification_ui,
         status::{self, Panel, StatusBar},
@@ -51,7 +52,7 @@ use crate::{
         timeline::{Animation, Ease, progress},
     },
     wallpaper::{self, Wallpaper},
-    wayland::{ClientState, State, overview},
+    wayland::{ClientState, State, WindowScene, overview},
 };
 
 type OverviewStyle = (crate::palette::Theme, usize, [usize; 3]);
@@ -150,8 +151,110 @@ impl PanelMotion {
     }
 }
 
+// Only cursor-only frames use this fast path. The retained base excludes the
+// cursor and is discarded on lock, modeset, animation or any uncertain draw.
+#[derive(Default)]
+struct CursorDamage {
+    previous: std::collections::VecDeque<Option<Rectangle<i32, Physical>>>,
+}
+impl CursorDamage {
+    fn regions(
+        &self,
+        age: u8,
+        current: Option<Rectangle<i32, Physical>>,
+        bounds: Rectangle<i32, Physical>,
+    ) -> Vec<Rectangle<i32, Physical>> {
+        let Some(old) = age
+            .checked_sub(1)
+            .and_then(|index| self.previous.get(index as usize))
+        else {
+            return vec![bounds];
+        };
+        [*old, current]
+            .into_iter()
+            .flatten()
+            .filter_map(|rect| rect.intersection(bounds))
+            .collect()
+    }
+    fn record(&mut self, current: Option<Rectangle<i32, Physical>>) {
+        self.previous.push_front(current);
+        self.previous.truncate(8);
+    }
+}
+
+struct RetainedScene {
+    base: GlesTexture,
+    damage: CursorDamage,
+}
+
+// One bounded GPU-owned snapshot, never a client buffer or a composite
+// containing other applications. A closing texture is not an input target.
+struct CloseSnapshot {
+    id: Id,
+    workspace: usize,
+    bounds: Rectangle<i32, Physical>,
+    texture: GlesTexture,
+    dependencies: Vec<(Id, u64, Rectangle<i32, Physical>)>,
+    captured: Instant,
+    theme: crate::palette::Theme,
+}
+
+struct ClosingWindow {
+    snapshot: CloseSnapshot,
+    started: Instant,
+}
+
+fn capture_closing_window(
+    renderer: &mut GlesRenderer,
+    windows: &WindowScene,
+    bounds: Rectangle<i32, Physical>,
+    reuse: Option<GlesTexture>,
+    frost: Option<crate::palette::Theme>,
+) -> Result<GlesTexture, Box<dyn Error>> {
+    let candidate = windows
+        .close_candidate
+        .as_ref()
+        .ok_or("Missing window snapshot candidate")?;
+    let local = Rectangle::from_size(bounds.size);
+    let mut texture = match reuse {
+        Some(texture) if texture.size().w == bounds.size.w && texture.size().h == bounds.size.h => {
+            texture
+        }
+        _ => renderer.create_buffer(Fourcc::Abgr8888, (bounds.size.w, bounds.size.h).into())?,
+    };
+    let elements: Vec<_> = windows.elements[..candidate.count]
+        .iter()
+        .map(|element| {
+            RelocateRenderElement::from_element(
+                element,
+                (-bounds.loc.x, -bounds.loc.y),
+                Relocate::Relative,
+            )
+        })
+        .collect();
+    {
+        let mut target = renderer.bind(&mut texture)?;
+        let mut frame = renderer.render(&mut target, bounds.size, Transform::Normal)?;
+        frame.clear([0.0, 0.0, 0.0, 0.0].into(), &[local])?;
+        // Frost is approximated by the current theme surface; do not bake
+        // other applications or wallpaper into a snapshot.
+        if let Some(theme) = frost {
+            let (r, g, b) = theme.colors().surface;
+            frame.draw_solid(local, &[local], [r as f32, g as f32, b as f32, 1.0].into())?;
+        }
+        draw_render_elements(&mut frame, 1.0, &elements, &[local])?;
+        let _ = frame.finish()?;
+    }
+    Ok(texture)
+}
+
 pub struct Scene {
     wallpaper: Wallpaper,
+    retained: Option<RetainedScene>,
+    close_snapshot: Option<CloseSnapshot>,
+    closing: Option<ClosingWindow>,
+    snapshot_failed: bool,
+    snapshot_output: Option<Size<i32, Physical>>,
     glass: Option<Glass>,
     glass_failed: bool,
     lock_blur_failed: bool,
@@ -187,6 +290,11 @@ impl Scene {
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             wallpaper: Wallpaper::new(renderer)?,
+            retained: None,
+            close_snapshot: None,
+            closing: None,
+            snapshot_failed: false,
+            snapshot_output: None,
             glass: (!safe_graphics)
                 .then(|| Glass::new(renderer))
                 .and_then(|result| {
@@ -209,7 +317,11 @@ impl Scene {
             cursor: draw_cursor.then(|| load_cursor(renderer)).transpose()?,
             launch_card: renderer.compile_custom_pixel_shader(
                 include_str!("shell/launch.frag"),
-                &[UniformName::new("accent", UniformType::_3f)],
+                &[
+                    UniformName::new("accent", UniformType::_3f),
+                    UniformName::new("surface", UniformType::_3f),
+                    UniformName::new("raised", UniformType::_3f),
+                ],
             )?,
             notice: None,
             notification_panel: None,
@@ -228,6 +340,7 @@ impl Scene {
             state.lock_animating(now) || self.wallpaper.animating(now)
         } else {
             self.dock.is_animating()
+                || self.closing.is_some()
                 || state.workspaces.is_animating()
                 || state.windows_are_opening()
                 || state.shell_is_animating()
@@ -241,6 +354,221 @@ impl Scene {
         }
     }
 
+    pub fn invalidate_window_snapshots(&mut self) {
+        self.close_snapshot = None;
+        self.closing = None;
+    }
+
+    fn update_closing_window(
+        &mut self,
+        state: &mut State,
+        renderer: &mut GlesRenderer,
+        windows: &WindowScene,
+        bounds: Rectangle<i32, Physical>,
+        now: Instant,
+        eligible: bool,
+    ) {
+        let close = state.close_event.take();
+        if self.snapshot_output != Some(bounds.size) {
+            self.invalidate_window_snapshots();
+            self.snapshot_output = Some(bounds.size);
+        }
+        if !eligible || self.snapshot_failed {
+            self.invalidate_window_snapshots();
+            return;
+        }
+        if self.closing.as_ref().is_some_and(|closing| {
+            closing.snapshot.workspace != state.workspaces.active
+                || now.saturating_duration_since(closing.started)
+                    >= crate::shell::motion::CLOSE_DURATION
+        }) {
+            self.closing = None;
+        }
+        if let Some((id, workspace, event_time)) = close {
+            // Do not replay an old event or animate a still-mapped/remapped window.
+            if now.saturating_duration_since(event_time) <= Duration::from_millis(250)
+                && windows
+                    .close_candidate
+                    .as_ref()
+                    .is_none_or(|candidate| candidate.id != id)
+                && self
+                    .close_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.id == id && snapshot.workspace == workspace)
+            {
+                let snapshot = self.close_snapshot.take().unwrap();
+                self.closing = Some(ClosingWindow {
+                    snapshot,
+                    started: now,
+                });
+            }
+        }
+        if self.closing.is_some() {
+            return;
+        }
+        let Some(candidate) = windows.close_candidate.as_ref() else {
+            self.close_snapshot = None;
+            return;
+        };
+        let Some(rect) = candidate.bounds.intersection(bounds) else {
+            self.close_snapshot = None;
+            return;
+        };
+        // Bound snapshot memory to 16 MiB of RGBA pixels. Skip large surfaces.
+        if i64::from(rect.size.w) * i64::from(rect.size.h) > 4_194_304 {
+            self.close_snapshot = None;
+            return;
+        }
+        let theme = state.appearance.theme;
+        let dependencies: Vec<_> = windows.elements[..candidate.count]
+            .iter()
+            .map(|element| {
+                (
+                    element.id().clone(),
+                    state
+                        .surface_epochs
+                        .get(element.id())
+                        .copied()
+                        .unwrap_or(state.surface_epoch),
+                    element.geometry(1.0.into()),
+                )
+            })
+            .collect();
+        if self.close_snapshot.as_ref().is_some_and(|old| {
+            old.id == candidate.id
+                && old.workspace == candidate.workspace
+                && old.bounds == rect
+                && old.theme == theme
+                && (old.dependencies == dependencies
+                    || now.saturating_duration_since(old.captured) < Duration::from_millis(90))
+        }) {
+            return;
+        }
+        let reuse = self.close_snapshot.take().map(|old| old.texture);
+        match capture_closing_window(renderer, windows, rect, reuse, candidate.frost) {
+            Ok(texture) => {
+                self.close_snapshot = Some(CloseSnapshot {
+                    id: candidate.id.clone(),
+                    workspace: candidate.workspace,
+                    bounds: rect,
+                    texture,
+                    dependencies,
+                    captured: now,
+                    theme,
+                })
+            }
+            Err(error) => {
+                eprintln!("Disabling window close snapshots after capture failed: {error}");
+                self.snapshot_failed = true;
+                self.invalidate_window_snapshots();
+            }
+        }
+    }
+
+    pub fn invalidate_retained(&mut self) {
+        self.retained = None;
+    }
+
+    pub fn draw_native(
+        &mut self,
+        state: &mut State,
+        renderer: &mut GlesRenderer,
+        target: &mut GlesTarget<'_>,
+        size: Size<i32, Physical>,
+        scale: f64,
+        age: u8,
+        cursor_only: bool,
+        animating: bool,
+    ) -> Result<SyncPoint, Box<dyn Error>> {
+        // Experimental until compared against reference frames on the test VM.
+        // Avoid caching client cursor surfaces or any private desktop frame.
+        let eligible = std::env::var_os("VANTAGE_PARTIAL_RENDER").is_some_and(|value| value == "1")
+            && !animating
+            && !state.lock_active()
+            && self.cursor.is_some()
+            && !matches!(state.cursor(), CursorImageStatus::Surface(_));
+        if !eligible {
+            self.invalidate_retained();
+            return self.draw(
+                state,
+                renderer,
+                target,
+                size,
+                Transform::Normal,
+                scale,
+                true,
+            );
+        }
+        let bounds = Rectangle::from_size(size);
+        let mut retained = match self.retained.take() {
+            Some(retained)
+                if retained.base.size().w == size.w && retained.base.size().h == size.h =>
+            {
+                retained
+            }
+            _ => match renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into()) {
+                Ok(base) => RetainedScene {
+                    base,
+                    damage: CursorDamage::default(),
+                },
+                Err(error) => {
+                    eprintln!("Partial rendering unavailable: {error}");
+                    return self.draw(
+                        state,
+                        renderer,
+                        target,
+                        size,
+                        Transform::Normal,
+                        scale,
+                        true,
+                    );
+                }
+            },
+        };
+        let reuse = cursor_only && !retained.damage.previous.is_empty();
+        if !reuse {
+            retained.damage.previous.clear();
+            let mut offscreen = renderer.bind(&mut retained.base)?;
+            let _ = self.draw(
+                state,
+                renderer,
+                &mut offscreen,
+                size,
+                Transform::Normal,
+                scale,
+                false,
+            )?;
+        }
+        let pointer = state.pointer_location().to_i32_round();
+        let current = (!matches!(state.cursor(), CursorImageStatus::Hidden)).then(|| {
+            Rectangle::new(
+                (pointer.x, pointer.y).into(),
+                cursor_dimensions(scale).into(),
+            )
+        });
+        let damage = retained.damage.regions(age, current, bounds);
+        let mut frame = renderer.render(target, size, Transform::Normal)?;
+        if !damage.is_empty() {
+            Frame::render_texture_from_to(
+                &mut frame,
+                &retained.base,
+                Rectangle::from_size(retained.base.size().to_f64()),
+                bounds,
+                &damage,
+                &[],
+                Transform::Normal,
+                1.0,
+            )?;
+            if let (Some(rect), Some(cursor)) = (current, self.cursor.as_ref()) {
+                draw_texture(&mut frame, cursor, rect, bounds)?;
+            }
+        }
+        let sync = frame.finish()?;
+        retained.damage.record(current);
+        self.retained = Some(retained);
+        Ok(sync)
+    }
+
     pub fn draw(
         &mut self,
         state: &mut State,
@@ -249,6 +577,7 @@ impl Scene {
         size: Size<i32, Physical>,
         transform: Transform,
         scale: f64,
+        include_cursor: bool,
     ) -> Result<SyncPoint, Box<dyn Error>> {
         let now = Instant::now();
         let wallpaper = self.wallpaper.texture(
@@ -259,7 +588,7 @@ impl Scene {
             state.appearance.reduce_motion,
         )?;
         let bounds = Rectangle::from_size(size);
-        let cursor_size = ((14.0 * scale).round() as i32, (18.0 * scale).round() as i32);
+        let cursor_size = cursor_dimensions(scale);
         let light = state.appearance.theme.mode == ColorMode::Light;
         let lock_wallpaper = if light { 0.56 } else { 0.94 };
         let unlocking = state.unlock_amount(now);
@@ -288,6 +617,9 @@ impl Scene {
             None
         };
         if state.lock_active() {
+            state.close_event = None;
+            self.invalidate_window_snapshots();
+            self.dock.reset_motion();
             if let Some(glass) = &mut self.glass {
                 glass.invalidate_backdrop();
             }
@@ -307,7 +639,7 @@ impl Scene {
             };
             let clock = self
                 .lockscreen
-                .clock(renderer, size, &state.status)?
+                .clock(renderer, size, &state.status, state.lock_raster_shift())?
                 .clone();
             let clock_alpha = reveal * (1.0 - sign);
             let hint_alpha = clock_alpha * (1.0 - dim);
@@ -429,7 +761,20 @@ impl Scene {
         let panel_amount =
             self.panel_motion
                 .amount(state.status_panel, now, state.appearance.reduce_motion);
-        let mut panel_bounds = status::panel_bounds(size, top, self.panel_motion.visible);
+        let mut panel_bounds = if self.panel_motion.visible == Panel::Notifications {
+            let center = state.notifications.borrow();
+            let page = state.notification_page.min(center.pages() - 1);
+            status::panel_bounds_for_size(
+                size,
+                top,
+                notification_ui::panel_size(
+                    center.visible(page).next().is_none(),
+                    center.any_muted(),
+                ),
+            )
+        } else {
+            status::panel_bounds(size, top, self.panel_motion.visible)
+        };
         panel_bounds.loc.y -= ((1.0 - panel_amount) * 8.0).round() as i32;
         state.status_hits = Some((
             if fullscreen {
@@ -448,6 +793,12 @@ impl Scene {
             theme: state.appearance.theme,
             solid,
             status: state.status.clone(),
+            controls: state.control_snapshot.clone(),
+            brightness: state.display_brightness,
+            slider_preview: state.status_slider,
+            tray_request: state.tray_request,
+            tray_path: state.tray_path.clone(),
+            tray_page: state.tray_page,
             panel: state.status_panel,
             workspace: state.workspaces.active,
             hovered: state.status_hovered,
@@ -472,6 +823,15 @@ impl Scene {
         if appearance_amount >= 1.0 {
             self.previous_bar = None;
         }
+        let mut windows = state.window_elements(renderer, position, now);
+        let close_eligible = !state.notifications_private(now)
+            && !state.appearance.reduce_motion
+            && !fullscreen
+            && overview == 0.0
+            && !state.workspaces.is_animating()
+            && panel_amount == 0.0
+            && state.dock_menu.is_none();
+        self.update_closing_window(state, renderer, &windows, bounds, now, close_eligible);
         let notice = if let Some((name, message, _)) = &state.notice {
             if !self
                 .notice
@@ -488,7 +848,6 @@ impl Scene {
         } else {
             None
         };
-        let mut windows = state.window_elements(renderer, position, now);
         if panel_amount > 0.0
             && !solid
             && !fullscreen
@@ -520,6 +879,7 @@ impl Scene {
                     theme,
                     wallpaper_moving: self.wallpaper.animating(now),
                     surface_epoch: state.surface_epoch,
+                    surface_epochs: &state.surface_epochs,
                 },
             ) {
                 Ok(texture) => Some(texture),
@@ -756,6 +1116,30 @@ impl Scene {
                 draw_render_elements(&mut frame, 1.0, &windows.elements, &[bounds])?;
             }
         }
+        if let Some(closing) = &self.closing {
+            let original = Rectangle::new(
+                (
+                    f64::from(closing.snapshot.bounds.loc.x),
+                    f64::from(closing.snapshot.bounds.loc.y),
+                )
+                    .into(),
+                (
+                    f64::from(closing.snapshot.bounds.size.w),
+                    f64::from(closing.snapshot.bounds.size.h),
+                )
+                    .into(),
+            );
+            let pose = crate::shell::motion::closing_pose(original, closing.started, now);
+            if pose.opacity > 0.0 {
+                draw_texture_with_opacity(
+                    &mut frame,
+                    &closing.snapshot.texture,
+                    pose.rect.to_i32_round().to_physical(1),
+                    bounds,
+                    pose.opacity,
+                )?;
+            }
+        }
         if overview >= 0.92 {
             for (index, card) in overview_cards.iter().enumerate() {
                 let thumbnail = card.thumbnail.to_i32_round().to_physical(1);
@@ -807,12 +1191,19 @@ impl Scene {
                 overview::controls_bounds((size.w, size.h).into(), top.size.h).to_physical(1);
             draw_texture_with_opacity(&mut frame, controls, rect, bounds, overview as f32)?;
         }
-        for (app, rect, alpha) in state
+        for (_app, rect, alpha) in state
             .launch_tiles(now)
             .chain(state.opening_tiles(position, now))
             .filter(|_| overview == 0.0 && !fullscreen)
         {
-            draw_launch_card(&mut frame, &self.launch_card, bounds, app, rect, alpha)?;
+            draw_launch_card(
+                &mut frame,
+                &self.launch_card,
+                bounds,
+                theme.colors(),
+                rect,
+                alpha,
+            )?;
         }
         if let Some(area) = state.snap_preview() {
             frame.draw_solid(
@@ -854,8 +1245,11 @@ impl Scene {
             )?;
         }
         if let Some(banner) = banner {
-            let width = banner.size().w.min((size.w - 16).max(1));
-            let height = (banner.size().h * width / banner.size().w).max(1);
+            let (w, h) = notification_ui::BANNER_SIZE;
+            let scale = (f64::from(top.size.h) / status::BAR_HEIGHT)
+                .min(f64::from((size.w - 16).max(1)) / f64::from(w));
+            let width = (f64::from(w) * scale).round().max(1.0) as i32;
+            let height = (f64::from(h) * scale).round().max(1.0) as i32;
             let position = Rectangle::new(
                 ((size.w - width - 8).max(0), top.size.h + 8).into(),
                 (width, height).into(),
@@ -945,24 +1339,15 @@ impl Scene {
             let opacity = 1.0 - f32::from(state.display_brightness) / 100.0;
             frame.draw_solid(bounds, &[bounds], [0.0, 0.0, 0.0, opacity].into())?;
         }
-        if !cursor_elements.is_empty() {
+        if include_cursor && !cursor_elements.is_empty() {
             draw_render_elements(&mut frame, 1.0, &cursor_elements, &[bounds])?;
-        } else if let Some(cursor) = &self.cursor
+        } else if include_cursor
+            && let Some(cursor) = &self.cursor
             && !matches!(state.cursor(), CursorImageStatus::Hidden)
         {
             let target = Rectangle::new((pointer.x, pointer.y).into(), cursor_size.into());
-            if let Some(visible) = target.intersection(bounds) {
-                Frame::render_texture_from_to(
-                    &mut frame,
-                    cursor,
-                    Rectangle::from_size((14.0, 18.0).into()),
-                    target,
-                    &[Rectangle::from_size(visible.size)],
-                    &[],
-                    Transform::Normal,
-                    1.0,
-                )?;
-            }
+            // Sample the entire supersampled cursor, not the legacy 14x18 crop.
+            draw_texture(&mut frame, cursor, target, bounds)?;
         }
         let sync = frame.finish()?;
         self.dock.finish_frame(now);
@@ -1060,7 +1445,7 @@ fn draw_launch_card(
     frame: &mut GlesFrame<'_, '_>,
     program: &GlesPixelProgram,
     bounds: Rectangle<i32, Physical>,
-    app: App,
+    colors: crate::palette::Palette,
     rect: Rectangle<f64, Logical>,
     opacity: f32,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
@@ -1069,8 +1454,7 @@ fn draw_launch_card(
         (rect.size.w.round() as i32, rect.size.h.round() as i32).into(),
     );
     if let Some(visible) = rect.intersection(bounds) {
-        use crate::shell::theme::{AMBER, BLUE};
-        let (r, g, b) = if app == App::Console { BLUE } else { AMBER };
+        let rgb = |(r, g, b): crate::palette::Color| (r as f32, g as f32, b as f32);
         let size = (rect.size.w, rect.size.h).into();
         frame.render_pixel_shader_to(
             program,
@@ -1079,7 +1463,11 @@ fn draw_launch_card(
             size,
             Some(&[Rectangle::new(visible.loc - rect.loc, visible.size)]),
             opacity,
-            &[Uniform::new("accent", (r as f32, g as f32, b as f32))],
+            &[
+                Uniform::new("accent", rgb(colors.accent)),
+                Uniform::new("surface", rgb(colors.surface)),
+                Uniform::new("raised", rgb(colors.raised)),
+            ],
         )?;
     }
     Ok(())
@@ -1178,37 +1566,50 @@ fn overview_controls_texture(
     })
 }
 
-fn load_cursor(
-    renderer: &mut GlesRenderer,
-) -> Result<GlesTexture, smithay::backend::renderer::gles::GlesError> {
-    let pixels = [
-        "#             ",
-        "##            ",
-        "#+#           ",
-        "#++#          ",
-        "#+++#         ",
-        "#++++#        ",
-        "#+++++#       ",
-        "#++++++#      ",
-        "#+++++++#     ",
-        "#++++++++#    ",
-        "#+++++++++#   ",
-        "#++++++#####  ",
-        "#++#++#       ",
-        "#+# #++#      ",
-        "##  #++#      ",
-        "#    #++#     ",
-        "     #++#     ",
-        "      ##      ",
-    ];
-    let rgba: Vec<_> = pixels
-        .iter()
-        .flat_map(|row| row.bytes())
-        .flat_map(|pixel| match pixel {
-            b'#' => [18, 22, 28, 255],
-            b'+' => [245, 248, 252, 255],
-            _ => [0, 0, 0, 0],
-        })
-        .collect();
-    renderer.import_memory(&rgba, Fourcc::Abgr8888, (14, 18).into(), false)
+fn cursor_dimensions(scale: f64) -> (i32, i32) {
+    ((22.0 * scale).round() as i32, (28.0 * scale).round() as i32)
+}
+
+fn load_cursor(renderer: &mut GlesRenderer) -> Result<GlesTexture, Box<dyn Error>> {
+    // Supersampled vector arrow, independent of the desktop palette.
+    theme::texture(renderer, (44, 56).into(), |ctx| {
+        ctx.scale(2.0, 2.0);
+        ctx.move_to(1.0, 1.0);
+        ctx.line_to(1.0, 22.5);
+        ctx.line_to(6.7, 17.0);
+        ctx.line_to(11.3, 26.2);
+        ctx.line_to(15.1, 24.3);
+        ctx.line_to(10.5, 15.3);
+        ctx.line_to(19.8, 15.3);
+        ctx.close_path();
+        theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
+        ctx.fill_preserve()?;
+        ctx.set_line_width(1.4);
+        ctx.set_line_join(vte4::gtk::cairo::LineJoin::Round);
+        theme::ink(ctx, (0.055, 0.065, 0.08), 1.0);
+        ctx.stroke()
+    })
+}
+
+#[cfg(test)]
+mod cursor_damage_tests {
+    use super::*;
+    #[test]
+    fn cursor_damage_tracks_the_buffer_actually_reused() {
+        let bounds = Rectangle::from_size((1920, 1080).into());
+        let a = Rectangle::new((10, 10).into(), cursor_dimensions(1.0).into());
+        let b = Rectangle::new((30, 30).into(), cursor_dimensions(1.0).into());
+        let c = Rectangle::new((1915, 1075).into(), cursor_dimensions(1.0).into());
+        let mut d = CursorDamage::default();
+        assert_eq!(d.regions(1, Some(a), bounds), vec![bounds]);
+        d.record(Some(a));
+        d.record(Some(b));
+        assert_eq!(
+            d.regions(1, Some(c), bounds),
+            vec![b, Rectangle::new((1915, 1075).into(), (5, 5).into())]
+        );
+        assert_eq!(d.regions(2, None, bounds), vec![a]);
+        assert_eq!(d.regions(0, Some(c), bounds), vec![bounds]);
+        assert_eq!(d.regions(3, Some(c), bounds), vec![bounds]);
+    }
 }

@@ -12,7 +12,9 @@ use smithay::{
             Fourcc,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
-        drm::{DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, GbmBufferedSurface},
+        drm::{
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmEventTime, GbmBufferedSurface,
+        },
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
@@ -33,10 +35,11 @@ use smithay::{
         input::Libinput,
         rustix::fs::OFlags,
     },
-    utils::{DeviceFd, Transform},
+    utils::DeviceFd,
 };
 
 use crate::{
+    display_control::{self, ModeKey, Request},
     frame_metrics::FrameMetrics,
     graphics::Profile,
     session::{Scene, Server},
@@ -103,6 +106,7 @@ pub fn run() -> Result<()> {
     )?;
     state.advertise_dmabuf(&kms.renderer);
     state.native_session = true;
+    state.controls = Some(crate::system_controls::Controls::start());
     match crate::notification_bus::Service::start(state.notifications.clone()) {
         Ok(service) => {
             state.notifications_available = true;
@@ -130,6 +134,13 @@ pub fn run() -> Result<()> {
     };
     let _services = crate::desktop::Services::start(&server.socket, x11.as_ref());
     let metrics = FrameMetrics::new("native DRM", Some(Mode::from(kms.mode).refresh));
+    let display_control = match display_control::Server::new(&server.socket) {
+        Ok(control) => Some(control),
+        Err(error) => {
+            eprintln!("Live display controls unavailable: {error}");
+            None
+        }
+    };
     let mut native = Native {
         kms,
         state,
@@ -138,20 +149,55 @@ pub fn run() -> Result<()> {
         metrics,
         pending_flip: false,
         pending_lock_frame: false,
+        display_control,
+        mode_preview: None,
+        mode_preview_presented: false,
         x11,
         error: None,
     };
+    native.publish_display("Choose a supported display mode.");
+    let display_interval = std::time::Duration::from_millis(200);
+    handle.insert_source(
+        Timer::from_duration(display_interval),
+        move |_, _, native| {
+            if let Err(error) = native.update_display() {
+                native.error = Some(error);
+            }
+            TimeoutAction::ToDuration(display_interval)
+        },
+    )?;
     handle.insert_source(drm_events, |event, metadata, native| match event {
         DrmEvent::VBlank(crtc) if crtc == native.kms.scanout.crtc() && native.pending_flip => {
             native.pending_flip = false;
             match native.kms.scanout.frame_submitted() {
                 Ok(Some(())) => {
+                    if native.mode_preview.is_some()
+                        && native.kms.scanout.current_mode() == native.kms.mode
+                    {
+                        native.mode_preview_presented = true;
+                    }
+                    let now = Instant::now();
+                    let monotonic_now: std::time::Duration =
+                        smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+                            .now()
+                            .into();
+                    let flip = metadata.as_ref().and_then(|m| match &m.time {
+                        DrmEventTime::Monotonic(stamp)
+                            if !stamp.is_zero() && *stamp <= monotonic_now =>
+                        {
+                            Some(*stamp)
+                        }
+                        _ => None,
+                    });
+                    let presented = flip
+                        .and_then(|stamp| now.checked_sub(monotonic_now - stamp))
+                        .unwrap_or(now);
                     native
                         .state
-                        .frame_presented(Instant::now(), native.pending_lock_frame);
+                        .frame_presented(presented, native.pending_lock_frame, flip);
                     native
                         .metrics
-                        .presented(metadata.as_ref().map(|m| m.sequence as u32));
+                        .presented(metadata.as_ref().map(|m| m.sequence as u32), flip);
                 }
                 Ok(None) => native.metrics.cancel_pending(),
                 Err(error) => native.error = Some(error.into()),
@@ -224,12 +270,27 @@ pub fn run() -> Result<()> {
                 .metrics
                 .animation_frame(animating && native.session.is_active());
         }
-        if native.session.is_active() && !native.pending_flip && (native.state.redraw || animating)
+        if native.session.is_active()
+            && !native.pending_flip
+            && (native.state.redraw || native.state.cursor_redraw || animating)
         {
+            let cursor_only = native.state.cursor_redraw && !native.state.redraw && !animating;
             native.state.redraw = false;
+            native.state.cursor_redraw = false;
             native.pending_lock_frame = native.state.lock_active();
-            native.kms.draw(&mut native.state, &mut native.metrics)?;
-            native.pending_flip = true;
+            match native.kms.draw(
+                &mut native.state,
+                &mut native.metrics,
+                cursor_only,
+                animating,
+            ) {
+                Ok(()) => native.pending_flip = true,
+                Err(error) if native.mode_preview.is_some() => {
+                    eprintln!("Preview frame failed: {error}");
+                    native.revert_display("Preview failed; restored previous mode.")?;
+                }
+                Err(error) => return Err(error),
+            }
         }
         // Page flips pace animation and coalesce bursts of client or input activity.
         event_loop.dispatch(None, &mut native)?;
@@ -245,6 +306,9 @@ struct Native {
     metrics: FrameMetrics,
     pending_flip: bool,
     pending_lock_frame: bool,
+    display_control: Option<display_control::Server>,
+    mode_preview: Option<(DrmMode, Instant)>,
+    mode_preview_presented: bool,
     x11: Option<crate::desktop::x11::X11>,
     error: Option<Box<dyn Error>>,
 }
@@ -256,9 +320,119 @@ impl AsMut<State> for Native {
 }
 
 impl Native {
+    fn publish_display(&self, notice: &str) {
+        if let Some(control) = &self.display_control {
+            let modes = self
+                .kms
+                .modes
+                .iter()
+                .copied()
+                .map(mode_key)
+                .collect::<Vec<_>>();
+            if let Err(error) = control.publish(
+                &modes,
+                mode_key(self.kms.mode),
+                self.mode_preview.is_some(),
+                notice,
+            ) {
+                eprintln!("Could not publish display state: {error}");
+            }
+        }
+    }
+    fn change_display(&mut self, mode: DrmMode) -> Result<()> {
+        self.kms.scene.invalidate_retained();
+        self.kms.scene.invalidate_window_snapshots();
+        self.kms.scanout.use_mode(mode)?;
+        self.kms.mode = mode;
+        let output = Mode::from(mode);
+        self.state.resize_output(output.size, output.refresh);
+        self.metrics = FrameMetrics::new("native DRM", Some(output.refresh));
+        self.state.redraw = true;
+        Ok(())
+    }
+    fn revert_display(&mut self, notice: &str) -> Result<()> {
+        if let Some((mode, _)) = self.mode_preview {
+            self.change_display(mode)?;
+            self.mode_preview = None;
+            self.mode_preview_presented = false;
+            self.publish_display(notice);
+        }
+        Ok(())
+    }
+    fn update_display(&mut self) -> Result<()> {
+        if !self.session.is_active() || self.pending_flip {
+            return Ok(());
+        }
+        let private = self.state.notifications_private(Instant::now());
+        if self
+            .mode_preview
+            .is_some_and(|(_, deadline)| Instant::now() >= deadline || private)
+        {
+            self.revert_display("Previous mode restored.")?;
+        }
+        let Some(request) = self
+            .display_control
+            .as_ref()
+            .and_then(|control| control.receive())
+        else {
+            return Ok(());
+        };
+        if private {
+            return Ok(());
+        }
+        match request {
+            Request::Preview(key) if self.mode_preview.is_none() => {
+                let Some(mode) = self
+                    .kms
+                    .modes
+                    .iter()
+                    .copied()
+                    .find(|mode| mode_key(*mode) == key)
+                else {
+                    self.publish_display("Unsupported display mode.");
+                    return Ok(());
+                };
+                if mode == self.kms.mode {
+                    self.publish_display("This mode is already selected.");
+                    return Ok(());
+                }
+                let previous = self.kms.mode;
+                match self.change_display(mode) {
+                    Ok(()) => {
+                        self.mode_preview_presented = false;
+                        self.mode_preview = Some((
+                            previous,
+                            Instant::now()
+                                + std::time::Duration::from_secs(display_control::PREVIEW_SECONDS),
+                        ));
+                        self.publish_display(
+                            "Preview: keep this mode within 15 seconds, or it will revert.",
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!("Mode rejected: {error}");
+                        self.publish_display("Display mode change rejected.");
+                    }
+                }
+            }
+            Request::Keep
+                if self.mode_preview.is_some()
+                    && self.mode_preview_presented
+                    && self.kms.scanout.current_mode() == self.kms.mode =>
+            {
+                self.mode_preview = None;
+                self.mode_preview_presented = false;
+                self.publish_display("Mode kept for this session.");
+            }
+            Request::Revert => self.revert_display("Previous mode restored.")?,
+            _ => {}
+        }
+        Ok(())
+    }
     fn session_event(&mut self, event: SessionEvent) -> Result<()> {
         match event {
             SessionEvent::PauseSession => {
+                self.mode_preview_presented = false;
                 self.input.suspend();
                 self.kms.drm.pause();
                 self.state.host_focus(false);
@@ -271,6 +445,9 @@ impl Native {
                     self.pending_flip = false;
                     self.metrics.cancel_pending();
                 }
+                self.kms.scene.invalidate_retained();
+                self.kms.scene.invalidate_window_snapshots();
+                self.state.close_event = None;
                 self.kms.scanout.reset_buffers();
                 self.input
                     .resume()
@@ -289,6 +466,7 @@ struct Kms {
     renderer: GlesRenderer,
     drm: DrmDevice,
     mode: DrmMode,
+    modes: Vec<DrmMode>,
     name: String,
     dimensions: (i32, i32),
     renderer_name: String,
@@ -374,6 +552,12 @@ impl Kms {
                             renderer,
                             drm,
                             mode,
+                            modes: {
+                                let mut modes = connector.modes().to_vec();
+                                modes.sort_by_key(|mode| Reverse(mode_key(*mode)));
+                                modes.dedup_by_key(|mode| mode_key(*mode));
+                                modes
+                            },
                             name,
                             dimensions,
                             renderer_name,
@@ -397,20 +581,28 @@ impl Kms {
         }
     }
 
-    fn draw(&mut self, state: &mut State, metrics: &mut FrameMetrics) -> Result<()> {
+    fn draw(
+        &mut self,
+        state: &mut State,
+        metrics: &mut FrameMetrics,
+        cursor_only: bool,
+        animating: bool,
+    ) -> Result<()> {
         let start = metrics.start();
-        let (mut buffer, _) = self.scanout.next_buffer()?;
+        let (mut buffer, age) = self.scanout.next_buffer()?;
         let mut target = self.renderer.bind(&mut buffer)?;
         let draw_start = metrics.start();
         let size = Mode::from(self.mode).size;
         let shell_scale = (f64::from(size.h) / 1080.0).clamp(1.0, 2.0);
-        let sync = self.scene.draw(
+        let sync = self.scene.draw_native(
             state,
             &mut self.renderer,
             &mut target,
             size,
-            Transform::Normal,
             shell_scale,
+            age,
+            cursor_only,
+            animating,
         )?;
         let submit_start = metrics.start();
         self.scanout.queue_buffer(Some(sync), None, ())?;
@@ -463,6 +655,11 @@ fn connected_outputs(
         outputs.sort_by_key(|(_, _, mode)| mode.size() != size);
     }
     Ok(outputs)
+}
+
+fn mode_key(mode: DrmMode) -> ModeKey {
+    let mode = Mode::from(mode);
+    [mode.size.w, mode.size.h, mode.refresh]
 }
 
 fn parse_display_size(value: &str) -> Option<(u16, u16)> {

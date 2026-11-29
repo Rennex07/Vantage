@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     error::Error,
     path::Path,
     time::{Duration, Instant},
@@ -25,7 +26,7 @@ use crate::{palette::Theme, preferences::DockPin};
 use super::{
     launch::{self, App, Target},
     theme,
-    timeline::{Ease, progress},
+    timeline::{Animation, Ease, progress},
 };
 
 const REVEAL: Duration = Duration::from_millis(336);
@@ -70,11 +71,21 @@ impl DockHits {
     }
 
     pub fn anchor(&self, slot: usize) -> Point<f64, Logical> {
-        self.panel.loc
-            + Point::from((
-                (42.0 + SLOT_WIDTH * slot as f64) * self.panel.size.w / self.width,
-                35.0 * self.panel.size.h / HEIGHT,
-            ))
+        self.panel.loc + self.anchor_offset(slot)
+    }
+
+    fn anchor_offset(&self, slot: usize) -> Point<f64, Logical> {
+        Point::from((
+            (42.0 + SLOT_WIDTH * slot as f64) * self.panel.size.w / self.width,
+            35.0 * self.panel.size.h / HEIGHT,
+        ))
+    }
+
+    pub fn anchor_for(&self, target: &Target) -> Option<Point<f64, Logical>> {
+        self.actions
+            .iter()
+            .position(|action| matches!(action, Action::Launch(app) if app == target))
+            .map(|slot| self.anchor(slot))
     }
 
     pub fn slot_at(&self, point: Point<f64, Logical>) -> Option<usize> {
@@ -117,6 +128,7 @@ pub struct Dock {
     icons: Vec<GlesTexture>,
     hints: Vec<GlesTexture>,
     add_hint: GlesTexture,
+    motion: HashMap<String, (Animation, Animation)>,
 }
 
 impl Dock {
@@ -128,7 +140,6 @@ impl Dock {
                 UniformName::new("wallpaper_step", UniformType::_2f),
                 UniformName::new("panel_width", UniformType::_1f),
                 UniformName::new("surface_color", UniformType::_3f),
-                UniformName::new("glass_tint", UniformType::_3f),
                 UniformName::new("pressed", UniformType::_1f),
                 UniformName::new("hovered", UniformType::_1f),
                 UniformName::new("launching", UniformType::_2f),
@@ -143,6 +154,7 @@ impl Dock {
             icons: Vec::new(),
             hints: vec![hint(renderer, "Console")?, hint(renderer, "Files")?],
             add_hint: hint(renderer, "Add apps")?,
+            motion: HashMap::new(),
         })
     }
 
@@ -157,6 +169,11 @@ impl Dock {
         let mut icons = Vec::new();
         let mut hints = Vec::new();
         for pin in pins {
+            if let Some(index) = self.pins.iter().position(|old| old == pin) {
+                icons.push(self.icons[index].clone());
+                hints.push(self.hints[App::ALL.len() + index].clone());
+                continue;
+            }
             let name = launch::desktop_name(&pin.id);
             let icon = pin
                 .icon
@@ -168,6 +185,8 @@ impl Dock {
             });
             hints.push(hint(renderer, &name)?);
         }
+        self.motion
+            .retain(|id, _| pins.iter().any(|pin| &pin.id == id));
         self.pins = pins.to_vec();
         self.icons = icons;
         self.hints.truncate(App::ALL.len());
@@ -181,6 +200,10 @@ impl Dock {
 
     pub fn is_animating(&self) -> bool {
         self.started.is_some()
+            || self
+                .motion
+                .values()
+                .any(|(x, y)| x.is_animating() || y.is_animating())
     }
 
     pub fn reveal(&self, now: Instant) -> f64 {
@@ -192,10 +215,18 @@ impl Dock {
         if self.reveal(now) >= 1.0 {
             self.started = None;
         }
+        for (x, y) in self.motion.values_mut() {
+            x.finish_frame(now);
+            y.finish_frame(now);
+        }
+    }
+
+    pub fn reset_motion(&mut self) {
+        self.motion.clear();
     }
 
     pub fn draw(
-        &self,
+        &mut self,
         frame: &mut GlesFrame<'_, '_>,
         wallpaper: &GlesTexture,
         bounds: Rectangle<i32, Physical>,
@@ -270,7 +301,6 @@ impl Dock {
         let hovered = hits.slot_at(view.pointer);
         let colors = view.theme.colors();
         let gpu = |(r, g, b)| (r as f32, g as f32, b as f32);
-        let glass_tint = crate::palette::mix(colors.surface, colors.accent, 0.15);
         frame.render_texture_from_to(
             wallpaper,
             region,
@@ -285,7 +315,6 @@ impl Dock {
                 Uniform::new("wallpaper_step", step),
                 Uniform::new("panel_width", panel_width as f32),
                 Uniform::new("surface_color", gpu(colors.surface)),
-                Uniform::new("glass_tint", gpu(glass_tint)),
                 Uniform::new("pressed", pressed.map_or(-1.0, |slot| slot as f32)),
                 Uniform::new("hovered", hovered.map_or(-1.0, |slot| slot as f32)),
                 Uniform::new("launching", view.launching),
@@ -296,11 +325,34 @@ impl Dock {
                 ),
             ],
         )?;
-        for (index, icon) in self.icons.iter().enumerate() {
+        let dragging = pressed
+            .filter(|&slot| slot >= App::ALL.len() && slot < App::ALL.len() + self.icons.len())
+            .filter(|&slot| {
+                (view.pointer - hits.anchor(slot)).to_f64().x.abs() > 10.0 * scale
+                    || (view.pointer.y - hits.anchor(slot).y).abs() > 10.0 * scale
+            });
+        let drop_slot = hovered
+            .filter(|&slot| slot >= App::ALL.len() && slot < App::ALL.len() + self.icons.len());
+        let mut animated_centers = HashMap::new();
+        let indices = (0..self.icons.len())
+            .filter(|index| dragging != Some(App::ALL.len() + index))
+            .chain(dragging.map(|slot| slot - App::ALL.len()));
+        for index in indices {
+            let icon = &self.icons[index];
             let slot = App::ALL.len() + index;
-            let mut center = hits.anchor(slot);
+            let preview_slot = match (dragging, drop_slot) {
+                (Some(from), Some(to)) if from < to && slot > from && slot <= to => slot - 1,
+                (Some(from), Some(to)) if from > to && slot >= to && slot < from => slot + 1,
+                _ => slot,
+            };
+            // The reveal moves the whole dock. Track reorder and hover within it
+            // so that the reveal itself cannot restart each icon's transition.
+            let mut center = hits.anchor_offset(preview_slot);
             let mut icon_scale = scale;
-            if !view.reduce_motion {
+            if dragging == Some(slot) {
+                center = view.pointer - hits.panel.loc;
+            }
+            if dragging != Some(slot) && !view.reduce_motion {
                 if hovered == Some(slot) {
                     center.y -= 2.0 * scale;
                 }
@@ -309,6 +361,26 @@ impl Dock {
                     icon_scale *= 0.9;
                 }
             }
+            let track = self
+                .motion
+                .entry(self.pins[index].id.clone())
+                .or_insert_with(|| {
+                    let mut x = Animation::default();
+                    let mut y = Animation::default();
+                    x.retarget(center.x, view.now, Duration::ZERO, Ease::Out);
+                    y.retarget(center.y, view.now, Duration::ZERO, Ease::Out);
+                    (x, y)
+                });
+            let duration = if view.reduce_motion || dragging == Some(slot) {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(150)
+            };
+            track.0.retarget(center.x, view.now, duration, Ease::Out);
+            track.1.retarget(center.y, view.now, duration, Ease::Out);
+            center =
+                hits.panel.loc + Point::from((track.0.value(view.now), track.1.value(view.now)));
+            animated_centers.insert(slot, center);
             let ratio = icon_scale * 30.0 / f64::from(icon.size().w.max(icon.size().h));
             let size = icon.size().to_f64().upscale(ratio).to_i32_round();
             let destination = Rectangle::new(
@@ -340,7 +412,10 @@ impl Dock {
             if !view.running.contains(target) {
                 continue;
             }
-            let center = hits.anchor(slot);
+            let center = animated_centers
+                .get(&slot)
+                .copied()
+                .unwrap_or_else(|| hits.anchor(slot));
             let width = if view.focused == Some(target) {
                 11.0
             } else {
@@ -422,17 +497,43 @@ fn fallback_icon(renderer: &mut GlesRenderer, name: &str) -> Result<GlesTexture,
 
 fn hint(renderer: &mut GlesRenderer, name: &str) -> Result<GlesTexture, Box<dyn Error>> {
     let name: String = name.chars().filter(|ch| !ch.is_control()).collect();
-    let width = 18 + 10 * name.chars().count().min(30) as i32;
-    theme::texture(renderer, (width, 30).into(), |context| {
-        theme::card(context, f64::from(width), 30.0, 10.0)?;
-        theme::font(context, 12.0, FontWeight::Bold);
+    let width = (24 + 11 * name.chars().count().min(26) as i32).max(76);
+    theme::texture(renderer, (width, 34).into(), |context| {
+        theme::card(context, f64::from(width), 34.0, 9.0)?;
+        theme::font(context, 15.0, FontWeight::Bold);
         theme::ink(context, theme::TEXT, 1.0);
-        let mut label: String = name.chars().take(27).collect();
-        if label.len() != name.len() {
-            label.push('…');
-        }
+        let label = theme::fit_text(context, &name, f64::from(width - 20))?;
         let label_width = context.text_extents(&label)?.x_advance();
-        context.move_to(((f64::from(width) - label_width) / 2.0).max(4.0), 19.5);
+        context.move_to((f64::from(width) - label_width) / 2.0, 22.0);
         context.show_text(&label)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reveal_moves_the_hit_anchor_without_retargeting_the_icon_track() {
+        let mut hits = DockHits {
+            panel: Rectangle::new((400.0, 670.0).into(), (320.0, 81.0).into()),
+            width: panel_width(1),
+            actions: vec![Action::Add; 4],
+        };
+        let now = Instant::now();
+        let duration = Duration::from_millis(150);
+        let normal = hits.anchor_offset(2).y;
+        let hovered = normal - 2.0;
+        let mut track = Animation::default();
+        track.retarget(normal, now, Duration::ZERO, Ease::Out);
+        track.retarget(hovered, now, duration, Ease::Out);
+
+        hits.panel.loc.y -= 25.0;
+        let later = now + duration / 2;
+        track.retarget(hits.anchor_offset(2).y - 2.0, later, duration, Ease::Out);
+
+        assert_eq!(track.value(now + duration), hovered);
+        assert_eq!(hits.anchor(2).y, hits.panel.loc.y + normal);
+        assert_eq!(hits.slot_at(hits.anchor(2)), Some(2));
+    }
 }

@@ -13,7 +13,6 @@ uniform vec2 wallpaper_origin;
 uniform vec2 wallpaper_step;
 uniform float panel_width;
 uniform vec3 surface_color;
-uniform vec3 glass_tint;
 uniform float hovered;
 uniform float pressed;
 uniform vec2 launching;
@@ -58,7 +57,7 @@ vec4 over(vec4 backdrop, vec3 color, float coverage) {
     return vec4(color * coverage, coverage) + backdrop * (1.0 - coverage);
 }
 
-vec4 app_icon(vec4 color, vec2 point, float index) {
+vec4 app_icon(vec4 color, vec2 point, float index, vec3 highlight) {
     float hover = 1.0 - step(0.5, abs(hovered - index));
     float down = 1.0 - step(0.5, abs(pressed - index));
     float busy = index < 0.5 ? launching.x : index < 1.5 ? launching.y : 0.0;
@@ -66,8 +65,9 @@ vec4 app_icon(vec4 color, vec2 point, float index) {
     vec2 p = point - vec2(42.0 + index * 62.0, 35.0 + (1.0 - reduce_motion) * (-2.0 * hover + 2.0 * down));
     p /= 1.0 - (1.0 - reduce_motion) * (0.10 * down + 0.12 * busy);
     float tile = box(p, vec2(24.0, 22.0), 16.0);
-    color = over(color, vec3(1.0), aa(tile) * (0.30 * hover + 0.13 * busy));
-    color = over(color, accent, aa(tile) * down * 0.20);
+    float tile_coverage = aa(tile);
+    color = over(color, highlight, tile_coverage * (0.15 * hover + 0.10 * busy));
+    color = over(color, accent, tile_coverage * down * 0.20);
 
     if (index < 0.5) {
         float screen = box(p, vec2(14.5, 11.0), 4.5);
@@ -83,9 +83,7 @@ vec4 app_icon(vec4 color, vec2 point, float index) {
         float body = box(p - vec2(0.0, 2.0), vec2(14.5, 9.0), 3.5);
         color = over(color, accent, aa(min(tab, body)));
         color = over(color, vec3(0.80, 0.56, 0.29), aa(tab + 1.2));
-        vec3 folder = mix(vec3(1.0, 0.84, 0.56), vec3(0.92, 0.65, 0.34),
-                          clamp((p.y + 7.0) / 18.0, 0.0, 1.0));
-        color = over(color, folder, aa(body + 1.2));
+        color = over(color, vec3(0.93, 0.74, 0.47), aa(body + 1.2));
     } else if (42.0 + index * 62.0 > panel_width - 50.0) {
         float plate = length(p) - 13.0;
         float rim = aa(plate) - aa(plate + 1.0);
@@ -103,34 +101,33 @@ void main() {
     vec2 point = (v_coords - wallpaper_origin) / wallpaper_step;
     vec2 local = point - vec2(panel_width * 0.5, 36.0);
 
-    // The capsule normal keeps the thick frost on the top and around its shoulders.
     float spine = panel_width * 0.5 - 34.0;
     vec2 radial = local - vec2(clamp(local.x, -spine, spine), 0.0);
-    float distance_from_axis = length(radial);
-    vec2 normal = radial / max(distance_from_axis, 0.01);
-    float panel = distance_from_axis - 30.0;
+    float panel = length(radial) - 30.0;
     float shape = aa(panel);
-    float depth = max(-panel, 0.0);
-    float upper = smoothstep(0.0, 0.94, -normal.y);
-    vec3 ice = mix(vec3(0.90, 0.94, 1.0), glass_tint, 0.14);
+    float shadow = (1.0 - smoothstep(0.0, 5.0, panel)) * 0.20;
+    if (panel >= 0.6) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, alpha * shadow);
+        return;
+    }
 
     vec4 dock;
     if (solid > 0.5) {
         dock = vec4(surface_color, 1.0);
     } else {
-        float refraction = exp(-depth / 5.0) * mix(3.5, 13.0, upper);
-        vec2 sample_at = clamp(v_coords - normal * wallpaper_step * refraction, 0.0, 1.0);
-        vec3 material = mix(blur_wallpaper(sample_at), glass_tint, 0.14);
-        float opacity = 0.86;
+        vec3 wallpaper = blur_wallpaper(v_coords);
+        float luminance = dot(wallpaper, vec3(0.2126, 0.7152, 0.0722));
+        vec3 frost = mix(wallpaper, vec3(luminance), 0.75);
+        vec3 material = mix(surface_color, frost, 0.23);
+        float opacity = 0.92;
         dock = vec4(material * opacity, opacity);
     }
 
-    float frosted_edge = upper * (1.0 - smoothstep(0.9, 9.0, depth));
-    dock = over(dock, ice, frosted_edge * 0.62);
-    float outline = aa(panel + 0.25) - aa(panel + 1.45);
-    dock = over(dock, vec3(1.0), outline * mix(0.64, 0.99, upper));
-    dock = app_icon(dock, point, max(0.0, floor((point.x - 11.0) / 62.0)));
+    float outline = aa(panel) - aa(panel + 1.0);
+    float light_surface = step(0.5, dot(surface_color, vec3(0.2126, 0.7152, 0.0722)));
+    vec3 highlight = vec3(1.0 - light_surface);
+    dock = over(dock, highlight, outline * 0.16);
+    dock = app_icon(dock, point, max(0.0, floor((point.x - 11.0) / 62.0)), highlight);
     dock *= shape;
-    float shadow = (1.0 - smoothstep(0.0, 5.0, panel)) * 0.27;
     gl_FragColor = alpha * vec4(dock.rgb, dock.a + (1.0 - shape) * shadow);
 }

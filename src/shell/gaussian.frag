@@ -14,9 +14,13 @@ uniform vec2 direction;
 uniform vec2 texel;
 varying vec2 v_coords;
 
+vec4 sample_clamped(vec2 uv) {
+    return texture2D(tex, clamp(uv, 0.5 * texel, vec2(1.0) - 0.5 * texel));
+}
+
 vec3 pair(float distance) {
-    return texture2D(tex, v_coords - distance * direction).rgb
-         + texture2D(tex, v_coords + distance * direction).rgb;
+    return sample_clamped(v_coords - distance * direction).rgb
+         + sample_clamped(v_coords + distance * direction).rgb;
 }
 
 void main() {
@@ -24,13 +28,13 @@ void main() {
     if (direction.x == 0.0 && direction.y == 0.0) {
         // Take four samples across the larger downsampling footprint.
         vec2 offset = 2.0 * texel;
-        color = 0.25 * (texture2D(tex, v_coords + offset).rgb
-                      + texture2D(tex, v_coords - offset).rgb
-                      + texture2D(tex, v_coords + vec2(offset.x, -offset.y)).rgb
-                      + texture2D(tex, v_coords + vec2(-offset.x, offset.y)).rgb);
+        color = 0.25 * (sample_clamped(v_coords + offset).rgb
+                      + sample_clamped(v_coords - offset).rgb
+                      + sample_clamped(v_coords + vec2(offset.x, -offset.y)).rgb
+                      + sample_clamped(v_coords + vec2(-offset.x, offset.y)).rgb);
     } else {
         // A 17-tap Gaussian, with adjacent taps combined by linear filtering.
-        color = texture2D(tex, v_coords).rgb * 0.103153;
+        color = sample_clamped(v_coords).rgb * 0.103153;
         color += pair(1.476580) * 0.191011;
         color += pair(3.445530) * 0.140429;
         color += pair(5.414899) * 0.080715;

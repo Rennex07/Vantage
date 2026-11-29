@@ -78,6 +78,154 @@ interaction still require dedicated runtime tests. Dock-to-icon snapshot
 flight, close animation, keyboard menu navigation and persistent notification
 preferences remain open.
 
+### Staging validation (2026-11-29)
+
+The lock/AOD batch compiled and passed 36 tests in Debian 13 amd64.
+An interactive accelerated VM test confirmed that a printable wake key
+revealed the lock screen without opening sign-in; the next printable key
+opened sign-in with one character retained. No password was submitted.
+The AOD clock keeps its layout during its four balanced raster phases:
+a 0.75 texture-pixel translation per axis changes once per minute.
+This is subtle wear mitigation, not verified physical OLED protection.
+The Lock Screen settings include an opt-out OLED pixel shifting preference;
+existing and new configurations default to enabled.
+Actual per-phase pixel coverage, alternate keyboard layouts, and rapid
+reversal remain test items.
+
+The follow-up batch passed 37 tests, adding initial parent-aware transient
+placement and work-area clamping. Display-mode confirmation now requires a
+successful frame presentation, and the rollback target is retained until the
+restore request succeeds. These additions have not yet been runtime-tested;
+lost page-flip recovery, modal focus, activation, independent output scanout,
+hotplug lock coverage, and fractional scaling remain open.
+
+### Follow-up shell integration (2026-11-29)
+
+The combined offline Debian build passed all 48 tests. One warning remains for
+obsolete direct tray actions. Dock preview positions now use independent
+150 ms tracks keyed by app ID, and unchanged icons retain their textures.
+Minimize/restore uses the matching dock anchor where available. Brightness
+and volume sliders preview while dragging and apply on release; hardware
+controls use the session-authorized worker. Native DBusMenu parsing is bounded
+and the panel supports nested entries, paging, toggle states and stale-request
+rejection. Gaussian and frost lookups clamp to texel centers. Interactive tray
+exporter tests, exact absolute hardware settings, regional versus full blur
+pixel comparison, real touchpad tests and renderer-owned window-close snapshots
+remain open. No physical OLED or backlight behavior is established by VM tests.
+
+### 1080p desktop design and performance audit (2026-11-29)
+
+Final source archive built on Debian amd64: 56 tests passed (12 library,
+44 binary), one existing warning about unused direct tray actions. The
+accelerated Vantage Test VM booted the exact final debug build at 1920x1080.
+Settings maximized in dark mode and switched to light Opal and Mist; titlebar
+buttons were visually separated, body text increased, and content width was
+bounded. Unmaximizing placed Settings at the top-left. Compact navigation
+remains unverified: the first attempted resize did not change window width.
+Light wallpaper remains warm across light presets. AOD masking is locally
+balanced and preserves antialiased alpha; physical display appearance and
+burn-in benefit are unverified.
+
+Performance observations, 60 Hz VM, unoptimized debug build, not a matched
+A/B benchmark: earlier-session CPU scene draw P99 reached 18.183 ms. The new
+session after visual tests and repeated workspace switching showed 300-frame
+batches with scene draw P95/P99 of 20.310/27.779, 23.522/32.277, and
+13.945/15.599 ms. Whole CPU frame budget overruns were 118, 64 and 10,
+respectively. Two blur reports had 11 hits/289 recomputes and 59 hits/241
+recomputes out of 300 requests. Continuous-animation DRM sequence samples
+were zero; do not infer GPU timing or presentation FPS from these logs.
+Prioritize an optimized release build comparison, region/dependency-aware
+blur invalidation with reference-image checks, per-stage rendering metrics,
+and reliable presentation cadence measurements before changing pacing or
+removing the vmwgfx GTK Cairo compatibility path. Keep all prior features.
+
+### Regional blur and motion audit (2026-11-29)
+
+Five read-only GPT-6 Luna Medium reviews completed, covering DRM timing,
+workspace/overview animation, blur dependencies, GTK polling and input/dock
+motion. Independent regional blur now keys by relevant surface IDs, applied
+commit epochs, damage counters, source, transform, geometry, alpha and opaque
+regions; nested frosted layers retain conservative global invalidation.
+Wallpaper-only backdrops cover the complete reduced texture; client-backed
+regions use a 24-texel halo rounded to 32-texel tiles. Cache entries match by
+key rather than stack slot. Corrected tile-boundary regression, shortened
+near-target workspace reversals, avoided unchanged drag remaps, and added
+animation DRM callback interval statistics independent of sequence metadata.
+Debian debug build passed all 60 tests (12 library, 48 binary); one existing
+unused tray-action warning remains. Regional/full reference-image comparison,
+controlled cache-hit benchmarks, optimized release build measurements, true
+presentation timestamp integration, overview target stability and GTK polling
+refinement remain open. Do not claim improved measured FPS yet.
+
+### Motion and damage rendering follow-up (2026-11-29)
+
+Shared animation retargeting preserves instantaneous velocity using bounded
+cubic interpolation, with immediate Reduced Motion behavior. Standalone
+timeline tests passed (4/4). Overview retains thumbnail targets during
+transitions and preserves the selected window identity when reflowing.
+GTK appearance updates now monitor the configuration directory; fallback
+polling is slower and inactive Power/Display pages skip periodic reads.
+An experimental native cursor-only damage path (VANTAGE_PARTIAL_RENDER=1)
+uses a retained cursor-free scene and GBM buffer age to restore the previous
+cursor region and draw the new cursor. It discards the cache during animation,
+locking and display changes; arbitrary client damage remains full-frame.
+Linux build, screenshot comparison, runtime timing validation and release
+deployment remain pending.
+
+### Window closing transitions (2026-11-29)
+
+Implemented an initial foreground-window closing transition on actual unmap or
+toplevel destruction, not on the close request. A compositor-owned GPU texture
+captures only the foremost eligible normal window, bounded to 16 MiB; relevant
+surface revisions and geometry govern refreshes, with a 90 ms content refresh
+throttle. The snapshot shrinks by 5.5 percent, moves down 12 logical pixels and
+fades over 190 ms. Reduced Motion, lock/unlock, fullscreen, overview, workspace
+transitions and mode/session changes suppress or discard snapshots. Glass is
+approximated with a theme surface rather than retaining other applications in
+its backdrop. Background windows and oversized snapshots close immediately.
+A closing-pose regression test is written. Formatting and diff checks passed;
+combined Linux compilation and visual/lock/rapid-close tests remain pending
+because the test VM console stopped updating despite its running state.
+
+### Cursor, launch palette and OLED follow-up (2026-11-29)
+
+The optimized Debian release previously passed 64 tests and both executables
+were installed and byte-compared in Vantage Test before a successful desktop
+boot. Follow-up source changes enlarge the compositor arrow from 14x18 to
+22x28 logical pixels, with a supersampled white fill and dark outline, and
+apply active palette surface, raised and accent colors to launch placeholders.
+An optional stronger AOD mask alternates complementary diagonal groups,
+suppressing approximately half the lit raster pixels while retaining alpha
+and fixed coordinates. Existing configurations keep the 25% default. All
+four standalone mask tests passed; combined Linux build and visual checks
+remain pending. Test VM was powered off and left off.
+
+### AOD and quiet startup refinement (2026-11-29)
+
+The temporary AOD strength shortcuts and indicator have been removed. Enabled
+OLED protection now uses a 50% clock mask and the previous 25% date mask.
+White glyph edge coverage receives bounded compensation (up to 1.5x, clamped
+to full white) after masking. Dark pixels remain dark and panel brightness is
+not overridden; matching the previous total luminance is not guaranteed.
+Six standalone mask tests passed. Lock-screen inactivity starts the ambient
+transition after three seconds; password input retains the longer timeout.
+The Plymouth theme uses a flat neutral background and suppresses routine boot
+messages. The opt-in GRUB installer backs up Debian's generator before
+turning on its existing quiet normal-entry behavior; recovery entries remain
+available. Release deployment and boot/AOD visual validation are pending.
+
+### Cursor and notifications visual regression (2026-11-29)
+
+Fixed legacy 14x18 cursor source cropping: the full 44x56 supersampled
+white arrow now maps to its 22x28 logical destination, using the shared
+clipped texture renderer. Notification center replaces its old glossy
+material with a restrained palette surface, increases text size, and uses
+2x raster resolution with explicit logical dimensions for both panels and
+banners. Empty centers without muted apps use a compact 146-unit height;
+notification hit-testing uses the same size policy. A regression test was
+added for compact header hit geometry. Formatting and diff checks only;
+Linux compilation and visual verification pending (test VM powered off).
+
 ## Milestone 1 Visual identity and motion
 
 ### Design direction

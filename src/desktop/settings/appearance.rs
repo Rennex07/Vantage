@@ -1,7 +1,7 @@
 use vte4::gtk::{self, gdk, glib, prelude::*};
 
 use super::{error_label, label, set_error};
-use crate::palette::{DARK_COLORS, Mode, Theme};
+use crate::palette::{DARK_COLORS, LIGHT_COLORS, Mode, Theme};
 use crate::preferences::{self, Aod, Effects};
 
 pub(super) fn page() -> gtk::Box {
@@ -18,26 +18,14 @@ pub(super) fn page() -> gtk::Box {
     let mode = gtk::DropDown::from_strings(&["Dark", "Light"]);
     mode.update_property(&[gtk::accessible::Property::Label("Color mode")]);
     mode.set_selected(u32::from(current.theme.mode == Mode::Light));
-    let dark_colors = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
-        .activate_on_single_click(true)
-        .homogeneous(true)
-        .min_children_per_line(3)
-        .max_children_per_line(4)
-        .column_spacing(8)
-        .row_spacing(8)
-        .build();
-    dark_colors.add_css_class("color-grid");
-    dark_colors.update_property(&[gtk::accessible::Property::Label("Dark color")]);
-    populate_dark_colors(&dark_colors);
-    select_dark_color(&dark_colors, current.theme);
-    let dark_options = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    dark_options.append(&label("Dark color"));
-    dark_options.append(&dark_colors);
-    dark_options.set_visible(current.theme.mode == Mode::Dark);
+    let dark_colors = color_grid(Mode::Dark, &error);
+    let light_colors = color_grid(Mode::Light, &error);
+    let palettes = gtk::Stack::builder().vhomogeneous(false).build();
+    palettes.add_named(&dark_colors, Some(Mode::Dark.key()));
+    palettes.add_named(&light_colors, Some(Mode::Light.key()));
+    show_palette(&palettes, current.theme);
     mode.connect_selected_notify({
-        let dark_options = dark_options.clone();
-        let dark_colors = dark_colors.clone();
+        let palettes = palettes.clone();
         let error = error.clone();
         move |control| {
             let next = if control.selected() == 1 {
@@ -51,33 +39,23 @@ pub(super) fn page() -> gtk::Box {
             }
             value.theme = preferences::saved_theme(next);
             if save(value, &error) {
-                dark_options.set_visible(next == Mode::Dark);
-                select_dark_color(&dark_colors, value.theme);
+                show_palette(&palettes, value.theme);
             } else {
                 control.set_selected(u32::from(next == Mode::Dark));
             }
         }
     });
-    dark_colors.connect_child_activated({
-        let error = error.clone();
-        move |control, child| {
-            let mut value = preferences::appearance();
-            if value.theme.mode == Mode::Light {
-                return;
-            }
-            let previous = value.theme;
-            value.theme = Theme::dark(child.index() as usize);
-            if save(value, &error) {
-                control.select_child(child);
-            } else {
-                select_dark_color(control, previous);
-            }
-        }
-    });
-    content.append(&label("Color mode"));
-    content.append(&mode);
-    content.append(&dark_options);
-    content.append(&error);
+    let colors = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let color_heading = label("Color mode");
+    color_heading.add_css_class("title-4");
+    color_heading.set_mnemonic_widget(Some(&mode));
+    colors.append(&color_heading);
+    colors.append(&mode);
+    let palette_heading = label("Color palette");
+    palette_heading.add_css_class("heading");
+    colors.append(&palette_heading);
+    colors.append(&palettes);
+    content.append(&colors);
     effects.connect_selected_notify({
         let error = error.clone();
         move |control| {
@@ -90,15 +68,19 @@ pub(super) fn page() -> gtk::Box {
             save(value, &error);
         }
     });
-    content.append(&label("Effects"));
-    content.append(&effects);
-    let description = gtk::Label::new(Some(
+    let visual_effects = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let effects_heading = label("Effects");
+    effects_heading.add_css_class("title-4");
+    effects_heading.set_mnemonic_widget(Some(&effects));
+    visual_effects.append(&effects_heading);
+    visual_effects.append(&effects);
+    let description = label(
         "Full: detailed frost. Balanced: lower-resolution blur and simpler reflections. Reduced: solid surfaces.",
-    ));
-    description.set_wrap(true);
-    description.set_xalign(0.0);
+    );
     description.add_css_class("dim-label");
-    content.append(&description);
+    visual_effects.append(&description);
+    content.append(&visual_effects);
+    content.append(&error);
     content
 }
 
@@ -163,6 +145,34 @@ pub(super) fn lock_page(parent: &gtk::ApplicationWindow) -> gtk::Box {
     let description = label("Choose what stays visible after the lock screen dims.");
     description.add_css_class("dim-label");
     content.append(&description);
+    let pixel_shift = gtk::CheckButton::with_label("OLED pixel shifting");
+    pixel_shift.set_active(current.aod_pixel_shift);
+    pixel_shift.set_sensitive(current.aod != Aod::Off);
+    pixel_shift.connect_toggled({
+        let error = error.clone();
+        move |control| {
+            let mut value = preferences::appearance();
+            let previous = value.aod_pixel_shift;
+            if previous == control.is_active() {
+                return;
+            }
+            value.aod_pixel_shift = control.is_active();
+            if !save(value, &error) {
+                control.set_active(previous);
+            }
+        }
+    });
+    aod.connect_selected_notify({
+        let pixel_shift = pixel_shift.clone();
+        move |control| pixel_shift.set_sensitive(control.selected() != 0)
+    });
+    content.append(&pixel_shift);
+    let pixel_hint = label(
+        "Alternates half the clock pixels and one quarter of the date pixels without moving the text. Helps distribute OLED wear but cannot prevent all burn-in.",
+    );
+    pixel_hint.set_wrap(true);
+    pixel_hint.add_css_class("dim-label");
+    content.append(&pixel_hint);
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     for (title, wallpaper) in [("Classic", false), ("Wallpaper", true)] {
         let button = gtk::Button::with_label(title);
@@ -181,18 +191,45 @@ pub(super) fn lock_page(parent: &gtk::ApplicationWindow) -> gtk::Box {
     content
 }
 
-fn select_dark_color(grid: &gtk::FlowBox, theme: Theme) {
-    if theme.mode == Mode::Dark
-        && let Some(child) = grid.child_at_index(theme.dark_index() as i32)
-    {
+fn show_palette(palettes: &gtk::Stack, theme: Theme) {
+    palettes.set_visible_child_name(theme.mode.key());
+    if let Some(grid) = palettes.visible_child().and_downcast::<gtk::FlowBox>() {
+        select_color(&grid, theme);
+    }
+}
+
+fn select_color(grid: &gtk::FlowBox, theme: Theme) {
+    let index = match theme.mode {
+        Mode::Dark => theme.dark_index(),
+        Mode::Light => theme.light_index(),
+    };
+    if let Some(child) = grid.child_at_index(index as i32) {
         grid.select_child(&child);
     }
 }
 
-fn populate_dark_colors(grid: &gtk::FlowBox) {
-    for (index, choice) in DARK_COLORS.iter().enumerate() {
-        let theme = Theme::dark(index);
-        let tint = theme.dark_tint();
+fn color_grid(mode: Mode, error: &gtk::Label) -> gtk::FlowBox {
+    let grid = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .activate_on_single_click(true)
+        .homogeneous(true)
+        .min_children_per_line(1)
+        .max_children_per_line(4)
+        .column_spacing(8)
+        .row_spacing(8)
+        .css_classes(["color-grid"])
+        .build();
+    let (choices, theme_for_index, accessible_label): (&[_], fn(usize) -> Theme, _) = match mode {
+        Mode::Dark => (&DARK_COLORS, Theme::dark, "Dark color palette"),
+        Mode::Light => (&LIGHT_COLORS, Theme::light, "Light color palette"),
+    };
+    grid.update_property(&[gtk::accessible::Property::Label(accessible_label)]);
+    for (index, choice) in choices.iter().enumerate() {
+        let theme = theme_for_index(index);
+        let tint = match mode {
+            Mode::Dark => theme.dark_tint(),
+            Mode::Light => theme.light_tint(),
+        };
         let accent = theme.colors().accent;
         let card = gtk::Box::new(gtk::Orientation::Horizontal, 9);
         let chip = gtk::DrawingArea::builder()
@@ -217,12 +254,29 @@ fn populate_dark_colors(grid: &gtk::FlowBox) {
             let _ = context.stroke();
         });
         card.append(&chip);
-        card.append(&label(choice.name));
+        let name = gtk::Label::new(Some(choice.name));
+        name.set_xalign(0.0);
+        card.append(&name);
         let entry = gtk::FlowBoxChild::new();
         entry.update_property(&[gtk::accessible::Property::Label(choice.name)]);
         entry.set_child(Some(&card));
         grid.append(&entry);
     }
+    let error = error.clone();
+    grid.connect_child_activated(move |grid, child| {
+        let mut value = preferences::appearance();
+        if value.theme.mode != mode {
+            return;
+        }
+        let previous = value.theme;
+        value.theme = theme_for_index(child.index() as usize);
+        if save(value, &error) {
+            grid.select_child(child);
+        } else {
+            select_color(grid, previous);
+        }
+    });
+    grid
 }
 
 fn save(value: preferences::Appearance, error: &gtk::Label) -> bool {
@@ -309,11 +363,6 @@ fn preview(parent: &gtk::ApplicationWindow, wallpaper: bool) {
     wake_content.append(&password);
     let reveal = gtk::Revealer::builder()
         .transition_type(gtk::RevealerTransitionType::Crossfade)
-        .transition_duration(if preferences::appearance().reduce_motion {
-            0
-        } else {
-            250
-        })
         .child(&wake_content)
         .build();
     reveal.set_hexpand(true);
@@ -325,6 +374,11 @@ fn preview(parent: &gtk::ApplicationWindow, wallpaper: bool) {
     let sign_preview = reveal.clone();
     wake.connect_clicked(move |button| {
         let active = !sign_preview.reveals_child();
+        sign_preview.set_transition_duration(if preferences::appearance().reduce_motion {
+            0
+        } else {
+            250
+        });
         sign_preview.set_reveal_child(active);
         center.set_opacity(f64::from(!active));
         if let Some(scrim) = &scrim {

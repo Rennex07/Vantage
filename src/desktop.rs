@@ -8,7 +8,10 @@ use std::{
 
 use vte4::gtk::{self, gio, glib, prelude::*};
 
-use crate::preferences::{self, DockPin, SETTINGS_APP_ID};
+use crate::{
+    console::{app_chrome_css, configure_gtk_appearance},
+    preferences::{self, DockPin, SETTINGS_APP_ID},
+};
 
 mod settings;
 pub mod x11;
@@ -404,28 +407,23 @@ fn install_style(window: &gtk::ApplicationWindow) {
         &style,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
-    let window = window.downgrade();
-    glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
-        if window.upgrade().is_none() {
-            gtk::style_context_remove_provider_for_display(&display, &style);
-            return glib::ControlFlow::Break;
-        }
-        let next = preferences::appearance();
+    let (cleanup_display, cleanup_style) = (display.clone(), style.clone());
+    window.connect_destroy(move |_| {
+        gtk::style_context_remove_provider_for_display(&cleanup_display, &cleanup_style)
+    });
+    crate::console::watch_appearance(window, move |next| {
         if current != next {
             current = next;
             apply_style(&style, current);
         }
-        glib::ControlFlow::Continue
     });
 }
 
 fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance) {
-    use crate::palette::{Mode, hex};
-    let theme = appearance.theme;
-    if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(theme.mode == Mode::Dark);
-    }
-    let colors = theme.colors();
+    use crate::palette::hex;
+    configure_gtk_appearance(appearance);
+    let colors = appearance.theme.colors();
+    let chrome = app_chrome_css(colors, appearance.reduce_motion);
     let base = hex(colors.base);
     let surface = hex(colors.surface);
     let raised = hex(colors.raised);
@@ -434,52 +432,64 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance) {
     let muted = hex(colors.muted);
     let accent = hex(colors.accent);
     let warning = hex(colors.warning);
-    let duration = if appearance.reduce_motion { 0 } else { 200 };
+    let duration = if appearance.reduce_motion { 0 } else { 120 };
     let tint =
         if appearance.reduce_transparency || appearance.effects == preferences::Effects::Reduced {
             1.0
         } else {
-            0.80
+            0.90
         };
     style.load_from_string(&format!(
-        "window {{ background: alpha({base}, {tint}); color: {text}; font-family: Roboto, sans-serif; }}
-         .title-1, .title-2 {{ font-weight: 900; }}
-         button, row, flowboxchild {{ transition: background-color {duration}ms ease-out; }}
-         headerbar {{ background: linear-gradient(shade({raised}, 1.16), {surface}); color: {text};
-                      border-bottom: 1px solid {selected}; box-shadow: inset 0 2px alpha(white, 0.45); }}
-         searchentry, dropdown button, popover contents, .boxed-list,
-         button {{ background: {surface}; color: {text}; }}
-         button, searchentry, dropdown button {{
-             background: linear-gradient({raised}, {surface}); border-color: {selected};
-             border-top-color: alpha(white, 0.40); border-radius: 16px;
+        "{chrome}
+         window {{ background: alpha({base}, {tint}); color: {text}; }}
+         .title-1, .title-2 {{ font-weight: 700; }}
+         popover contents, dropdown listview, .boxed-list {{ background: {surface}; color: {text}; }}
+         button, entry, searchentry {{
+             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
+             border-radius: 8px; box-shadow: none; text-shadow: none;
          }}
-         button:hover, .boxed-list row:hover {{ background: {raised}; }}
-         button:focus-visible, searchentry:focus-within, dropdown button:focus-visible {{
+         entry, searchentry {{ border-color: alpha({text}, 0.55); }}
+         button, row, flowboxchild {{ transition: background-color {duration}ms ease-out; }}
+         button.flat {{ background: transparent; border-color: transparent; }}
+         button:hover, .boxed-list row:hover, dropdown row:hover {{
+             background-color: {raised};
+         }}
+         button:active, button:checked {{ background-color: {selected}; }}
+         button:disabled, entry:disabled, searchentry:disabled {{ color: {muted}; opacity: 0.65; }}
+         button:focus-visible, entry:focus-within, searchentry:focus-within,
+         .boxed-list row:focus:focus-visible, .settings-navigation row:focus:focus-visible,
+         .color-grid flowboxchild:focus-visible,
+         .vantage-settings scale:focus-visible {{
              outline: 2px solid {accent}; outline-offset: -2px;
          }}
-         .settings-row {{ background: linear-gradient({raised}, {surface}); color: {text};
-                          border: 1px solid {selected}; border-top-color: alpha(white, 0.45);
-                          border-radius: 18px; padding: 11px 14px; }}
-         .settings-row:hover {{ background: {selected}; }}
+         checkbutton:focus-visible check {{ outline: 2px solid {accent}; outline-offset: 2px; }}
+         .settings-row {{ padding: 10px 12px; }}
          .settings-navigation {{
-             background: {surface}; padding: 12px; border-right: 1px solid {selected};
+             background: {surface}; padding: 12px; border-right: 1px solid alpha({text}, 0.16);
          }}
          .settings-navigation list {{ background: transparent; color: {text}; }}
          .settings-navigation row {{
-             padding: 9px 10px; margin: 2px 0; border-radius: 12px;
+             padding: 8px 10px; margin: 2px 0; border-radius: 8px;
          }}
-         .settings-navigation row:hover {{ background: {raised}; }}
-         .settings-navigation row:focus-visible {{ outline: 2px solid {accent}; outline-offset: -2px; }}
-         .boxed-list row:selected, .settings-navigation row:selected {{
-             background: {selected}; color: {text};
+         .settings-navigation row:hover {{ background-color: {raised}; }}
+         .boxed-list row:selected, .settings-navigation row:selected, dropdown row:selected {{
+             background-color: {selected}; color: {text};
          }}
          .color-grid flowboxchild {{
-             background: {surface}; color: {text}; border: 1px solid {selected};
-             border-radius: 16px; padding: 9px;
+             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
+             border-radius: 8px; padding: 8px;
          }}
-         .color-grid flowboxchild:hover {{ background: {raised}; }}
-         .color-grid flowboxchild:selected {{ background: {selected}; border-color: {accent}; }}
-         .color-grid flowboxchild:focus-visible {{ outline: 2px solid {accent}; outline-offset: -2px; }}
+         .color-grid flowboxchild:hover {{ background-color: {raised}; }}
+         .color-grid flowboxchild:selected {{ background-color: {selected}; border-color: {accent}; }}
+         checkbutton check {{
+             background: {surface}; color: {text}; border-color: alpha({text}, 0.55);
+             box-shadow: none;
+         }}
+         checkbutton:hover check {{ background-color: {raised}; }}
+         checkbutton check:checked, checkbutton check:indeterminate {{
+             background-color: {accent}; color: {base}; border-color: {accent};
+         }}
+         checkbutton:disabled {{ color: {muted}; opacity: 0.65; }}
          .vantage-settings scale trough {{ background: {raised}; }}
          .vantage-settings scale highlight, .vantage-settings scale slider {{ background: {accent}; }}
          .dim-label {{ color: {muted}; opacity: 1; }}

@@ -31,12 +31,13 @@ pub struct FrostedWindow {
     pub theme: Theme,
 }
 
-pub struct GlassStyle {
+pub struct GlassStyle<'a> {
     pub overview: f32,
     pub full_effects: bool,
     pub theme: Theme,
     pub wallpaper_moving: bool,
     pub surface_epoch: u64,
+    pub surface_epochs: &'a std::collections::HashMap<Id, u64>,
 }
 
 pub struct Glass {
@@ -44,25 +45,44 @@ pub struct Glass {
     frost: GlesTexProgram,
     textures: Option<Buffers>,
     lock: Option<LockBlur>,
-    backdrop: Option<BackdropKey>,
+    backdrops: Vec<BackdropCache>,
     metrics: BlurMetrics,
 }
 
-// Reuse only a single complete backdrop. Include exact layer order, source,
-// geometry, opacity and commit, and conservatively invalidate on every
-// client commit when the backdrop contains client content.
+// Reuse a bounded set of independent backdrops. Include layer order, source,
+// geometry, opacity, relevant surface commits and opacity regions. Nested
+// frost keeps the conservative epoch because its inputs can extend farther
+// than a panel's direct sampling footprint.
 #[derive(PartialEq)]
 struct BackdropKey {
     theme: Theme,
     overview: u32,
     surface_epoch: u64,
     elements: Vec<ElementKey>,
+    prior_frost: Vec<FrostKey>,
+    region: Rectangle<i32, Physical>,
+}
+
+struct BackdropCache {
+    key: Option<BackdropKey>,
+    texture: GlesTexture,
+}
+
+#[derive(Clone, PartialEq)]
+struct FrostKey {
+    behind: usize,
+    bounds: Rectangle<i32, Physical>,
+    opacity: u32,
+    radius: u32,
+    theme: Theme,
 }
 
 #[derive(PartialEq)]
 struct ElementKey {
     id: Id,
     commit: CommitCounter,
+    epoch: u64,
+    opaque: Vec<Rectangle<i32, Physical>>,
     geometry: Rectangle<i32, Physical>,
     source: Rectangle<f64, Buffer>,
     transform: Transform,
@@ -142,6 +162,7 @@ impl Glass {
                     UniformName::new("panel_origin", UniformType::_2f),
                     UniformName::new("output_size", UniformType::_2f),
                     UniformName::new("panel_size", UniformType::_2f),
+                    UniformName::new("blur_texel", UniformType::_2f),
                     UniformName::new("corner_radius", UniformType::_1f),
                     UniformName::new("surface_color", UniformType::_3f),
                     UniformName::new("daylight", UniformType::_1f),
@@ -150,7 +171,7 @@ impl Glass {
             )?,
             textures: None,
             lock: None,
-            backdrop: None,
+            backdrops: Vec::new(),
             metrics: BlurMetrics {
                 enabled: std::env::var_os("VANTAGE_FRAME_METRICS").is_some_and(|v| v == "1"),
                 ..Default::default()
@@ -159,7 +180,7 @@ impl Glass {
     }
 
     pub fn invalidate_backdrop(&mut self) {
-        self.backdrop = None;
+        self.backdrops.clear();
     }
 
     pub fn lock_blur(
@@ -225,7 +246,7 @@ impl Glass {
         wallpaper: &GlesTexture,
         size: Size<i32, Physical>,
         windows: &WindowScene,
-        style: GlassStyle,
+        style: GlassStyle<'_>,
     ) -> Result<&GlesTexture, GlesError> {
         let downsample = if style.full_effects { 4 } else { 8 };
         if !self.textures.as_ref().is_some_and(|buffers| {
@@ -233,7 +254,7 @@ impl Glass {
                 && buffers.scene.size().h == size.h
                 && buffers.downsample == downsample
         }) {
-            self.backdrop = None;
+            self.backdrops.clear();
             let full = (size.w, size.h).into();
             let reduced = (
                 (size.w + downsample - 1) / downsample,
@@ -247,34 +268,12 @@ impl Glass {
                 downsample,
             });
         }
-        let key = if !style.wallpaper_moving && windows.glass.len() == 1 {
-            let behind = &windows.elements[windows.glass[0].behind..];
-            Some(BackdropKey {
-                theme: style.theme,
-                overview: style.overview.to_bits(),
-                surface_epoch: if behind.is_empty() {
-                    0
-                } else {
-                    style.surface_epoch
-                },
-                elements: behind
-                    .iter()
-                    .map(|element| ElementKey {
-                        id: element.id().clone(),
-                        commit: element.current_commit(),
-                        geometry: element.geometry(1.0.into()),
-                        source: element.src(),
-                        transform: element.transform(),
-                        alpha: element.alpha().to_bits(),
-                    })
-                    .collect(),
-            })
-        } else {
-            None
-        };
-        let cached = key.is_some() && self.backdrop == key;
-        // Publish a key only after a complete successful composition.
-        self.backdrop = None;
+        // Cache at most four reduced-resolution textures. Keep a separate
+        // output per panel and reuse allocations even when content changes.
+        const CACHE_LIMIT: usize = 4;
+        let mut old = std::mem::take(&mut self.backdrops);
+        let mut next = Vec::new();
+        let mut prior_frost = Vec::new();
         let buffers = self.textures.as_mut().expect("glass textures allocated");
         let bounds = Rectangle::from_size(size);
         let mut scene = renderer.bind(&mut buffers.scene)?;
@@ -306,28 +305,116 @@ impl Glass {
             // The framebuffer binding retains a reference to the scene texture.
             drop(scene);
             let low_size = buffers.horizontal.size();
+            let low: Size<i32, Physical> = (low_size.w, low_size.h).into();
+            let behind = &windows.elements[panel.behind..];
+            // Wallpaper-only panels share a complete texture footprint,
+            // so moving them does not require new blur passes. Other panels
+            // snap their padded regions to 32-texel tiles.
+            let region = if behind.is_empty() && prior_frost.is_empty() {
+                Rectangle::from_size(low)
+            } else {
+                tile_region(blur_region(visible, size, low), low)
+            };
+            let footprint = source_footprint(region, size, low);
+            let nested = prior_frost
+                .iter()
+                .any(|frost: &FrostKey| frost.bounds.intersection(footprint).is_some());
+            let retain = next.len() < CACHE_LIMIT;
+            let key = if retain && !style.wallpaper_moving {
+                Some(BackdropKey {
+                    theme: style.theme,
+                    overview: style.overview.to_bits(),
+                    surface_epoch: if nested { style.surface_epoch } else { 0 },
+                    elements: behind
+                        .iter()
+                        .filter(|element| {
+                            nested
+                                || element
+                                    .geometry(1.0.into())
+                                    .intersection(footprint)
+                                    .is_some()
+                        })
+                        .map(|element| ElementKey {
+                            id: element.id().clone(),
+                            commit: element.current_commit(),
+                            epoch: style
+                                .surface_epochs
+                                .get(element.id())
+                                .copied()
+                                .unwrap_or(style.surface_epoch),
+                            opaque: element.opaque_regions(1.0.into()).iter().copied().collect(),
+                            geometry: element.geometry(1.0.into()),
+                            source: element.src(),
+                            transform: element.transform(),
+                            alpha: element.alpha().to_bits(),
+                        })
+                        .collect(),
+                    prior_frost: if nested {
+                        prior_frost.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    region,
+                })
+            } else {
+                None
+            };
+            let mut entry = if retain {
+                // Exact-key lookup is independent of the panel's stack
+                // index, preserving cached results when another panel closes.
+                let hit = key
+                    .as_ref()
+                    .and_then(|key| old.iter().position(|entry| entry.key.as_ref() == Some(key)));
+                Some(
+                    match hit.map(|i| old.swap_remove(i)).or_else(|| {
+                        let reuse = old.iter().position(|entry| {
+                            entry.key.is_none()
+                                || entry
+                                    .key
+                                    .as_ref()
+                                    .is_some_and(|old_key| old_key.region == region)
+                        });
+                        reuse.map(|i| old.swap_remove(i))
+                    }) {
+                        Some(entry) => entry,
+                        None => BackdropCache {
+                            key: None,
+                            texture: renderer
+                                .create_buffer(Fourcc::Abgr8888, (low_size.w, low_size.h).into())?,
+                        },
+                    },
+                )
+            } else {
+                None
+            };
+            let cached = key.is_some() && entry.as_ref().is_some_and(|entry| entry.key == key);
             self.metrics.record(cached);
             if !cached {
-                blur_pass(
+                blur_pass_region(
                     renderer,
                     &self.gaussian,
                     &buffers.scene,
                     &mut buffers.blurred,
                     (0.0, 0.0),
+                    region,
                 )?;
-                blur_pass(
+                blur_pass_region(
                     renderer,
                     &self.gaussian,
                     &buffers.blurred,
                     &mut buffers.horizontal,
                     (1.0 / low_size.w as f32, 0.0),
+                    region,
                 )?;
-                blur_pass(
+                blur_pass_region(
                     renderer,
                     &self.gaussian,
                     &buffers.horizontal,
-                    &mut buffers.blurred,
+                    entry
+                        .as_mut()
+                        .map_or(&mut buffers.blurred, |entry| &mut entry.texture),
                     (0.0, 1.0 / low_size.h as f32),
+                    region,
                 )?;
             }
             scene = renderer.bind(&mut buffers.scene)?;
@@ -345,7 +432,9 @@ impl Glass {
                     .into(),
             );
             frame.render_texture_from_to(
-                &buffers.blurred,
+                entry
+                    .as_ref()
+                    .map_or(&buffers.blurred, |entry| &entry.texture),
                 source,
                 panel.bounds,
                 &[Rectangle::new(visible.loc - panel.bounds.loc, visible.size)],
@@ -356,6 +445,10 @@ impl Glass {
                 &[
                     Uniform::new("panel_origin", (x as f32, y as f32)),
                     Uniform::new("output_size", (size.w as f32, size.h as f32)),
+                    Uniform::new(
+                        "blur_texel",
+                        (1.0 / low_size.w as f32, 1.0 / low_size.h as f32),
+                    ),
                     Uniform::new("corner_radius", panel.radius),
                     Uniform::new("surface_color", (r as f32, g as f32, b as f32)),
                     Uniform::new("daylight", daylight),
@@ -367,6 +460,17 @@ impl Glass {
                 ],
             )?;
             let _ = frame.finish()?;
+            if let Some(mut entry) = entry {
+                entry.key = key;
+                next.push(entry);
+            }
+            prior_frost.push(FrostKey {
+                behind: panel.behind,
+                bounds: panel.bounds,
+                opacity: panel.opacity.to_bits(),
+                radius: panel.radius.to_bits(),
+                theme: panel.theme,
+            });
         }
         if remaining > 0 {
             let mut frame = renderer.render(&mut scene, size, SURFACE_TRANSFORM)?;
@@ -374,9 +478,116 @@ impl Glass {
             let _ = frame.finish()?;
         }
         drop(scene);
-        // An entirely clipped panel never filled the blur texture.
-        self.backdrop = key.filter(|_| windows.glass[0].bounds.intersection(bounds).is_some());
+        // Publish only after the entire composition succeeded.
+        self.backdrops = next;
         Ok(&buffers.scene)
+    }
+}
+
+// Keep a conservative 24-texel halo for both Gaussian passes, bilinear
+// sampling, and the frost shader's refraction/reflection offsets. Texture
+// coordinates remain global; only destination damage is restricted.
+fn blur_region(
+    visible: Rectangle<i32, Physical>,
+    full: Size<i32, Physical>,
+    low: Size<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    fn axis(a: i32, span: i32, full: i32, low: i32) -> (i32, i32) {
+        let scale = f64::from(low) / f64::from(full);
+        let start = ((f64::from(a) * scale).floor() as i32 - 24).clamp(0, low);
+        let end = ((f64::from(a + span) * scale).ceil() as i32 + 24).clamp(start, low);
+        (start, end - start)
+    }
+    let (x, w) = axis(visible.loc.x, visible.size.w, full.w, low.w);
+    let (y, h) = axis(visible.loc.y, visible.size.h, full.h, low.h);
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+// Round out to stable tiles so tiny movement does not change the key.
+fn tile_region(
+    region: Rectangle<i32, Physical>,
+    low: Size<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    const TILE: i32 = 32;
+    fn axis(start: i32, span: i32, limit: i32) -> (i32, i32) {
+        let a = (start / TILE * TILE).clamp(0, limit);
+        let b = (((start + span + TILE - 1) / TILE) * TILE).clamp(a, limit);
+        (a, b - a)
+    }
+    let (x, w) = axis(region.loc.x, region.size.w, low.w);
+    let (y, h) = axis(region.loc.y, region.size.h, low.h);
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+// Map the padded texture region conservatively into the full-resolution
+// source. The additional pixels cover the downsample shader's 2-texel
+// offset plus bilinear taps. Include the full Gaussian padding as well.
+fn source_footprint(
+    region: Rectangle<i32, Physical>,
+    full: Size<i32, Physical>,
+    low: Size<i32, Physical>,
+) -> Rectangle<i32, Physical> {
+    fn axis(a: i32, span: i32, full: i32, low: i32) -> (i32, i32) {
+        let ratio = f64::from(full) / f64::from(low);
+        let start = ((f64::from(a) * ratio).floor() as i32 - 4).clamp(0, full);
+        let end = ((f64::from(a + span) * ratio).ceil() as i32 + 4).clamp(start, full);
+        (start, end - start)
+    }
+    let (x, w) = axis(region.loc.x, region.size.w, full.w, low.w);
+    let (y, h) = axis(region.loc.y, region.size.h, full.h, low.h);
+    Rectangle::new((x, y).into(), (w, h).into())
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+    #[test]
+    fn tiled_footprint_is_stable_and_includes_downsample_edges() {
+        let full = (1920, 1080).into();
+        let low = (480, 270).into();
+        let a = Rectangle::new((400, 400).into(), (400, 200).into());
+        let b = Rectangle::new((399, 399).into(), (400, 200).into());
+        let crossing = Rectangle::new((401, 401).into(), (400, 200).into());
+        let ra = tile_region(blur_region(a, full, low), low);
+        assert_eq!(ra, tile_region(blur_region(b, full, low), low));
+        assert_ne!(ra, tile_region(blur_region(crossing, full, low), low));
+        assert_eq!(ra, Rectangle::new((64, 64).into(), (160, 128).into()));
+        let f = source_footprint(ra, full, low);
+        assert_eq!(f, Rectangle::new((252, 252).into(), (648, 520).into()));
+        assert!(
+            f.intersection(Rectangle::new((1500, 100).into(), (100, 100).into()))
+                .is_none()
+        );
+        assert!(
+            f.intersection(Rectangle::new((250, 250).into(), (10, 10).into()))
+                .is_some()
+        );
+        assert_eq!(
+            source_footprint(Rectangle::from_size(low), full, low),
+            Rectangle::from_size(full)
+        );
+    }
+
+    #[test]
+    fn region_has_halo_and_clips_at_edges() {
+        let full = (1920, 1080).into();
+        let low = (480, 270).into();
+        assert_eq!(
+            blur_region(
+                Rectangle::new((400, 400).into(), (400, 200).into()),
+                full,
+                low
+            ),
+            Rectangle::new((76, 76).into(), (148, 98).into())
+        );
+        assert_eq!(
+            blur_region(Rectangle::new((0, 0).into(), (40, 40).into()), full, low),
+            Rectangle::new((0, 0).into(), (34, 34).into())
+        );
+        assert_eq!(
+            blur_region(Rectangle::from_size(full), full, low),
+            Rectangle::from_size(low)
+        );
     }
 }
 
@@ -388,6 +599,19 @@ fn blur_pass(
     direction: (f32, f32),
 ) -> Result<(), GlesError> {
     let dimensions = destination.size();
+    let region = Rectangle::from_size((dimensions.w, dimensions.h).into());
+    blur_pass_region(renderer, shader, source, destination, direction, region)
+}
+
+fn blur_pass_region(
+    renderer: &mut GlesRenderer,
+    shader: &GlesTexProgram,
+    source: &GlesTexture,
+    destination: &mut GlesTexture,
+    direction: (f32, f32),
+    region: Rectangle<i32, Physical>,
+) -> Result<(), GlesError> {
+    let dimensions = destination.size();
     let size = (dimensions.w, dimensions.h).into();
     let bounds = Rectangle::from_size(size);
     let mut target = renderer.bind(destination)?;
@@ -396,7 +620,7 @@ fn blur_pass(
         source,
         Rectangle::from_size(source.size().to_f64()),
         bounds,
-        &[bounds],
+        &[region],
         &[],
         Transform::Normal,
         1.0,

@@ -9,7 +9,7 @@ use vte4::gtk::cairo::{Context, Error as CairoError, FontWeight, Format, ImageSu
 use super::{status::Status, theme};
 use crate::palette::{Mode, Theme, mix};
 
-type ClockKey = (String, String, i32);
+type ClockKey = (String, String, i32, (i8, i8));
 const SIGN_WIDTH: i32 = 388;
 const SIGN_HEIGHT: i32 = 250;
 const FIELD: (f64, f64, f64, f64) = (34.0, 160.0, 320.0, 56.0);
@@ -57,24 +57,43 @@ impl LockScreen {
         renderer: &mut GlesRenderer,
         output: Size<i32, Physical>,
         status: &Status,
+        raster_shift: (i8, i8),
     ) -> Result<&GlesTexture, Box<dyn Error>> {
         let preferred = (output.h * 9 / 10).clamp(1, 1440);
         let width = (output.w - 24).clamp(1, preferred);
-        let key = (status.clock.clone(), status.date.clone(), width);
+        let key = (
+            status.clock.clone(),
+            status.date.clone(),
+            width,
+            raster_shift,
+        );
         if self.clock.as_ref().is_none_or(|(old, _)| *old != key) {
-            let texture =
-                theme::texture(renderer, (width, (width * 7 / 20).max(1)).into(), |ctx| {
+            let texture = theme::texture_pixels(
+                renderer,
+                (width, (width * 7 / 20).max(1)).into(),
+                |ctx| {
                     let scale = f64::from(width) / 560.0;
                     ctx.scale(scale, scale);
                     theme::display_font(ctx, 146.0);
                     theme::ink(ctx, (0.04, 0.035, 0.055), 0.43);
                     centered(ctx, &status.clock, 280.0, 132.0)?;
-                    theme::ink(ctx, (0.98, 0.98, 1.0), 1.0);
+                    theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
                     centered(ctx, &status.clock, 280.0, 128.0)?;
                     theme::font(ctx, 19.0, FontWeight::Bold);
-                    theme::ink(ctx, (0.96, 0.96, 1.0), 1.0);
+                    theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
                     centered(ctx, &status.date, 280.0, 171.0)
-                })?;
+                },
+                |pixels| {
+                    let phase = match raster_shift {
+                        (-1, -1) => 0,
+                        (1, -1) => 1,
+                        (1, 1) => 2,
+                        (-1, 1) => 3,
+                        _ => return,
+                    };
+                    mask_clock_and_date(pixels, width as usize, phase, true);
+                },
+            )?;
             self.clock = Some((key, texture));
         }
         Ok(&self.clock.as_ref().expect("lock clock rendered").1)
@@ -131,6 +150,323 @@ impl LockScreen {
             self.sign = Some((key, texture));
         }
         Ok(&self.sign.as_ref().expect("sign-in rendered").1)
+    }
+}
+
+fn mask_clock_and_date(pixels: &mut [u8], width: usize, phase: usize, half_mask: bool) {
+    if !half_mask {
+        mask_aod_pixels(pixels, width, phase, false);
+        return;
+    }
+    // Logical y=148 is the gap between the clock (baseline 128/132)
+    // and the smaller date (baseline 171). Align to the 4-row tile grid.
+    // Run the old mask over the original full raster to preserve the date
+    // exactly, including phase assignment and antialiased edge coverage.
+    let split = (width * 148 / 560 / 4 * 4 * width * 4).min(pixels.len());
+    let mut clock = pixels[..split].to_vec();
+    mask_aod_pixels(pixels, width, phase, false);
+    mask_aod_pixels(&mut clock, width, phase, true);
+    brighten_clock(&mut clock);
+    pixels[..split].copy_from_slice(&clock);
+}
+
+// Compensate the change from three lit pixels per tile to two wherever
+// white glyph coverage has headroom. Scale premultiplied RGB and alpha
+// together, saturating at full coverage; never relight masked pixels,
+// alter the shadow, or request increased physical panel brightness.
+fn brighten_clock(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let word = u32::from_ne_bytes(*pixel);
+        let a = word >> 24;
+        let r = (word >> 16) & 255;
+        let g = (word >> 8) & 255;
+        let b = word & 255;
+        if a == 0 || r.min(g).min(b) * 10 < a * 9 {
+            continue;
+        }
+        let gain = |v: u32| ((3 * v + 1) / 2).min(255);
+        *pixel = ((gain(a) << 24) | (gain(r) << 16) | (gain(g) << 8) | gain(b)).to_ne_bytes();
+    }
+}
+
+fn mask_aod_pixels(pixels: &mut [u8], width: usize, phase: usize, half_mask: bool) {
+    if width == 0 {
+        return;
+    }
+    // Cairo ARGB32 rows are tightly packed, with alpha in the high byte.
+    let pixels = pixels.as_chunks_mut::<4>().0;
+    let height = pixels.len() / width;
+    let mut next_partial_phase = 0;
+    const TILES: [(usize, usize); 4] = [(0, 0), (2, 0), (0, 2), (2, 2)];
+    const PIXELS: [(usize, usize); 4] = [(0, 0), (1, 1), (1, 0), (0, 1)];
+
+    for block_y in (0..height).step_by(4) {
+        for block_x in (0..width).step_by(4) {
+            for (tile_x, tile_y) in TILES {
+                let mut lit = [0; 4];
+                let mut count = 0;
+                for (dx, dy) in PIXELS {
+                    let x = block_x + tile_x + dx;
+                    let y = block_y + tile_y + dy;
+                    if x < width && y < height {
+                        let index = y * width + x;
+                        let argb = u32::from_ne_bytes(pixels[index]);
+                        if argb >> 24 != 0 && argb & 0x00ff_ffff != 0 {
+                            lit[count] = index;
+                            count += 1;
+                        }
+                    }
+                }
+
+                // Full 2×2 tiles use the same phase at each relative position.
+                // Cycle through partial tiles in 4×4 blocks so each block and
+                // the whole raster split their lit pixels evenly across phases.
+                let start_phase = if count == 4 { 0 } else { next_partial_phase };
+                let offset = (phase + 4 - start_phase) % 4;
+                next_partial_phase = (next_partial_phase + count) % 4;
+                for (i, &index) in lit[..count].iter().enumerate() {
+                    let suppress = if half_mask {
+                        // Full tiles alternate diagonal pairs. Partial tiles
+                        // alternate individual lit pixels with balanced carry.
+                        if count == 4 {
+                            i / 2 == phase % 2
+                        } else {
+                            (start_phase + i) % 2 == phase % 2
+                        }
+                    } else {
+                        i == offset
+                    };
+                    if !suppress {
+                        continue;
+                    }
+                    // Clear the premultiplied color while retaining edge coverage.
+                    // This composites to black on black, while partial coverage
+                    // lets the wallpaper contribute through antialiased edges.
+                    let alpha = u32::from_ne_bytes(pixels[index]) & 0xff00_0000;
+                    pixels[index] = alpha.to_ne_bytes();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pixel_mask_tests {
+    use super::{brighten_clock, mask_aod_pixels, mask_clock_and_date};
+
+    fn masked(original: &[u32], width: usize, phase: usize) -> Vec<u32> {
+        let mut pixels: Vec<_> = original.iter().flat_map(|p| p.to_ne_bytes()).collect();
+        mask_aod_pixels(&mut pixels, width, phase, false);
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u32::from_ne_bytes(*p))
+            .collect()
+    }
+
+    #[test]
+    fn compensation_respects_white_ceiling_and_mask() {
+        let original = [
+            0u32,
+            0xff00_0000,
+            0x8040_3030,
+            0x8080_8080,
+            0xc8c8_c8c8,
+            0xffff_ffff,
+        ];
+        let mut bytes: Vec<_> = original.iter().flat_map(|p| p.to_ne_bytes()).collect();
+        brighten_clock(&mut bytes);
+        let after: Vec<_> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u32::from_ne_bytes(*p))
+            .collect();
+        assert_eq!(
+            after,
+            [
+                0,
+                0xff00_0000,
+                0x8040_3030,
+                0xc0c0_c0c0,
+                0xffff_ffff,
+                0xffff_ffff
+            ]
+        );
+    }
+
+    #[test]
+    fn stronger_clock_preserves_previous_date_raster() {
+        let width = 56;
+        let height = 20;
+        let original = vec![255u8; width * height * 4];
+        let split = width * 148 / 560 / 4 * 4 * width * 4;
+        for phase in 0..4 {
+            let mut standard = original.clone();
+            let mut stronger = original.clone();
+            mask_clock_and_date(&mut standard, width, phase, false);
+            mask_clock_and_date(&mut stronger, width, phase, true);
+            assert_eq!(standard[split..], stronger[split..]);
+            assert_ne!(standard[..split], stronger[..split]);
+        }
+    }
+
+    #[test]
+    fn half_mask_balances_each_phase_and_rotates_diagonals() {
+        for width in [1, 2, 5, 13] {
+            let original: Vec<u32> = (0..width * 11)
+                .map(|i| if i % 5 == 3 { 0 } else { 0x8060_6060 })
+                .collect();
+            let count = original.iter().filter(|&&v| v != 0).count();
+            let mut visits = vec![0; original.len()];
+            for phase in 0..4 {
+                let mut bytes: Vec<_> = original.iter().flat_map(|p| p.to_ne_bytes()).collect();
+                mask_aod_pixels(&mut bytes, width, phase, true);
+                let after: Vec<_> = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| u32::from_ne_bytes(*p))
+                    .collect();
+                let mut off = 0;
+                for (i, (&a, &b)) in original.iter().zip(&after).enumerate() {
+                    if a != b {
+                        assert_eq!(b, 0x8000_0000);
+                        off += 1;
+                        visits[i] += 1;
+                    }
+                }
+                assert!((count / 2..=count.div_ceil(2)).contains(&off));
+                for y in (0..11).step_by(2) {
+                    for x in (0..width).step_by(2) {
+                        let mut local_lit = 0usize;
+                        let mut local_off = 0;
+                        for row in y..(y + 2).min(11) {
+                            for col in x..(x + 2).min(width) {
+                                let i = row * width + col;
+                                local_lit += usize::from(original[i] != 0);
+                                local_off += usize::from(original[i] != after[i]);
+                            }
+                        }
+                        assert!((local_lit / 2..=local_lit.div_ceil(2)).contains(&local_off));
+                    }
+                }
+            }
+            for (before, visits) in original.into_iter().zip(visits) {
+                assert_eq!(visits, if before == 0 { 0 } else { 2 });
+            }
+        }
+        for phase in 0..4 {
+            let mut bytes = vec![255u8; 4 * 4];
+            mask_aod_pixels(&mut bytes, 2, phase, true);
+            let off: Vec<_> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u32::from_ne_bytes(*p) == 0xff00_0000)
+                .collect();
+            assert_eq!(off[0], off[3]);
+            assert_eq!(off[1], off[2]);
+            assert_ne!(off[0], off[1]);
+        }
+    }
+
+    #[test]
+    fn phase_counts_and_coverage_on_uneven_rasters() {
+        for width in [1, 2, 5, 13] {
+            let height = 11;
+            for lit_count in 0..=width * height {
+                let mut original = vec![0; width * height];
+                // A full permutation with holes spread across rows and tiles.
+                for i in 0..lit_count {
+                    let index = i * 17 % original.len();
+                    original[index] = 0xffff_ffff;
+                }
+                let mut visits = vec![0; original.len()];
+                for phase in [3, 1, 0, 2] {
+                    let pixels = masked(&original, width, phase);
+                    let mut count = 0;
+                    for (i, (&before, &after)) in original.iter().zip(&pixels).enumerate() {
+                        if before != after {
+                            assert_eq!((before, after), (0xffff_ffff, 0xff00_0000));
+                            visits[i] += 1;
+                            count += 1;
+                        }
+                    }
+                    assert!((lit_count / 4..=lit_count.div_ceil(4)).contains(&count));
+                }
+                for (before, visits) in original.into_iter().zip(visits) {
+                    assert_eq!(visits, usize::from(before != 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn phases_are_locally_dispersed_in_solid_and_partial_tiles() {
+        let width = 11;
+        let height = 9;
+        let original: Vec<_> = (0..height)
+            .flat_map(|y| {
+                (0..width).map(move |x| {
+                    if x < 4 || (x + 2 * y) % 5 > 1 {
+                        0xffff_ffff
+                    } else {
+                        0
+                    }
+                })
+            })
+            .collect();
+
+        for phase in 0..4 {
+            let pixels = masked(&original, width, phase);
+            for size in [2, 4] {
+                for y in (0..height).step_by(size) {
+                    for x in (0..width).step_by(size) {
+                        let mut lit = 0usize;
+                        let mut off = 0;
+                        for row in y..(y + size).min(height) {
+                            for col in x..(x + size).min(width) {
+                                let index = row * width + col;
+                                lit += usize::from(original[index] != 0);
+                                off += usize::from(pixels[index] != original[index]);
+                            }
+                        }
+                        assert!((lit / 4..=lit.div_ceil(4)).contains(&off));
+                    }
+                }
+            }
+            // Check across tile borders inside the solid region as well.
+            for y in 0..height - 2 {
+                for x in 0..3 {
+                    let i = y * width + x;
+                    let square = [i, i + 1, i + width, i + width + 1];
+                    assert_eq!(
+                        square
+                            .into_iter()
+                            .filter(|&i| pixels[i] != original[i])
+                            .count(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_edge_alpha_and_leaves_background_untouched() {
+        let original = [0, 0x0000_0001, 0x8000_0000, 0xff00_0000, 0x6020_3060];
+        let mut masked_phases = 0;
+        for phase in 0..4 {
+            let pixels = masked(&original, original.len(), phase);
+            assert_eq!(pixels[..4], original[..4]);
+            if pixels[4] != original[4] {
+                assert_eq!(pixels[4], 0x6000_0000);
+                masked_phases += 1;
+            }
+        }
+        assert_eq!(masked_phases, 1);
     }
 }
 

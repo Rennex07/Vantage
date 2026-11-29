@@ -64,6 +64,7 @@ pub struct State {
     spaces: [Space<Window>; WORKSPACE_COUNT],
     opening_windows: Vec<(Window, Opening)>,
     minimize_motion: Vec<(Window, crate::shell::timeline::Animation)>,
+    minimize_anchors: Vec<(Window, Point<f64, Logical>)>,
     dragged_window: Option<windows::WindowDrag>,
     resizing_window: Option<Window>,
     overview: overview::Overview,
@@ -77,6 +78,11 @@ pub struct State {
     pub status_panel: Panel,
     pub status_hovered: Option<Action>,
     status_pressed: Option<Action>,
+    pub status_slider: Option<(status::SliderKind, u8)>,
+    pub tray_request: Option<u64>,
+    tray_sequence: u64,
+    pub tray_path: Vec<i32>,
+    pub tray_page: usize,
     pub status_error: Option<&'static str>,
     pub native_session: bool,
     pub notifications: std::rc::Rc<std::cell::RefCell<crate::notifications::Center>>,
@@ -87,7 +93,10 @@ pub struct State {
     pub status_hits: Option<(Rectangle<i32, Physical>, Rectangle<i32, Physical>)>,
     pub bar_height: Option<i32>,
     host_focused: bool,
+    last_activity: Instant,
+    idle_lock_minutes: u64,
     pub workspaces: Workspaces,
+    workspace_swipe: crate::shell::workspaces::Swipe,
     popups: PopupManager,
     xdg_shell: XdgShellState,
     seat_state: SeatState<Self>,
@@ -96,7 +105,10 @@ pub struct State {
     cursor: CursorImageStatus,
     intercepted_keys: std::collections::HashSet<u32>,
     pub redraw: bool,
+    pub cursor_redraw: bool,
     pub surface_epoch: u64,
+    pub close_event: Option<(smithay::backend::renderer::element::Id, usize, Instant)>,
+    pub surface_epochs: std::collections::HashMap<smithay::backend::renderer::element::Id, u64>,
     pub closed: bool,
     pub pending_clients: bool,
     pub dock_hits: Option<DockHits>,
@@ -107,6 +119,8 @@ pub struct State {
     dock_right_pressed: bool,
     pub dock_pins: Vec<crate::preferences::DockPin>,
     pub status: Status,
+    pub controls: Option<crate::system_controls::Controls>,
+    pub control_snapshot: crate::system_controls::Snapshot,
     pub display_brightness: u8,
     pub appearance: Appearance,
 }
@@ -160,6 +174,7 @@ impl State {
             spaces,
             opening_windows: Vec::new(),
             minimize_motion: Vec::new(),
+            minimize_anchors: Vec::new(),
             dragged_window: None,
             resizing_window: None,
             overview: overview::Overview::default(),
@@ -173,6 +188,11 @@ impl State {
             status_panel: Panel::Closed,
             status_hovered: None,
             status_pressed: None,
+            status_slider: None,
+            tray_request: None,
+            tray_sequence: 0,
+            tray_path: Vec::new(),
+            tray_page: 0,
             status_error: None,
             native_session: false,
             notifications: Default::default(),
@@ -183,7 +203,10 @@ impl State {
             status_hits: None,
             bar_height: None,
             host_focused: true,
+            last_activity: Instant::now(),
+            idle_lock_minutes: crate::preferences::idle_lock_minutes(),
             workspaces: Workspaces::default(),
+            workspace_swipe: Default::default(),
             popups: PopupManager::default(),
             xdg_shell: XdgShellState::new::<Self>(display),
             seat_state,
@@ -195,7 +218,10 @@ impl State {
             shm: ShmState::new::<Self>(display, Vec::new()),
             dmabuf: dmabuf::Buffers::new(),
             redraw: true,
+            cursor_redraw: false,
             surface_epoch: 0,
+            close_event: None,
+            surface_epochs: Default::default(),
             closed: false,
             pending_clients: false,
             dock_hits: None,
@@ -206,6 +232,8 @@ impl State {
             dock_right_pressed: false,
             dock_pins: crate::preferences::dock_pins(),
             status: Status::read(),
+            controls: None,
+            control_snapshot: Default::default(),
             display_brightness: crate::preferences::brightness(),
             appearance: crate::preferences::appearance(),
             display: display.clone(),
@@ -358,8 +386,39 @@ impl State {
             {
                 return Some(action);
             }
-            status::action_at(hits, point, self.status_panel, self.native_session)
-                .filter(|action| *action != Action::Notifications || self.notifications_available)
+            let action = status::action_at(hits, point, self.status_panel, self.native_session)?;
+            match action {
+                Action::TrayRow(index) => self
+                    .control_snapshot
+                    .items
+                    .get(index)
+                    .map(|(id, _)| Action::TrayOpen(*id)),
+                Action::TrayMenuRow(index) => {
+                    let (menu, entries) = status::tray_entries(
+                        &self.control_snapshot,
+                        self.tray_request,
+                        &self.tray_path,
+                    )?;
+                    let entry = entries.get(self.tray_page * status::TRAY_PAGE_SIZE + index)?;
+                    (entry.enabled && !entry.separator).then_some(Action::TrayEntry(
+                        menu.request_id,
+                        menu.generation,
+                        entry.id,
+                        entry.submenu,
+                    ))
+                }
+                Action::TrayPage(delta) => {
+                    let (_, entries) = status::tray_entries(
+                        &self.control_snapshot,
+                        self.tray_request,
+                        &self.tray_path,
+                    )?;
+                    let next = self.tray_page.checked_add_signed(isize::from(delta))?;
+                    (next * status::TRAY_PAGE_SIZE < entries.len()).then_some(action)
+                }
+                Action::Notifications if !self.notifications_available => None,
+                other => Some(other),
+            }
         })
     }
 
@@ -369,6 +428,59 @@ impl State {
 
     pub fn refresh_preferences(&mut self) {
         self.check_locker();
+        if self.status_panel != Panel::TrayMenu && self.tray_request.is_some() {
+            self.close_tray_menu();
+        }
+        if let Some(snapshot) = self
+            .controls
+            .as_ref()
+            .and_then(|controls| controls.snapshot())
+            && self.control_snapshot != snapshot
+        {
+            self.control_snapshot = snapshot;
+            self.status_pressed = None;
+            if let Some(request) = self.tray_request {
+                if matches!(&self.control_snapshot.tray_menu,Some(crate::system_controls::TrayMenuState::Unavailable {request_id}) if *request_id == request)
+                {
+                    self.close_tray_menu();
+                    self.status_panel = Panel::Tray;
+                } else if let Some((_, entries)) =
+                    status::tray_entries(&self.control_snapshot, self.tray_request, &self.tray_path)
+                {
+                    self.tray_page = self
+                        .tray_page
+                        .min(entries.len().saturating_sub(1) / status::TRAY_PAGE_SIZE);
+                } else if self
+                    .control_snapshot
+                    .tray_menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.request_id() == request)
+                {
+                    self.tray_path.clear();
+                    self.tray_page = 0;
+                }
+            }
+            self.redraw = true;
+        }
+        let timeout = crate::preferences::idle_lock_minutes();
+        let now = Instant::now();
+        if timeout != self.idle_lock_minutes {
+            self.idle_lock_minutes = timeout;
+            self.last_activity = now;
+        }
+        if self.native_session
+            && self.host_focused
+            && !self.lock_active()
+            && crate::power::idle_due(self.last_activity, now, timeout)
+        {
+            // Never repeatedly attempt an unavailable PAM lock.
+            self.last_activity = now;
+            if lock::local_password_missing() {
+                eprintln!("Automatic lock unavailable: no local password");
+            } else if let Err(error) = self.start_locker() {
+                eprintln!("Automatic lock unavailable: {error}");
+            }
+        }
         let pins = crate::preferences::dock_pins();
         if self.dock_pins != pins {
             self.dock_pins = pins;
@@ -386,6 +498,7 @@ impl State {
                 self.overview.settle();
                 self.opening_windows.clear();
                 self.minimize_motion.clear();
+                self.minimize_anchors.clear();
             }
             self.redraw = true;
         }
@@ -426,6 +539,7 @@ impl State {
             return;
         }
         self.dock_menu = None;
+        self.status_slider = None;
         self.output.set_preferred(mode);
         self.output
             .change_current_state(Some(mode), None, None, None);
@@ -460,6 +574,13 @@ impl CompositorHandler for State {
     fn commit(&mut self, surface: &WlSurface) {
         smithay::backend::renderer::utils::on_commit_buffer_handler::<Self>(surface);
         self.surface_committed(surface);
+    }
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.surface_epochs
+            .remove(&smithay::backend::renderer::element::Id::from_wayland_resource(surface));
+        self.surface_epoch = self.surface_epoch.wrapping_add(1);
+        self.redraw = true;
     }
 }
 

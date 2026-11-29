@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     error::Error,
     f64::consts::{FRAC_PI_2, PI, TAU},
 };
@@ -15,9 +16,6 @@ use smithay::{
 };
 use vte4::gtk::cairo::{Context, Error as CairoError, FontSlant, FontWeight, Format, ImageSurface};
 
-pub const INK: (f64, f64, f64) = (0.025, 0.044, 0.102);
-pub const BLUE: (f64, f64, f64) = (0.569, 0.749, 0.980);
-pub const AMBER: (f64, f64, f64) = (0.925, 0.718, 0.486);
 pub const TEXT: (f64, f64, f64) = (0.933, 0.957, 1.0);
 
 pub fn ink(context: &Context, (r, g, b): (f64, f64, f64), alpha: f64) {
@@ -45,7 +43,30 @@ pub fn draw_card(
     radius: f64,
     opacity: f64,
 ) -> Result<(), CairoError> {
-    paint_card(context, width, height, radius, opacity, false)
+    frost_surface(
+        context,
+        (1.0, 1.0, width - 2.0, height - 2.0),
+        radius,
+        (0.105, 0.112, 0.125),
+        TEXT,
+        0.96 * opacity,
+    )
+}
+
+pub fn frost_surface(
+    context: &Context,
+    bounds: (f64, f64, f64, f64),
+    radius: f64,
+    tint: crate::palette::Color,
+    edge: crate::palette::Color,
+    opacity: f64,
+) -> Result<(), CairoError> {
+    rounded(context, bounds, radius);
+    ink(context, tint, opacity);
+    context.fill_preserve()?;
+    ink(context, edge, 0.12);
+    context.set_line_width(1.0);
+    context.stroke()
 }
 
 pub fn glass_surface(
@@ -81,51 +102,41 @@ pub fn glass_surface(
     context.stroke()
 }
 
-fn paint_card(
-    context: &Context,
-    width: f64,
-    height: f64,
-    radius: f64,
-    opacity: f64,
-    solid: bool,
-) -> Result<(), CairoError> {
-    rounded(context, (1.0, 1.0, width - 2.0, height - 2.0), radius);
-    let body = vte4::gtk::cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
-    body.add_color_stop_rgba(
-        0.0,
-        0.078,
-        0.135,
-        0.244,
-        if solid { 1.0 } else { 0.98 * opacity },
-    );
-    body.add_color_stop_rgba(
-        0.27,
-        INK.0,
-        INK.1,
-        INK.2,
-        if solid { 1.0 } else { 0.96 * opacity },
-    );
-    body.add_color_stop_rgba(
-        1.0,
-        0.015,
-        0.027,
-        0.067,
-        if solid { 1.0 } else { 0.98 * opacity },
-    );
-    context.set_source(body)?;
-    context.fill_preserve()?;
-    let rim = vte4::gtk::cairo::LinearGradient::new(0.0, 0.0, width, height);
-    rim.add_color_stop_rgba(0.0, 0.75, 0.90, 1.0, 0.72);
-    rim.add_color_stop_rgba(0.45, BLUE.0, BLUE.1, BLUE.2, 0.27);
-    rim.add_color_stop_rgba(1.0, BLUE.0, BLUE.1, BLUE.2, 0.44);
-    context.set_source(rim)?;
-    context.set_line_width(1.0);
-    context.stroke()
-}
-
 pub fn font(context: &Context, size: f64, weight: FontWeight) {
     context.select_font_face("Roboto", FontSlant::Normal, weight);
     context.set_font_size(size);
+}
+
+pub fn fit_text<'a>(
+    context: &Context,
+    text: &'a str,
+    width: f64,
+) -> Result<Cow<'a, str>, CairoError> {
+    let text = if text.contains('\0') {
+        Cow::Owned(text.replace('\0', "�"))
+    } else {
+        Cow::Borrowed(text)
+    };
+    let fits = |text: &str| Ok::<_, CairoError>(context.text_extents(text)?.x_advance() <= width);
+    if fits(&text)? {
+        return Ok(text);
+    }
+    let mut label = String::from("…");
+    if !fits(&label)? {
+        return Ok(Cow::Borrowed(""));
+    }
+    for ch in text.chars() {
+        label.pop();
+        label.push(ch);
+        label.push('…');
+        if !fits(&label)? {
+            label.pop();
+            label.pop();
+            label.push('…');
+            break;
+        }
+    }
+    Ok(Cow::Owned(label))
 }
 
 pub fn display_font(context: &Context, size: f64) {
@@ -144,8 +155,18 @@ pub fn texture(
     size: Size<i32, Physical>,
     paint: impl FnOnce(&Context) -> Result<(), CairoError>,
 ) -> Result<GlesTexture, Box<dyn Error>> {
+    texture_pixels(renderer, size, paint, |_| {})
+}
+
+pub fn texture_pixels(
+    renderer: &mut GlesRenderer,
+    size: Size<i32, Physical>,
+    paint: impl FnOnce(&Context) -> Result<(), CairoError>,
+    modify: impl FnOnce(&mut [u8]),
+) -> Result<GlesTexture, Box<dyn Error>> {
     let mut image = ImageSurface::create(Format::ARgb32, size.w, size.h)?;
     paint(&Context::new(&image)?)?;
+    modify(&mut image.data()?);
     Ok(renderer.import_memory(
         &image.data()?,
         Fourcc::Argb8888,

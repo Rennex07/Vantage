@@ -1,58 +1,116 @@
 window.thunar.background {
   background-color: transparent;
   color: @theme_fg_color;
+  font-family: Roboto, sans-serif;
+  font-size: 11pt;
 }
 
-headerbar,
-.titlebar,
+window.thunar headerbar,
+window.thunar .titlebar,
 window.thunar headerbar:backdrop,
 window.thunar .titlebar:backdrop {
-  background: linear-gradient(alpha(@vantage_raised, 0.75), alpha(@theme_bg_color, 0.55));
-  border-bottom-color: alpha(@borders, 0.45);
-  box-shadow: inset 0 2px alpha(white, 0.45);
-  color: @theme_fg_color;
-}
-
-menubar,
-toolbar,
-statusbar {
-  background: alpha(@theme_bg_color, 0.45);
-  color: @theme_fg_color;
-}
-
-entry {
-  background: alpha(@theme_base_color, 0.88);
-  color: @theme_text_color;
-  border-color: @borders;
-  border-radius: 14px;
-}
-
-toolbar button,
-headerbar button {
-  border-radius: 14px;
-  color: @theme_fg_color;
-}
-
-window.thunar toolbar button:not(.flat) {
-  background: alpha(@vantage_raised, 0.65);
-  border-color: alpha(@borders, 0.20);
+  min-height: 40px;
+  padding: 0 8px;
+  background: @theme_bg_color;
+  border-bottom: 1px solid alpha(@theme_fg_color, 0.16);
   box-shadow: none;
+  color: @theme_fg_color;
+  text-shadow: none;
+  transition: none;
+}
+
+window.thunar headerbar .title,
+window.thunar .titlebar .title {
+  padding: 0 8px;
+  font-weight: 600;
+}
+
+window.thunar headerbar:backdrop,
+window.thunar .titlebar:backdrop {
+  color: alpha(@theme_fg_color, 0.82);
+}
+
+window.thunar menubar,
+window.thunar toolbar,
+window.thunar statusbar {
+  background: @theme_bg_color;
+  color: @theme_fg_color;
+}
+
+window.thunar entry {
+  background: @theme_base_color;
+  color: @theme_text_color;
+  border-color: alpha(@theme_fg_color, 0.55);
+  border-radius: 8px;
+  box-shadow: none;
+  transition: none;
+}
+
+window.thunar toolbar button,
+window.thunar headerbar button,
+window.thunar .titlebar button {
+  border-radius: 8px;
+  color: @theme_fg_color;
+  box-shadow: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+  transition: none;
+}
+
+window.thunar toolbar button:not(.flat),
+window.thunar headerbar button:not(.flat),
+window.thunar .titlebar button:not(.flat) {
+  background: @theme_bg_color;
+  border-color: alpha(@theme_fg_color, 0.20);
+}
+
+window.thunar headerbar button.titlebutton,
+window.thunar .titlebar button.titlebutton {
+  min-width: 30px;
+  min-height: 30px;
+  margin: 5px 0;
+  padding: 0;
+  background: transparent;
+  border: none;
 }
 
 window.thunar toolbar button:hover,
-headerbar button:hover {
-  background: alpha(@theme_selected_bg_color, 0.84);
-  color: @theme_fg_color;
+window.thunar headerbar button:hover,
+window.thunar .titlebar button:hover {
+  background: @vantage_raised;
+}
+
+window.thunar toolbar button:active,
+window.thunar toolbar button:checked,
+window.thunar headerbar button:active,
+window.thunar .titlebar button:active {
+  background: @theme_selected_bg_color;
+}
+
+window.thunar toolbar button:disabled,
+window.thunar headerbar button:disabled,
+window.thunar .titlebar button:disabled,
+window.thunar entry:disabled {
+  color: alpha(@theme_fg_color, 0.60);
+}
+
+window.thunar entry:focus,
+window.thunar toolbar button:focus,
+window.thunar headerbar button:focus,
+window.thunar .titlebar button:focus,
+window.thunar treeview.view header button:focus {
+  outline: 2px solid @borders;
+  outline-offset: -2px;
 }
 
 window.thunar scrolledwindow,
-window.thunar .view,
 window.thunar .sidebar .view {
   background-color: transparent;
 }
 
 window.thunar .sidebar {
-  background-color: alpha(@theme_base_color, 0.36);
+  background-color: alpha(@theme_bg_color, 0.80);
+  border-right: 1px solid alpha(@theme_fg_color, 0.16);
 }
 
 window.thunar .sidebar .view {
@@ -60,28 +118,36 @@ window.thunar .sidebar .view {
 }
 
 window.thunar .view {
-  background-color: alpha(@theme_base_color, 0.13);
+  background-color: alpha(@theme_base_color, 0.80);
   color: @theme_text_color;
 }
 
-window.thunar .view:selected {
-  background-color: alpha(@theme_selected_bg_color, 0.95);
+window.thunar .view:selected,
+window.thunar .sidebar .view:selected {
+  background-color: @theme_selected_bg_color;
   color: @theme_selected_fg_color;
 }
 
 window.thunar treeview.view header button {
-  background: alpha(@vantage_raised, 0.74);
-  border-color: alpha(@borders, 0.20);
+  background: @theme_bg_color;
+  border-color: alpha(@theme_fg_color, 0.16);
   border-radius: 0;
+  box-shadow: none;
   color: @theme_fg_color;
   font-weight: 600;
-  padding: 7px 9px;
+  padding: 6px 9px;
+  transition: none;
 }
 
 window.thunar treeview.view header button:hover {
-  background: alpha(@theme_selected_bg_color, 0.90);
+  background: @vantage_raised;
 }
 
-scrollbar slider {
-  background-color: alpha(@borders, 0.67);
+window.thunar scrollbar slider {
+  background-color: alpha(@theme_fg_color, 0.48);
+  transition: none;
+}
+
+window.thunar scrollbar slider:hover {
+  background-color: @borders;
 }

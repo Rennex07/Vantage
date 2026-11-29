@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use smithay::{
     backend::renderer::{
         element::{
-            AsRenderElements, surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
+            AsRenderElements, Id, surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
         },
         gles::GlesRenderer,
     },
@@ -36,6 +36,15 @@ use super::{State, input::BUTTON_LEFT};
 pub struct WindowScene {
     pub elements: Vec<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
     pub glass: Vec<FrostedWindow>,
+    pub close_candidate: Option<CloseCandidate>,
+}
+
+pub struct CloseCandidate {
+    pub id: Id,
+    pub workspace: usize,
+    pub count: usize,
+    pub bounds: Rectangle<i32, Physical>,
+    pub frost: Option<crate::palette::Theme>,
 }
 
 pub(super) struct WindowDrag {
@@ -47,6 +56,10 @@ pub(super) struct WindowDrag {
 impl State {
     pub(super) fn surface_committed(&mut self, surface: &WlSurface) {
         self.surface_epoch = self.surface_epoch.wrapping_add(1);
+        self.surface_epochs.insert(
+            smithay::backend::renderer::element::Id::from_wayland_resource(surface),
+            self.surface_epoch,
+        );
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
@@ -78,14 +91,27 @@ impl State {
             toplevel.send_configure();
         }
         if was_empty && !is_empty {
-            let launch =
-                window_app(&window).and_then(|app| self.pending_launches[app.index()].take());
-            let desktop_launch = match self.dock_target(&window) {
-                Some(Target::Desktop(id)) => self.pending_desktop.remove(&id),
-                _ => None,
+            let parent = transient_parent(&window)
+                .and_then(|surface| self.find_window(&surface))
+                .filter(|(_, parent)| parent != &window && !parent.bbox().size.is_empty());
+            // Dialogs belong to their parent, not an unrelated pending dock launch.
+            let launch = if parent.is_none() {
+                window_app(&window).and_then(|app| self.pending_launches[app.index()].take())
+            } else {
+                None
             };
-            let workspace = launch
-                .map(|launch| launch.workspace)
+            let desktop_launch = if parent.is_none() {
+                match self.dock_target(&window) {
+                    Some(Target::Desktop(id)) => self.pending_desktop.remove(&id),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let workspace = parent
+                .as_ref()
+                .map(|(index, _)| *index)
+                .or_else(|| launch.map(|launch| launch.workspace))
                 .or_else(|| desktop_launch.map(|(_, workspace)| workspace))
                 .unwrap_or(index);
             let Some(output) = self.spaces[workspace].output_geometry(&self.output) else {
@@ -94,7 +120,18 @@ impl State {
             if workspace != index {
                 self.spaces[index].unmap_elem(&window);
             }
-            let location = centered_location(&window, output.size);
+            let location = parent
+                .as_ref()
+                .and_then(|(_, parent)| {
+                    let parent_location = self.spaces[workspace].element_location(parent)?;
+                    let area = self.work_area(workspace)?;
+                    Some(transient_location(
+                        Rectangle::new(parent_location, parent.geometry().size),
+                        window.geometry().size,
+                        area,
+                    ))
+                })
+                .unwrap_or_else(|| centered_location(&window, output.size));
             self.opening_windows
                 .retain(|(opening, _)| opening != &window);
             if !self.appearance.reduce_motion && !geometry::is_fullscreen(&window) {
@@ -107,7 +144,9 @@ impl State {
                 self.focus_window(Some(&window));
             }
         } else if !was_empty && is_empty {
+            self.note_window_closed(index, &window);
             self.minimize_motion.retain(|(other, _)| other != &window);
+            self.minimize_anchors.retain(|(other, _)| other != &window);
             self.minimized_windows.retain(|other| other != &window);
             self.forget_window_geometry(&window);
             self.opening_windows.retain(|(other, _)| other != &window);
@@ -117,6 +156,21 @@ impl State {
             return;
         }
         self.apply_window_geometry(&window);
+    }
+
+    fn note_window_closed(&mut self, index: usize, window: &Window) {
+        let now = Instant::now();
+        if index == self.workspaces.active
+            && !self.notifications_private(now)
+            && !self.appearance.reduce_motion
+            && self.overview.amount(now) == 0.0
+            && !self.workspaces.is_animating()
+            && !self.minimized_windows.contains(window)
+            && !geometry::is_fullscreen(window)
+            && let Some(top) = window.toplevel()
+        {
+            self.close_event = Some((Id::from_wayland_resource(top.wl_surface()), index, now));
+        }
     }
 
     pub(super) fn find_window(&self, root: &WlSurface) -> Option<(usize, Window)> {
@@ -220,6 +274,7 @@ impl State {
                 .any(|(other, _)| other == window)
         {
             self.minimize_motion.retain(|(other, _)| other != window);
+            self.minimize_anchors.retain(|(other, _)| other != window);
             return;
         }
         let now = Instant::now();
@@ -231,6 +286,12 @@ impl State {
         {
             track.retarget(target, now, Duration::from_millis(180), Ease::Out);
         } else {
+            if let Some(anchor) = self
+                .dock_target(window)
+                .and_then(|target| self.dock_hits.as_ref()?.anchor_for(&target))
+            {
+                self.minimize_anchors.push((window.clone(), anchor));
+            }
             let mut track = Animation::default();
             track.retarget(1.0 - target, now, Duration::ZERO, Ease::Out);
             track.retarget(target, now, Duration::from_millis(180), Ease::Out);
@@ -531,12 +592,40 @@ impl State {
                     1.0.into(),
                     pose.opacity,
                 );
+                let frontmost = windows.elements.is_empty();
                 windows.elements.extend(elements.into_iter().map(|element| {
                     RescaleRenderElement::from_element(element, (pivot.x, pivot.y).into(), scale)
                 }));
-                if !geometry::is_fullscreen(window)
-                    && let Some(theme) = frost_theme(window, self.appearance.theme)
+                let frost = (!geometry::is_fullscreen(window))
+                    .then(|| frost_theme(window, self.appearance.theme))
+                    .flatten();
+                if frontmost
+                    && !windows.elements.is_empty()
+                    && index == self.workspaces.active
+                    && overview == 0.0
+                    && !self.workspaces.is_animating()
+                    && !minimized
+                    && !minimizing
+                    && pose.opacity == 1.0
+                    && !geometry::is_fullscreen(window)
+                    && let Some(top) = window.toplevel()
                 {
+                    windows.close_candidate = Some(CloseCandidate {
+                        id: Id::from_wayland_resource(top.wl_surface()),
+                        workspace: index,
+                        count: windows.elements.len(),
+                        bounds: Rectangle::new(
+                            (pivot.x, pivot.y).into(),
+                            (
+                                pose.rect.size.w.round() as i32,
+                                pose.rect.size.h.round() as i32,
+                            )
+                                .into(),
+                        ),
+                        frost,
+                    });
+                }
+                if let Some(theme) = frost {
                     let size = pose.rect.size.to_i32_round();
                     let bounds: Rectangle<i32, Physical> =
                         Rectangle::new((pivot.x, pivot.y).into(), (size.w, size.h).into());
@@ -563,6 +652,11 @@ impl State {
         self.minimize_motion.retain_mut(|(_, track)| {
             track.finish_frame(now);
             track.is_animating()
+        });
+        self.minimize_anchors.retain(|(window, _)| {
+            self.minimize_motion
+                .iter()
+                .any(|(other, _)| other == window)
         });
     }
 
@@ -619,13 +713,28 @@ impl State {
         if self.overview.amount(now) == 0.0
             && let Some(amount) = self.minimizing_amount(window, now)
         {
-            let shrink = 1.0 - 0.18 * amount;
-            let size = pose.rect.size.upscale(shrink);
-            pose.rect.loc += Point::from((
-                (pose.rect.size.w - size.w) / 2.0,
-                (pose.rect.size.h - size.h) / 2.0 + 36.0 * amount,
-            ));
-            pose.rect.size = size;
+            if let Some((_, anchor)) = self
+                .minimize_anchors
+                .iter()
+                .find(|(other, _)| other == window)
+            {
+                let center =
+                    pose.rect.loc + Point::from((pose.rect.size.w / 2.0, pose.rect.size.h / 2.0));
+                let end_scale = (36.0 / pose.rect.size.w.max(pose.rect.size.h)).min(1.0);
+                let scale = 1.0 + (end_scale - 1.0) * amount;
+                let size = pose.rect.size.upscale(scale);
+                let center = center + (*anchor - center).upscale(amount);
+                pose.rect.loc = center - Point::from((size.w / 2.0, size.h / 2.0));
+                pose.rect.size = size;
+            } else {
+                let shrink = 1.0 - 0.18 * amount;
+                let size = pose.rect.size.upscale(shrink);
+                pose.rect.loc += Point::from((
+                    (pose.rect.size.w - size.w) / 2.0,
+                    (pose.rect.size.h - size.h) / 2.0 + 36.0 * amount,
+                ));
+                pose.rect.size = size;
+            }
             pose.opacity *= (1.0 - amount) as f32;
             pose.card = None;
         }
@@ -641,8 +750,10 @@ impl State {
             .into()
     }
 
-    pub fn frame_presented(&mut self, time: Instant, locked_frame: bool) {
-        let stamp = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now();
+    pub fn frame_presented(&mut self, time: Instant, locked_frame: bool, flip: Option<Duration>) {
+        let stamp = flip
+            .map(smithay::utils::Time::<smithay::utils::Monotonic>::from)
+            .unwrap_or_else(|| smithay::utils::Clock::<smithay::utils::Monotonic>::new().now());
         if self.lock_active() {
             if locked_frame {
                 self.lock_frame_presented();
@@ -705,7 +816,10 @@ impl State {
             ),
             target.y.clamp(top, (output.size.h - 52).max(top)),
         );
-        space.map_element(drag.window.clone(), location, true);
+        if space.element_location(&drag.window) != Some(location.into()) {
+            space.map_element(drag.window.clone(), location, true);
+        }
+        // Snap preview and cursor still depend on the actual pointer position.
         self.redraw = true;
     }
 
@@ -796,6 +910,73 @@ fn with_app_id<T>(window: &Window, read: impl FnOnce(&str) -> T) -> Option<T> {
         let id = data.app_id.as_deref()?;
         Some(read(id))
     })
+}
+
+fn transient_parent(window: &Window) -> Option<WlSurface> {
+    let surface = window.toplevel()?.wl_surface();
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()?
+            .lock()
+            .ok()?
+            .parent
+            .clone()
+    })
+}
+
+fn transient_location(
+    parent: Rectangle<i32, Logical>,
+    child: Size<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    fn axis(parent: i32, parent_size: i32, child: i32, start: i32, size: i32) -> i32 {
+        let start = i64::from(start);
+        let max = start + (i64::from(size) - i64::from(child)).max(0);
+        (i64::from(parent) + (i64::from(parent_size) - i64::from(child)) / 2)
+            .clamp(start, max)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
+    (
+        axis(
+            parent.loc.x,
+            parent.size.w,
+            child.w,
+            area.loc.x,
+            area.size.w,
+        ),
+        axis(
+            parent.loc.y,
+            parent.size.h,
+            child.h,
+            area.loc.y,
+            area.size.h,
+        ),
+    )
+        .into()
+}
+
+#[cfg(test)]
+mod transient_tests {
+    use super::*;
+    #[test]
+    fn centers_over_parent_and_clamps_to_work_area() {
+        let area = Rectangle::new((100, 50).into(), (800, 600).into());
+        let parent = Rectangle::new((200, 200).into(), (500, 300).into());
+        assert_eq!(
+            transient_location(parent, (200, 100).into(), area),
+            (350, 300).into()
+        );
+        let edge = Rectangle::new((850, 630).into(), (100, 100).into());
+        assert_eq!(
+            transient_location(edge, (200, 100).into(), area),
+            (700, 550).into()
+        );
+        assert_eq!(
+            transient_location(parent, (1200, 900).into(), area),
+            (100, 50).into()
+        );
+    }
 }
 
 fn centered_location(window: &Window, output: Size<i32, Logical>) -> Point<i32, Logical> {
@@ -899,10 +1080,12 @@ impl XdgShellHandler for State {
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         if let Some((index, window)) = self.find_window(surface.wl_surface()) {
+            self.note_window_closed(index, &window);
             let focused = self.keyboard.current_focus().as_ref() == Some(surface.wl_surface());
             self.spaces[index].unmap_elem(&window);
             self.dock_cycle.retain(|other| other != &window);
             self.minimize_motion.retain(|(other, _)| other != &window);
+            self.minimize_anchors.retain(|(other, _)| other != &window);
             self.minimized_windows.retain(|other| other != &window);
             self.forget_window_geometry(&window);
             self.opening_windows

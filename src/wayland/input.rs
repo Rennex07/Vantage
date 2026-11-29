@@ -2,8 +2,9 @@ use std::{io, time::Instant};
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
+        GestureEndEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     delegate_seat,
     input::{
@@ -21,7 +22,7 @@ use crate::{
     shell::{
         dock::Action as DockAction,
         launch::Target,
-        status::{Action, Panel},
+        status::{self, Action, Panel, SliderKind},
     },
 };
 
@@ -67,6 +68,24 @@ impl State {
         if let Some(menu) = &self.dock_menu {
             self.redraw |= menu.hit(pointer.current_location()) != menu.hit(location);
         }
+        if matches!(
+            self.dock_pressed,
+            Some(DockAction::Launch(Target::Desktop(_)))
+        ) {
+            self.redraw |= pointer.current_location() != location;
+        }
+        if let Some((kind, old)) = self.status_slider
+            && let Some((_, popup)) = self.status_hits
+        {
+            let value = status::slider_value(
+                popup,
+                location,
+                kind,
+                self.control_snapshot.backlight.is_some(),
+            );
+            self.redraw |= old != value;
+            self.status_slider = Some((kind, value));
+        }
         self.move_dragged_window(location);
         self.resize_dragged_window(location);
         let hovered = self.status_action_at(location);
@@ -80,7 +99,10 @@ impl State {
             || self.dock_menu.is_some()
             || self.dock_menu_press.is_some()
             || (!pointer.is_grabbed()
-                && (on_dock || self.status_at(location) || self.dock_pressed.is_some()))
+                && (on_dock
+                    || self.status_at(location)
+                    || self.dock_pressed.is_some()
+                    || self.status_slider.is_some()))
         {
             None
         } else {
@@ -99,6 +121,8 @@ impl State {
     }
     pub fn host_focus(&mut self, focused: bool) {
         self.host_focused = focused;
+        self.workspace_swipe.cancel();
+        self.last_activity = Instant::now();
         if focused {
             let keyboard = self.keyboard.clone();
             if keyboard.current_focus().is_none() {
@@ -107,6 +131,11 @@ impl State {
         } else {
             self.redraw |= self.dock_pressed.take().is_some();
             self.status_pressed = None;
+            self.status_slider = None;
+            if self.status_panel == Panel::TrayMenu {
+                self.status_panel = Panel::Closed;
+                self.close_tray_menu();
+            }
             self.dock_menu = None;
             self.dock_menu_press = None;
             self.dock_right_pressed = false;
@@ -146,6 +175,21 @@ impl State {
         let pointer = self.pointer.clone();
         let serial = SERIAL_COUNTER.next_serial();
         let (open_app, open_tool) = launchers;
+        if self.host_focused
+            && matches!(
+                &input,
+                InputEvent::Keyboard { .. }
+                    | InputEvent::PointerMotion { .. }
+                    | InputEvent::PointerMotionAbsolute { .. }
+                    | InputEvent::PointerButton { .. }
+                    | InputEvent::PointerAxis { .. }
+                    | InputEvent::GestureSwipeBegin { .. }
+                    | InputEvent::GestureSwipeUpdate { .. }
+                    | InputEvent::GestureSwipeEnd { .. }
+            )
+        {
+            self.last_activity = Instant::now();
+        }
 
         if self.lock_active()
             && !matches!(
@@ -184,17 +228,51 @@ impl State {
                         } else {
                             symbol.key_char()
                         };
-                        FilterResult::Intercept(new_press.then_some((symbol.raw(), character)))
+                        let shortcut = modifiers.ctrl || modifiers.logo || modifiers.alt;
+                        FilterResult::Intercept(new_press.then_some((
+                            symbol.raw(),
+                            character,
+                            shortcut,
+                        )))
                     },
                 );
-                if let Some(Some((symbol, character))) = key {
-                    self.lock_key(symbol, character);
+                if let Some(Some((symbol, character, shortcut))) = key {
+                    self.lock_key(symbol, character, shortcut);
                 }
             }
             return;
         }
 
         match input {
+            InputEvent::GestureSwipeBegin { event } => {
+                self.workspace_swipe.begin(
+                    event.fingers(),
+                    self.host_focused
+                        && !pointer.is_grabbed()
+                        && !self.overview.open
+                        && !self.status_panel.open()
+                        && self.dock_menu.is_none()
+                        && self.dragged_window.is_none()
+                        && self.resizing_window.is_none(),
+                );
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                self.workspace_swipe
+                    .update(event.delta_x(), event.delta_y());
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                let cancel = event.cancelled()
+                    || !self.host_focused
+                    || pointer.is_grabbed()
+                    || self.overview.open
+                    || self.status_panel.open()
+                    || self.dock_menu.is_some()
+                    || self.dragged_window.is_some()
+                    || self.resizing_window.is_some();
+                if let Some(index) = self.workspace_swipe.end(cancel, self.workspaces.active) {
+                    self.select_workspace(index);
+                }
+            }
             InputEvent::Keyboard { event } => {
                 if !self.host_focused {
                     return;
@@ -376,7 +454,7 @@ impl State {
                 };
                 let location = event.position_transformed(output.size);
                 self.move_pointer(location, serial, event.time_msec());
-                self.redraw |= shortcut.is_some() && !self.lock_active();
+                self.cursor_redraw |= shortcut.is_some() && !self.lock_active();
             }
             InputEvent::PointerMotion { event } => {
                 let Some(output) =
@@ -390,7 +468,7 @@ impl State {
                     location.y.clamp(0.0, f64::from(output.size.h - 1)),
                 ));
                 self.move_pointer(location, serial, event.time_msec());
-                self.redraw |= shortcut.is_some() && !self.lock_active();
+                self.cursor_redraw |= shortcut.is_some() && !self.lock_active();
             }
             InputEvent::PointerButton { event } => {
                 let location = pointer.current_location();
@@ -403,6 +481,17 @@ impl State {
                         && !pointer.is_grabbed()
                         && !self.overview.open
                     {
+                        if self.status_panel == Panel::Tray
+                            && let Some(Action::TrayOpen(id)) = self.status_action_at(location)
+                        {
+                            self.dock_right_pressed = true;
+                            self.open_tray_menu(
+                                id,
+                                crate::system_controls::TrayMenuTrigger::Context,
+                                event.time_msec(),
+                            );
+                            return;
+                        }
                         if self.open_dock_menu(location) || self.dock_menu.take().is_some() {
                             self.dock_right_pressed = true;
                             self.redraw = true;
@@ -431,6 +520,24 @@ impl State {
                         return;
                     }
                     if event.state() == ButtonState::Released
+                        && let Some((kind, _)) = self.status_slider.take()
+                    {
+                        if self.status_panel == Panel::Controls
+                            && let Some((_, popup)) = self.status_hits
+                        {
+                            let value = status::slider_value(
+                                popup,
+                                location,
+                                kind,
+                                self.control_snapshot.backlight.is_some(),
+                            );
+                            self.apply_slider(kind, value);
+                        }
+                        self.redraw = true;
+                        self.move_pointer(location, serial, event.time_msec());
+                        return;
+                    }
+                    if event.state() == ButtonState::Released
                         && let Some(pressed) = self.status_pressed.take()
                     {
                         let action = self.status_action_at(location).or_else(|| {
@@ -440,7 +547,25 @@ impl State {
                                 .flatten()
                         });
                         if action == Some(pressed) {
-                            self.apply_status_action(pressed, &open_tool);
+                            if let Action::TrayOpen(id) = pressed {
+                                self.open_tray_menu(
+                                    id,
+                                    crate::system_controls::TrayMenuTrigger::Primary,
+                                    event.time_msec(),
+                                );
+                            } else if let Action::TrayEntry(request, generation, id, submenu) =
+                                pressed
+                            {
+                                self.tray_entry(
+                                    request,
+                                    generation,
+                                    id,
+                                    submenu,
+                                    event.time_msec(),
+                                );
+                            } else {
+                                self.apply_status_action(pressed, &open_tool);
+                            }
                         }
                         self.move_pointer(location, serial, event.time_msec());
                         return;
@@ -457,7 +582,27 @@ impl State {
                     }
                     if event.state() == ButtonState::Pressed && !pointer.is_grabbed() {
                         if let Some(action) = self.status_action_at(location) {
-                            self.status_pressed = Some(action);
+                            if let Action::Slider(kind) = action {
+                                if (kind != SliderKind::Volume
+                                    || self.control_snapshot.volume.is_some())
+                                    && let Some((_, popup)) = self.status_hits
+                                {
+                                    self.status_slider = Some((
+                                        kind,
+                                        status::slider_value(
+                                            popup,
+                                            location,
+                                            kind,
+                                            self.control_snapshot.backlight.is_some(),
+                                        ),
+                                    ));
+                                    self.redraw = true;
+                                } else {
+                                    self.status_pressed = Some(action);
+                                }
+                            } else {
+                                self.status_pressed = Some(action);
+                            }
                             return;
                         }
                         if self.status_panel.open() && !self.status_at(location) {
@@ -485,7 +630,19 @@ impl State {
                         && let Some(pressed) = self.dock_pressed.take()
                     {
                         self.redraw = true;
-                        if action == Some(&pressed) {
+                        if let (
+                            DockAction::Launch(Target::Desktop(from)),
+                            Some(DockAction::Launch(Target::Desktop(to))),
+                        ) = (&pressed, action)
+                            && from != to
+                        {
+                            if let Err(error) = crate::preferences::reorder_dock_pin(from, to) {
+                                eprintln!("Could not reorder dock pin: {error}");
+                                self.show_notice("Dock".into(), "Could not save dock order.");
+                            } else {
+                                self.dock_pins = crate::preferences::dock_pins();
+                            }
+                        } else if action == Some(&pressed) {
                             match pressed {
                                 DockAction::Launch(Target::BuiltIn(app)) => {
                                     self.start_app(app, open_app)
@@ -556,6 +713,119 @@ impl State {
         }
     }
 
+    fn open_tray_menu(
+        &mut self,
+        id: u64,
+        trigger: crate::system_controls::TrayMenuTrigger,
+        time: u32,
+    ) {
+        use crate::system_controls::{Action as Sys, TrayMenuAction};
+        self.close_tray_menu();
+        self.tray_sequence = self.tray_sequence.wrapping_add(1);
+        let request = self.tray_sequence;
+        let point = self.pointer_location();
+        if self.controls.as_ref().is_some_and(|controls| {
+            controls.send(Sys::TrayMenu(TrayMenuAction::Open {
+                item_id: id,
+                request_id: request,
+                trigger,
+                x: point.x.round() as i32,
+                y: point.y.round() as i32,
+                timestamp: time,
+            }))
+        }) {
+            self.tray_request = Some(request);
+            self.status_panel = Panel::TrayMenu;
+            self.redraw = true;
+        }
+    }
+
+    pub(super) fn close_tray_menu(&mut self) {
+        if let Some(request_id) = self.tray_request.take() {
+            if let Some(controls) = &self.controls {
+                controls.send(crate::system_controls::Action::TrayMenu(
+                    crate::system_controls::TrayMenuAction::Close {
+                        request_id,
+                        timestamp: 0,
+                    },
+                ));
+            }
+        }
+        self.tray_path.clear();
+        self.tray_page = 0;
+    }
+
+    fn tray_entry(
+        &mut self,
+        request_id: u64,
+        generation: u64,
+        entry_id: i32,
+        submenu: bool,
+        timestamp: u32,
+    ) {
+        use crate::system_controls::{Action as Sys, TrayMenuAction, TrayMenuEvent};
+        if self.tray_request != Some(request_id) || self.status_panel != Panel::TrayMenu {
+            return;
+        }
+        let event = if submenu {
+            TrayMenuEvent::OpenSubmenu
+        } else {
+            TrayMenuEvent::Activate
+        };
+        if self.controls.as_ref().is_some_and(|controls| {
+            controls.send(Sys::TrayMenu(TrayMenuAction::Entry {
+                request_id,
+                generation,
+                entry_id,
+                event,
+                timestamp,
+            }))
+        }) {
+            if submenu {
+                self.tray_path.push(entry_id);
+                self.tray_page = 0;
+            } else {
+                self.close_tray_menu();
+                self.status_panel = Panel::Tray;
+            }
+            self.redraw = true;
+        }
+    }
+
+    fn apply_slider(&mut self, kind: SliderKind, value: u8) {
+        use crate::system_controls::Action as Sys;
+        let command = match kind {
+            SliderKind::Brightness if self.control_snapshot.backlight.is_some() => Sys::Backlight(
+                (i16::from(value) - i16::from(self.control_snapshot.backlight.unwrap_or(value)))
+                    as i8,
+            ),
+            SliderKind::Brightness => {
+                if crate::preferences::set_brightness(value).is_ok() {
+                    self.display_brightness = value;
+                } else {
+                    self.show_notice("Brightness".into(), "Could not save brightness.");
+                }
+                return;
+            }
+            SliderKind::Volume => {
+                let Some(current) = self.control_snapshot.volume else {
+                    return;
+                };
+                Sys::Volume((i16::from(value) - i16::from(current)) as i8)
+            }
+        };
+        if matches!(command, Sys::Backlight(0) | Sys::Volume(0)) {
+            return;
+        }
+        if !self
+            .controls
+            .as_ref()
+            .is_some_and(|controls| controls.send(command))
+        {
+            self.show_notice("System controls".into(), "Control unavailable or busy.");
+        }
+    }
+
     fn apply_status_action(&mut self, action: Action, open: impl FnOnce(Tool) -> io::Result<()>) {
         self.status_error = None;
         match action {
@@ -595,6 +865,34 @@ impl State {
                 }
             }
             Action::Notifications => (),
+            Action::Controls => self.status_panel = Panel::Controls,
+            Action::Tray => self.status_panel = Panel::Tray,
+            Action::QuickBack => self.status_panel = Panel::Settings,
+            Action::Slider(_) => (),
+            Action::System(action) => {
+                if !self
+                    .controls
+                    .as_ref()
+                    .is_some_and(|controls| controls.send(action))
+                {
+                    self.show_notice("System controls".into(), "Control unavailable or busy.");
+                }
+            }
+            Action::TrayRow(_)
+            | Action::TrayOpen(_)
+            | Action::TrayMenuRow(_)
+            | Action::TrayEntry(..) => (),
+            Action::TrayPage(delta) => {
+                self.tray_page = self.tray_page.saturating_add_signed(isize::from(delta))
+            }
+            Action::TrayBack => {
+                if self.tray_path.pop().is_some() {
+                    self.tray_page = 0;
+                } else {
+                    self.close_tray_menu();
+                    self.status_panel = Panel::Tray;
+                }
+            }
             Action::Overview => self.toggle_overview(),
             Action::Power => self.status_panel = Panel::Power,
             Action::Lock => {

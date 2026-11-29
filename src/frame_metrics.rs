@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 const BATCH_SIZE: usize = 300;
 
-/// Bounded CPU timings. DRM event times are callback arrival times, not hardware timestamps.
+/// Bounded CPU, DRM callback and monotonic page-flip timing statistics.
 pub struct FrameMetrics {
     backend: &'static str,
     enabled: bool,
@@ -15,6 +15,13 @@ pub struct FrameMetrics {
     over_budget: usize,
     animation: bool,
     previous_sequence: Option<u32>,
+    previous_animation_callback: Option<Instant>,
+    animation_intervals: Vec<Duration>,
+    previous_flip: Option<Duration>,
+    flip_intervals: Vec<Duration>,
+    valid_flips: usize,
+    missing_flips: usize,
+    invalid_intervals: usize,
     sequence_samples: usize,
     extra_intervals: u64,
     cancelled: usize,
@@ -42,6 +49,13 @@ impl FrameMetrics {
             over_budget: 0,
             animation: false,
             previous_sequence: None,
+            previous_animation_callback: None,
+            animation_intervals: Vec::new(),
+            previous_flip: None,
+            flip_intervals: Vec::new(),
+            valid_flips: 0,
+            missing_flips: 0,
+            invalid_intervals: 0,
             sequence_samples: 0,
             extra_intervals: 0,
             cancelled: 0,
@@ -84,14 +98,37 @@ impl FrameMetrics {
     pub fn animation_frame(&mut self, active: bool) {
         if !active {
             self.previous_sequence = None;
+            self.previous_animation_callback = None;
+            self.previous_flip = None;
         }
         self.animation = active;
     }
 
-    pub fn presented(&mut self, sequence: Option<u32>) {
+    pub fn presented(&mut self, sequence: Option<u32>, flip: Option<Duration>) {
         if let Some(submitted) = self.pending.take() {
             self.presentation.push(submitted.elapsed());
+            if flip.is_some() {
+                self.valid_flips += 1;
+            } else {
+                self.missing_flips += 1;
+            }
             if self.animation {
+                if let (Some(previous), Some(current)) = (self.previous_flip, flip) {
+                    match current.checked_sub(previous) {
+                        Some(interval) if !interval.is_zero() => self.flip_intervals.push(interval),
+                        _ => self.invalid_intervals += 1,
+                    }
+                }
+                // Never bridge a missing or non-monotonic timestamp.
+                self.previous_flip = flip.filter(|current| {
+                    self.previous_flip
+                        .is_none_or(|previous| *current > previous)
+                });
+                let now = Instant::now();
+                if let Some(previous) = self.previous_animation_callback.replace(now) {
+                    self.animation_intervals
+                        .push(now.saturating_duration_since(previous));
+                }
                 if let (Some(previous), Some(current)) = (self.previous_sequence, sequence)
                     && let Some(extra) = extra_intervals(previous, current)
                 {
@@ -101,6 +138,8 @@ impl FrameMetrics {
                 self.previous_sequence = sequence;
             } else {
                 self.previous_sequence = None;
+                self.previous_animation_callback = None;
+                self.previous_flip = None;
             }
             if self.drawing.len() == BATCH_SIZE {
                 self.report();
@@ -113,6 +152,8 @@ impl FrameMetrics {
             self.cancelled += 1;
         }
         self.previous_sequence = None;
+        self.previous_animation_callback = None;
+        self.previous_flip = None;
         if self.drawing.len() == BATCH_SIZE {
             self.report();
         }
@@ -144,6 +185,24 @@ impl FrameMetrics {
         }
         if self.backend == "native DRM" {
             eprintln!(
+                "  DRM monotonic flip timestamps: {}; unavailable: {}; invalid intervals: {}",
+                self.valid_flips, self.missing_flips, self.invalid_intervals
+            );
+            if !self.flip_intervals.is_empty() {
+                print_stats(
+                    "Animation DRM presentation interval (kernel timestamp)",
+                    &mut self.flip_intervals,
+                );
+            } else {
+                eprintln!("  Animation DRM presentation interval: unavailable");
+            }
+            if !self.animation_intervals.is_empty() {
+                print_stats(
+                    "Animation DRM callback interval (not hardware flip time)",
+                    &mut self.animation_intervals,
+                );
+            }
+            eprintln!(
                 "  Continuous animation DRM sequence samples: {}; extra refresh intervals: {}; cancelled submissions: {}",
                 self.sequence_samples, self.extra_intervals, self.cancelled
             );
@@ -156,6 +215,11 @@ impl FrameMetrics {
         self.drawing.clear();
         self.submission.clear();
         self.presentation.clear();
+        self.animation_intervals.clear();
+        self.flip_intervals.clear();
+        self.valid_flips = 0;
+        self.missing_flips = 0;
+        self.invalid_intervals = 0;
     }
 }
 
@@ -190,6 +254,61 @@ fn print_stats(label: &str, samples: &mut [Duration]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_callback_intervals_do_not_cross_idle_or_cancelled_frames() {
+        let mut m = FrameMetrics::new("native DRM", Some(60000));
+        m.animation_frame(true);
+        m.pending = Some(Instant::now());
+        m.presented(None, None);
+        m.pending = Some(Instant::now());
+        m.presented(None, None);
+        assert_eq!(m.animation_intervals.len(), 1);
+        m.animation_frame(false);
+        m.animation_frame(true);
+        m.pending = Some(Instant::now());
+        m.presented(None, None);
+        assert_eq!(m.animation_intervals.len(), 1);
+        m.cancel_pending();
+        m.pending = Some(Instant::now());
+        m.presented(None, None);
+        assert_eq!(m.animation_intervals.len(), 1);
+    }
+
+    #[test]
+    fn presentation_uses_kernel_intervals_and_rejects_missing_or_reversed_time() {
+        let mut m = FrameMetrics::new("native DRM", Some(60000));
+        m.animation_frame(true);
+        for value in [
+            Some(1000),
+            Some(1017),
+            Some(1050),
+            None,
+            Some(1100),
+            Some(1090),
+            Some(1117),
+            Some(1134),
+        ] {
+            m.pending = Some(Instant::now());
+            m.presented(None, value.map(Duration::from_millis));
+        }
+        assert_eq!(
+            m.flip_intervals,
+            vec![
+                Duration::from_millis(17),
+                Duration::from_millis(33),
+                Duration::from_millis(17)
+            ]
+        );
+        assert_eq!(m.invalid_intervals, 1);
+        assert_eq!(m.missing_flips, 1);
+        assert_eq!(m.valid_flips, 7);
+        m.animation_frame(false);
+        m.animation_frame(true);
+        m.pending = Some(Instant::now());
+        m.presented(None, Some(Duration::from_secs(2)));
+        assert_eq!(m.flip_intervals.len(), 3);
+    }
 
     #[test]
     fn sequence_gaps_count_only_valid_forward_intervals() {

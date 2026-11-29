@@ -11,6 +11,22 @@ pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(6);
 const LEAVE_DOCK: Duration = Duration::from_millis(145);
 const UNFOLD: Duration = Duration::from_millis(330);
 const OTHER_OPENING: Duration = Duration::from_millis(230);
+pub const CLOSE_DURATION: Duration = Duration::from_millis(190);
+
+pub fn closing_pose(rect: Rectangle<f64, Logical>, start: Instant, now: Instant) -> Pose {
+    let p = progress(now, start, CLOSE_DURATION);
+    let shape = Ease::Smooth.sample(p);
+    let size = rect.size.upscale(1.0 - 0.055 * shape);
+    Pose {
+        rect: Rectangle::new(
+            center(rect) - Point::from((size.w / 2.0, size.h / 2.0))
+                + Point::from((0.0, 12.0 * shape)),
+            size,
+        ),
+        opacity: (1.0 - shape) as f32,
+        card: None,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Launch {
@@ -99,6 +115,22 @@ fn center(rect: Rectangle<f64, Logical>) -> Point<f64, Logical> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_pose_starts_exact_and_fades_without_overshoot() {
+        let start = Instant::now();
+        let rect = Rectangle::new((100.0, 80.0).into(), (800.0, 600.0).into());
+        let first = closing_pose(rect, start, start);
+        assert_eq!(first.rect, rect);
+        assert_eq!(first.opacity, 1.0);
+        let half = closing_pose(rect, start, start + CLOSE_DURATION / 2);
+        assert!(half.rect.size.w < rect.size.w);
+        assert!(half.opacity > 0.0 && half.opacity < 1.0);
+        assert!(center(half.rect).y > center(rect).y);
+        let end = closing_pose(rect, start, start + CLOSE_DURATION);
+        assert_eq!(end.opacity, 0.0);
+        assert!(end.rect.size.w > 0.0);
+    }
 
     #[test]
     fn fast_client_starts_at_the_dock_and_unfolds_into_its_window() {

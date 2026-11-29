@@ -29,7 +29,7 @@ sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev \
     libdrm-dev libgbm-dev libudev-dev libinput-dev libseat-dev \
     libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 libgtk-4-dev \
     libvte-2.91-gtk4-dev fonts-jetbrains-mono fonts-roboto thunar dbus-daemon
-cargo build --locked --bins
+cargo build --release --locked --bins
 ```
 
 ## Install the login session
@@ -39,8 +39,8 @@ On Debian 13, install the desktop utilities alongside the build dependencies abo
 ```sh
 sudo apt install network-manager blueman pavucontrol pulseaudio-utils \
     pipewire-pulse wireplumber lxpolkit
-sudo install -Dm755 target/debug/vantage /usr/local/bin/vantage
-sudo install -Dm755 target/debug/vantage-console /usr/local/bin/vantage-console
+sudo install -Dm755 target/release/vantage /usr/local/bin/vantage
+sudo install -Dm755 target/release/vantage-console /usr/local/bin/vantage-console
 sudo install -Dm644 session/vantage.desktop /usr/share/wayland-sessions/vantage.desktop
 sudo install -Dm644 session/pam/vantage-lock /etc/pam.d/vantage-lock
 ```
@@ -87,14 +87,14 @@ If your bootloader already passes `splash` and suppresses routine console
 output, omit `--enable-grub-splash`.
 The splash wordmark is rendered with Debian's Roboto Black face. To regenerate
 it after updating the artwork, run
-`target/debug/vantage --render-boot-wordmark session/plymouth/vantage/wordmark.png`.
+`target/release/vantage --render-boot-wordmark session/plymouth/vantage/wordmark.png`.
 
 ## Run from a local terminal
 
 Log in as a regular user at a local Linux virtual terminal and run:
 
 ```sh
-./target/debug/vantage --tty
+./target/release/vantage --tty
 ```
 
 The session uses libseat to access graphics and input devices on the
@@ -123,12 +123,13 @@ Set `VANTAGE_GRAPHICS=full` to compare with the configured effects, or
 Set `VANTAGE_FRAME_METRICS=1` to report median, P95 and P99 CPU times for
 buffer binding, scene drawing, and submission. Native mode also reports DRM
 submit-to-callback latency and how many frames took more CPU time than one mode
-interval. Native DRM sequence gaps are reported for continuous animations,
-excluding idle periods and cancelled submissions. The blur diagnostics count
+interval. Native DRM sequence gaps and kernel monotonic page-flip intervals are reported
+for continuous animations, excluding idle periods and cancelled submissions.
+Unavailable or invalid flip timestamps are reported separately from callback timing. The blur diagnostics count
 cache hits, recomputations and Gaussian/downsample passes. Reports group 300
 samples, with a final partial group on normal shutdown. Use the same mode and
-interaction sequence when comparing profiles. These are CPU and DRM sequence
-measurements, not GPU execution timings or hardware presentation timestamps.
+interaction sequence when comparing profiles. These include kernel page-flip timestamps when available, not direct GPU
+execution timings or physical display scanout measurements in a VM.
 
 Full effects use detailed frost and reflections; Balanced reduces blur
 resolution and simplifies reflections and grain; Reduced uses solid surfaces.
@@ -158,7 +159,7 @@ the Console window.
 Launch from an existing graphical session:
 
 ```sh
-./target/debug/vantage --nested
+./target/release/vantage --nested
 ```
 
 Starting without an option also opens the nested preview. After rebuilding,

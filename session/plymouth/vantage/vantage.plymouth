@@ -1,14 +1,14 @@
 [Plymouth Theme]
 Name=Vantage
-Description=Vantage in Roboto Black over a midnight blue boot splash
+Description=Vantage in Roboto Black over a neutral dark boot splash
 ModuleName=two-step
 
 [two-step]
 ImageDir=/usr/share/plymouth/themes/vantage
 Font=Sans 20
 TitleFont=Sans Bold 26
-BackgroundStartColor=0x101c31
-BackgroundEndColor=0x050916
+BackgroundStartColor=0x101216
+BackgroundEndColor=0x101216
 HorizontalAlignment=.5
 VerticalAlignment=.58
 WatermarkHorizontalAlignment=.5
@@ -17,12 +17,13 @@ DialogHorizontalAlignment=.5
 DialogVerticalAlignment=.63
 TitleHorizontalAlignment=.5
 TitleVerticalAlignment=.37
-ProgressBarBackgroundColor=0x263c5e
-ProgressBarForegroundColor=0x9bd6ff
+ProgressBarBackgroundColor=0x30343b
+ProgressBarForegroundColor=0xdce2ea
 Transition=none
 MessageBelowAnimation=true
 
 [boot-up]
+SuppressMessages=true
 UseAnimation=false
 UseEndAnimation=false
 UseProgressBar=false

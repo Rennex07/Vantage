@@ -14,7 +14,20 @@ use crate::{
 use super::{status::Action, theme};
 
 pub const SIZE: (i32, i32) = (342, 360);
-pub const BANNER_SIZE: (i32, i32) = (342, 76);
+pub const BANNER_SIZE: (i32, i32) = (342, 88);
+const EMPTY_HEIGHT: i32 = 146;
+
+pub fn panel_size(empty: bool, any_muted: bool) -> (i32, i32) {
+    (
+        SIZE.0,
+        if empty && !any_muted {
+            EMPTY_HEIGHT
+        } else {
+            SIZE.1
+        },
+    )
+}
+
 const FIRST_ROW: f64 = 61.0;
 const ROW_HEIGHT: f64 = 64.0;
 const QUIET: (f64, f64, f64, f64) = (138.0, 13.0, 116.0, 32.0);
@@ -48,7 +61,8 @@ impl Hits {
             return None;
         }
         let x = (point.x - f64::from(popup.loc.x)) * f64::from(SIZE.0) / f64::from(popup.size.w);
-        let y = (point.y - f64::from(popup.loc.y)) * f64::from(SIZE.1) / f64::from(popup.size.h);
+        let height = panel_size(self.rows.is_empty(), self.any_muted).1;
+        let y = (point.y - f64::from(popup.loc.y)) * f64::from(height) / f64::from(popup.size.h);
         let contains =
             |(left, top, w, h)| (left..left + w).contains(&x) && (top..top + h).contains(&y);
         if contains(QUIET) {
@@ -93,9 +107,22 @@ pub fn panel(
     page: usize,
 ) -> Result<GlesTexture, Box<dyn Error>> {
     let colors = colors.colors();
-    theme::texture(renderer, SIZE.into(), |context| {
-        theme::glass_surface(context, (1.0, 1.0, 340.0, 358.0), 22.0, colors.base, 1.0)?;
-        text(context, colors, "Notifications", (16.0, 33.0), 119.0, true)?;
+    let empty = center.visible(page).next().is_none();
+    let (w, h) = panel_size(empty, center.any_muted());
+    theme::texture(renderer, (w * 2, h * 2).into(), |context| {
+        context.scale(2.0, 2.0);
+        theme::frost_surface(
+            context,
+            (1.0, 1.0, f64::from(w - 2), f64::from(h - 2)),
+            15.0,
+            colors.base,
+            colors.text,
+            0.98,
+        )?;
+        theme::font(context, 17.0, FontWeight::Bold);
+        theme::ink(context, colors.text, 1.0);
+        context.move_to(16.0, 34.0);
+        context.show_text("Notifications")?;
         button(
             context,
             colors,
@@ -103,15 +130,23 @@ pub fn panel(
             if center.quiet() { "DND on" } else { "DND off" },
         )?;
         button(context, colors, CLEAR, "Clear")?;
-        if center.visible(page).next().is_none() {
-            text(
-                context,
-                colors,
-                "No notifications",
-                (17.0, 88.0),
-                300.0,
-                false,
-            )?;
+        if empty {
+            theme::font(context, 16.0, FontWeight::Bold);
+            theme::ink(context, colors.text, 1.0);
+            let title = "No notifications";
+            context.move_to(
+                (f64::from(w) - context.text_extents(title)?.x_advance()) / 2.0,
+                90.0,
+            );
+            context.show_text(title)?;
+            theme::font(context, 13.0, FontWeight::Normal);
+            theme::ink(context, colors.muted, 1.0);
+            let detail = "You're all caught up.";
+            context.move_to(
+                (f64::from(w) - context.text_extents(detail)?.x_advance()) / 2.0,
+                112.0,
+            );
+            context.show_text(detail)?;
         }
         for (row, entry) in center.visible(page).take(VISIBLE_ROWS).enumerate() {
             let y = FIRST_ROW + row as f64 * ROW_HEIGHT;
@@ -185,12 +220,24 @@ pub fn banner(
     entry: &Entry,
 ) -> Result<GlesTexture, Box<dyn Error>> {
     let colors = colors.colors();
-    theme::texture(renderer, BANNER_SIZE.into(), |context| {
-        theme::glass_surface(context, (1.0, 1.0, 340.0, 74.0), 19.0, colors.base, 1.0)?;
-        text(context, colors, &entry.app, (16.0, 22.0), 306.0, false)?;
-        text(context, colors, &entry.summary, (16.0, 42.0), 306.0, true)?;
-        text(context, colors, &entry.body, (16.0, 61.0), 306.0, false)
-    })
+    theme::texture(
+        renderer,
+        (BANNER_SIZE.0 * 2, BANNER_SIZE.1 * 2).into(),
+        |context| {
+            context.scale(2.0, 2.0);
+            theme::frost_surface(
+                context,
+                (1.0, 1.0, 340.0, 86.0),
+                15.0,
+                colors.base,
+                colors.text,
+                0.98,
+            )?;
+            text(context, colors, &entry.app, (16.0, 22.0), 306.0, false)?;
+            text(context, colors, &entry.summary, (16.0, 42.0), 306.0, true)?;
+            text(context, colors, &entry.body, (16.0, 61.0), 306.0, false)
+        },
+    )
 }
 
 fn button(
@@ -202,14 +249,19 @@ fn button(
     theme::rounded(context, (x, y, w, h), 7.0);
     theme::ink(context, colors.selected, 1.0);
     context.fill()?;
-    text(
-        context,
-        colors,
-        label,
-        (x + 7.0, y + h / 2.0 + 4.0),
-        w - 13.0,
-        false,
-    )
+    theme::font(context, 13.0, FontWeight::Normal);
+    let width = (w - 8.0).max(1.0);
+    if context.text_extents(label)?.x_advance() > width {
+        theme::font(context, 12.0, FontWeight::Normal);
+    }
+    let label = theme::fit_text(context, label, width)?;
+    let ext = context.text_extents(&label)?;
+    theme::ink(context, colors.text, 1.0);
+    context.move_to(
+        x + (w - ext.x_advance()) / 2.0,
+        y + h / 2.0 - ext.y_bearing() - ext.height() / 2.0,
+    );
+    context.show_text(&label)
 }
 
 fn text(
@@ -223,7 +275,7 @@ fn text(
     theme::ink(context, if bold { colors.text } else { colors.muted }, 1.0);
     theme::font(
         context,
-        if bold { 13.0 } else { 11.0 },
+        if bold { 15.0 } else { 13.0 },
         if bold {
             FontWeight::Bold
         } else {
@@ -239,4 +291,25 @@ fn text(
     while context.text_extents(&label)?.x_advance() + ellipsis > width && label.pop().is_some() {}
     label.push('…');
     context.show_text(&label)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    #[test]
+    fn empty_center_is_compact_and_header_hits_stay_aligned() {
+        assert_eq!(panel_size(true, false), (342, 146));
+        assert_eq!(panel_size(false, false), SIZE);
+        assert_eq!(panel_size(true, true), SIZE);
+        let hits = Hits::default();
+        let popup = Rectangle::new((100, 50).into(), (684, 292).into());
+        assert_eq!(
+            hits.action_at(popup, (100.0 + 2.0 * 180.0, 50.0 + 2.0 * 29.0).into()),
+            Some(Action::NotificationQuiet)
+        );
+        assert_eq!(
+            hits.action_at(popup, (100.0 + 2.0 * 290.0, 50.0 + 2.0 * 29.0).into()),
+            Some(Action::NotificationClear)
+        );
+    }
 }

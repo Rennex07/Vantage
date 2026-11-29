@@ -24,13 +24,27 @@ pub enum Aod {
     Wallpaper,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Appearance {
     pub effects: Effects,
     pub theme: Theme,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub aod: Aod,
+    pub aod_pixel_shift: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            effects: Effects::default(),
+            theme: Theme::default(),
+            reduce_transparency: false,
+            reduce_motion: false,
+            aod: Aod::default(),
+            aod_pixel_shift: true,
+        }
+    }
 }
 
 pub const MAX_DOCK_PINS: usize = 8;
@@ -78,6 +92,44 @@ pub fn set_dock_pin(pin: &DockPin, pinned: bool) -> io::Result<()> {
         .collect();
     let settings = json!({ "version": 1, "apps": apps });
     write_atomic(&path, |file| writeln!(file, "{settings}"))
+}
+
+pub fn reorder_dock_pin(from: &str, to: &str) -> io::Result<()> {
+    let path = path("dock.json").ok_or_else(missing_config)?;
+    let dir = path.parent().expect("preferences have a parent directory");
+    fs::create_dir_all(dir)?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("dock.lock"))?;
+    lock.lock()?;
+    let mut pins = read_dock_pins(&path);
+    if !move_pin(&mut pins, from, to) {
+        return Ok(());
+    }
+    let apps: Vec<_> = pins
+        .iter()
+        .map(|pin| json!({"id": pin.id, "icon": pin.icon.as_deref().and_then(Path::to_str)}))
+        .collect();
+    let settings = json!({"version": 1, "apps": apps});
+    write_atomic(&path, |file| writeln!(file, "{settings}"))
+}
+
+fn move_pin(pins: &mut Vec<DockPin>, from: &str, to: &str) -> bool {
+    let Some(a) = pins.iter().position(|p| p.id == from) else {
+        return false;
+    };
+    let Some(b) = pins.iter().position(|p| p.id == to) else {
+        return false;
+    };
+    if a == b {
+        return false;
+    }
+    let pin = pins.remove(a);
+    pins.insert(b, pin);
+    true
 }
 
 fn read_dock_pins(path: &Path) -> Vec<DockPin> {
@@ -138,6 +190,27 @@ fn path(name: &str) -> Option<PathBuf> {
         .map(|dir| dir.join("vantage").join(name))
 }
 
+pub const IDLE_LOCK_MINUTES: [u64; 5] = [0, 1, 5, 10, 30];
+
+pub fn idle_lock_minutes() -> u64 {
+    path("idle-lock-minutes")
+        .and_then(|file| fs::read_to_string(file).ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| IDLE_LOCK_MINUTES.contains(value))
+        .unwrap_or(0)
+}
+
+pub fn set_idle_lock_minutes(value: u64) -> io::Result<()> {
+    if !IDLE_LOCK_MINUTES.contains(&value) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Unsupported idle lock timeout",
+        ));
+    }
+    let path = path("idle-lock-minutes").ok_or_else(missing_config)?;
+    write_atomic(&path, |file| writeln!(file, "{value}"))
+}
+
 pub fn brightness() -> u8 {
     path("display-brightness")
         .and_then(|file| fs::read_to_string(file).ok())
@@ -150,6 +223,10 @@ pub fn set_brightness(value: u8) -> io::Result<()> {
     write_atomic(&path, |file| writeln!(file, "{}", value.clamp(35, 100)))
 }
 
+pub fn appearance_path() -> Option<PathBuf> {
+    path("appearance.json")
+}
+
 pub fn appearance() -> Appearance {
     path("appearance.json")
         .and_then(|file| fs::read(file).ok())
@@ -157,20 +234,52 @@ pub fn appearance() -> Appearance {
 }
 
 pub fn saved_theme(mode: Mode) -> Theme {
-    if mode == Mode::Light {
-        return Theme::from_key(mode, "");
-    }
-    let settings = path("appearance.json")
-        .and_then(|file| fs::read(file).ok())
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    settings.map_or_else(
+    path("appearance.json").map_or_else(
         || Theme::from_key(mode, ""),
-        |value| Theme::from_key(mode, value["dark_palette"].as_str().unwrap_or_default()),
+        |path| saved_theme_at(&path, mode),
     )
+}
+
+fn saved_theme_at(path: &Path, mode: Mode) -> Theme {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| parse_appearance_settings(&bytes))
+        .map_or_else(
+            || Theme::from_key(mode, ""),
+            |settings| theme_for_mode(&settings, mode),
+        )
 }
 
 pub fn set_appearance(appearance: Appearance) -> io::Result<()> {
     let path = path("appearance.json").ok_or_else(missing_config)?;
+    set_appearance_at(&path, appearance)
+}
+
+fn set_appearance_at(path: &Path, appearance: Appearance) -> io::Result<()> {
+    let dir = path.parent().expect("preferences have a parent directory");
+    fs::create_dir_all(dir)?;
+    // Preserve the latest inactive palette across concurrent appearance saves.
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("appearance.lock"))?;
+    lock.lock()?;
+    let previous = match fs::read(path) {
+        Ok(bytes) => parse_appearance_settings(&bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let palette_key = |mode| {
+        if appearance.theme.mode == mode {
+            appearance.theme.key()
+        } else if let Some(settings) = &previous {
+            theme_for_mode(settings, mode).key()
+        } else {
+            Theme::from_key(mode, "").key()
+        }
+    };
     let effects = match appearance.effects {
         Effects::Full => "full",
         Effects::Balanced => "balanced",
@@ -181,34 +290,52 @@ pub fn set_appearance(appearance: Appearance) -> io::Result<()> {
         "effects": effects,
         "mode": appearance.theme.mode.key(),
         "palette": appearance.theme.key(),
-        "dark_palette": if appearance.theme.mode == Mode::Dark { appearance.theme.key() } else { saved_theme(Mode::Dark).key() },
+        "dark_palette": palette_key(Mode::Dark),
+        "light_palette": palette_key(Mode::Light),
         "reduce_transparency": appearance.reduce_transparency,
         "reduce_motion": appearance.reduce_motion,
+        "aod_pixel_shift": appearance.aod_pixel_shift,
         "aod": match appearance.aod {
             Aod::Off => "off",
             Aod::Classic => "classic",
             Aod::Wallpaper => "wallpaper",
         },
     });
-    write_atomic(&path, |file| writeln!(file, "{settings}"))
+    write_atomic(path, |file| writeln!(file, "{settings}"))
+}
+
+fn parse_appearance_settings(bytes: &[u8]) -> Option<Value> {
+    let settings: Value = serde_json::from_slice(bytes).ok()?;
+    (settings["version"].as_u64() == Some(1)).then_some(settings)
+}
+
+fn appearance_mode(settings: &Value) -> Mode {
+    if settings["mode"] == "light" {
+        Mode::Light
+    } else {
+        Mode::Dark
+    }
+}
+
+fn theme_for_mode(settings: &Value, mode: Mode) -> Theme {
+    let mode_palette = match mode {
+        Mode::Dark => "dark_palette",
+        Mode::Light => "light_palette",
+    };
+    // Version 1 stores the active palette in `palette`, even if no mode-specific key exists.
+    let active_palette = (appearance_mode(settings) == mode)
+        .then(|| settings["palette"].as_str())
+        .flatten();
+    let key = active_palette.or_else(|| settings[mode_palette].as_str());
+    Theme::from_key(mode, key.unwrap_or_default())
 }
 
 fn parse_appearance(bytes: &[u8]) -> Appearance {
-    let Ok(settings) = serde_json::from_slice::<Value>(bytes) else {
+    let Some(settings) = parse_appearance_settings(bytes) else {
         return Appearance::default();
     };
-    if settings["version"].as_u64() != Some(1) {
-        return Appearance::default();
-    }
     Appearance {
-        theme: Theme::from_key(
-            if settings["mode"] == "light" {
-                Mode::Light
-            } else {
-                Mode::Dark
-            },
-            settings["palette"].as_str().unwrap_or_default(),
-        ),
+        theme: theme_for_mode(&settings, appearance_mode(&settings)),
         effects: match settings["effects"].as_str() {
             Some("full") => Effects::Full,
             Some("reduced") => Effects::Reduced,
@@ -218,6 +345,7 @@ fn parse_appearance(bytes: &[u8]) -> Appearance {
             .as_bool()
             .unwrap_or_default(),
         reduce_motion: settings["reduce_motion"].as_bool().unwrap_or_default(),
+        aod_pixel_shift: settings["aod_pixel_shift"].as_bool().unwrap_or(true),
         aod: match settings["aod"].as_str() {
             Some("off") => Aod::Off,
             Some("classic") => Aod::Classic,
@@ -303,6 +431,37 @@ mod tests {
     }
 
     #[test]
+    fn dock_reorder_preserves_pin_identity_and_rejects_unknown_targets() {
+        let mut pins: Vec<_> = ["a.desktop", "b.desktop", "c.desktop"]
+            .into_iter()
+            .map(|id| DockPin {
+                id: id.into(),
+                icon: None,
+            })
+            .collect();
+        assert!(move_pin(&mut pins, "a.desktop", "c.desktop"));
+        assert_eq!(
+            pins.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["b.desktop", "c.desktop", "a.desktop"]
+        );
+        assert!(!move_pin(&mut pins, "a.desktop", "other.desktop"));
+        assert!(move_pin(&mut pins, "a.desktop", "b.desktop"));
+        assert_eq!(
+            pins.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["a.desktop", "b.desktop", "c.desktop"]
+        );
+    }
+
+    #[test]
+    fn pixel_shift_defaults_on_and_respects_explicit_off() {
+        assert!(Appearance::default().aod_pixel_shift);
+        assert!(parse_appearance(br#"{"version":1}"#).aod_pixel_shift);
+        assert!(parse_appearance(br#"{"version":1,"aod_pixel_shift":"bad"}"#).aod_pixel_shift);
+        assert!(!parse_appearance(br#"{"version":1,"aod_pixel_shift":false}"#).aod_pixel_shift);
+        assert!(parse_appearance(br#"{"version":1,"aod_pixel_shift":true}"#).aod_pixel_shift);
+    }
+
+    #[test]
     fn mode_and_palette_fall_back_independently_of_effects() {
         let value = parse_appearance(
             br#"{"version":1,"mode":"light","palette":"sage","reduce_transparency":true}"#,
@@ -313,5 +472,68 @@ mod tests {
             parse_appearance(br#"{"version":1,"mode":"light","palette":"midnight"}"#).theme,
             Theme::from_key(Mode::Light, "opal")
         );
+    }
+
+    #[test]
+    fn legacy_active_dark_palette_is_retained_on_first_switch_to_light() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("appearance.json");
+        fs::write(
+            &path,
+            br#"{"version":1,"mode":"dark","palette":"amethyst","effects":"full"}"#,
+        )?;
+
+        let mut current = parse_appearance(&fs::read(&path)?);
+        assert_eq!(current.theme.key(), "purple");
+        assert_eq!(saved_theme_at(&path, Mode::Dark), current.theme);
+        current.theme = saved_theme_at(&path, Mode::Light);
+        assert_eq!(current.theme, Theme::light(0));
+        set_appearance_at(&path, current)?;
+
+        assert_eq!(parse_appearance(&fs::read(&path)?), current);
+        assert_eq!(saved_theme_at(&path, Mode::Dark).key(), "purple");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_opal_and_independent_palette_choices_survive_mode_switches() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("appearance.json");
+        fs::write(
+            &path,
+            br#"{"version":1,"mode":"light","palette":"opal","dark_palette":"evergreen"}"#,
+        )?;
+
+        let mut current = parse_appearance(&fs::read(&path)?);
+        assert_eq!(current.theme, Theme::light(0));
+        current.theme = saved_theme_at(&path, Mode::Dark);
+        assert_eq!(current.theme.key(), "green");
+        set_appearance_at(&path, current)?;
+        assert_eq!(saved_theme_at(&path, Mode::Light), Theme::light(0));
+
+        let light = Theme::from_key(Mode::Light, "lilac");
+        let dark = Theme::from_key(Mode::Dark, "burgundy");
+        for theme in [light, dark, light, dark] {
+            current.theme = theme;
+            set_appearance_at(&path, current)?;
+            assert_eq!(parse_appearance(&fs::read(&path)?), current);
+            assert_eq!(saved_theme_at(&path, theme.mode), theme);
+        }
+
+        let settings = parse_appearance_settings(&fs::read(&path)?).unwrap();
+        assert_eq!(settings["palette"], "burgundy");
+        assert_eq!(settings["dark_palette"], "burgundy");
+        assert_eq!(settings["light_palette"], "lilac");
+        assert_eq!(saved_theme_at(&path, Mode::Light), light);
+        assert_eq!(saved_theme_at(&path, Mode::Dark), dark);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_active_palette_uses_its_mode_specific_key() {
+        let current = parse_appearance(
+            br#"{"version":1,"mode":"light","palette":false,"dark_palette":"teal","light_palette":"mist"}"#,
+        );
+        assert_eq!(current.theme, Theme::from_key(Mode::Light, "mist"));
     }
 }

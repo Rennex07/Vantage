@@ -1,5 +1,6 @@
 mod console;
 mod desktop;
+mod display_control;
 mod frame_metrics;
 mod graphics;
 mod lock_auth;
@@ -7,8 +8,10 @@ mod native;
 mod nested;
 mod notification_bus;
 mod notifications;
+mod power;
 mod session;
 mod shell;
+mod system_controls;
 mod wallpaper;
 mod wayland;
 

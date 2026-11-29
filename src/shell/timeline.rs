@@ -27,18 +27,71 @@ pub struct Transition {
     to: f64,
     start: Instant,
     duration: Duration,
-    easing: Ease,
+    initial_velocity: f64,
+    lower: f64,
+    upper: f64,
 }
 
 impl Transition {
     pub fn new(from: f64, to: f64, start: Instant, duration: Duration, easing: Ease) -> Self {
+        let velocity = if duration.is_zero() {
+            0.0
+        } else {
+            match easing {
+                Ease::Out => 3.0 * (to - from) / duration.as_secs_f64(),
+                Ease::Smooth => 0.0,
+            }
+        };
+        Self::with_velocity(
+            from,
+            to,
+            start,
+            duration,
+            velocity,
+            from.min(to),
+            from.max(to),
+        )
+    }
+
+    fn with_velocity(
+        from: f64,
+        to: f64,
+        start: Instant,
+        mut duration: Duration,
+        velocity: f64,
+        lower: f64,
+        upper: f64,
+    ) -> Self {
+        // Keep the Bezier control points in the union of the old and new
+        // ranges. This preserves speed on reversal without unbounded overshoot.
+        if velocity != 0.0 {
+            let room = if velocity > 0.0 {
+                upper - from
+            } else {
+                from - lower
+            };
+            let limit = (3.0 * room.max(0.0) / velocity.abs()).max(0.0);
+            duration = duration.min(Duration::from_secs_f64(limit.min(duration.as_secs_f64())));
+        }
         Self {
             from,
             to,
             start,
             duration,
-            easing,
+            initial_velocity: velocity,
+            lower,
+            upper,
         }
+    }
+
+    fn velocity(&self, now: Instant) -> f64 {
+        if self.duration.is_zero() || self.finished(now) || now < self.start {
+            return 0.0;
+        }
+        let t = progress(now, self.start, self.duration);
+        let d = self.duration.as_secs_f64();
+        6.0 * t * (1.0 - t) * (self.to - self.from) / d
+            + (1.0 - 4.0 * t + 3.0 * t * t) * self.initial_velocity
     }
 
     pub fn value(&self, now: Instant) -> f64 {
@@ -46,7 +99,10 @@ impl Transition {
         if phase == 1.0 {
             return self.to;
         }
-        self.from + (self.to - self.from) * self.easing.sample(phase)
+        let t = phase;
+        self.from
+            + (self.to - self.from) * (t * t * (3.0 - 2.0 * t))
+            + self.initial_velocity * self.duration.as_secs_f64() * t * (1.0 - t) * (1.0 - t)
     }
 
     pub fn finished(&self, now: Instant) -> bool {
@@ -73,8 +129,24 @@ impl Animation {
             self.settle();
         } else if target != self.target {
             let from = self.value(now);
-            self.transition =
-                (from != target).then(|| Transition::new(from, target, now, duration, easing));
+            let previous = self
+                .transition
+                .as_ref()
+                .filter(|track| !track.finished(now));
+            self.transition = if let Some(track) = previous {
+                let velocity = track.velocity(now);
+                Some(Transition::with_velocity(
+                    from,
+                    target,
+                    now,
+                    duration,
+                    velocity,
+                    track.lower.min(target),
+                    track.upper.max(target),
+                ))
+            } else {
+                (from != target).then(|| Transition::new(from, target, now, duration, easing))
+            };
             self.target = target;
         }
     }
@@ -126,6 +198,25 @@ mod tests {
         let immediate = Transition::new(2.0, 4.0, now, Duration::ZERO, Ease::Smooth);
         assert_eq!(immediate.value(now), 4.0);
         assert!(immediate.finished(now));
+    }
+
+    #[test]
+    fn retarget_preserves_velocity_and_stays_within_bounds() {
+        let start = Instant::now();
+        let mut a = Animation::default();
+        let duration = Duration::from_millis(200);
+        a.retarget(1.0, start, duration, Ease::Smooth);
+        let now = start + duration / 2;
+        let before = a.transition.as_ref().unwrap().velocity(now);
+        let pose = a.value(now);
+        a.retarget(0.0, now, duration, Ease::Smooth);
+        assert_eq!(a.value(now), pose);
+        assert_eq!(a.transition.as_ref().unwrap().velocity(now), before);
+        assert!(a.value(now + Duration::from_millis(1)) > pose);
+        for ms in 0..=200 {
+            assert!((0.0..=1.0).contains(&a.value(now + Duration::from_millis(ms))));
+        }
+        assert_eq!(a.value(now + duration), 0.0);
     }
 
     #[test]

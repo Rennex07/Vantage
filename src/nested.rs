@@ -89,12 +89,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         size,
                         Transform::Flipped180,
                         scale,
+                        true,
                     )?;
                 }
                 let submit_start = metrics.start();
                 backend.submit(Some(&[Rectangle::from_size(size)]))?;
                 metrics.submitted(start, draw_start, submit_start);
-                state.frame_presented(Instant::now(), false);
+                state.frame_presented(Instant::now(), false, None);
                 next_frame = scene
                     .is_animating(&state)
                     .then_some(now + frame_interval(refresh));

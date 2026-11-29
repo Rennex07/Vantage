@@ -40,6 +40,7 @@ pub(super) struct Overview {
     pub(super) visible_cards: Vec<(Window, Rectangle<f64, Logical>)>,
     pub selected: usize,
     pub cards: Vec<Card>,
+    layout_context: Option<(usize, Size<i32, Logical>, i32, i32)>,
 }
 
 pub struct Card {
@@ -155,6 +156,7 @@ impl State {
         self.dock_pressed = None;
         self.dock_menu = None;
         self.minimize_motion.clear();
+        self.minimize_anchors.clear();
         self.dragged_window = None;
         self.finish_resize();
         if open {
@@ -196,6 +198,7 @@ impl State {
         self.overview.motion.finish_frame(now);
         if self.overview.amount(now) == 0.0 {
             self.overview.cards.clear();
+            self.overview.layout_context = None;
             return;
         }
         self.build_overview_cards(output, bar_height);
@@ -209,6 +212,42 @@ impl State {
             .filter(|window| !window.geometry().size.is_empty())
             .cloned()
             .collect();
+        let context = (
+            self.workspaces.active,
+            output,
+            bar_height,
+            self.dock_reserve,
+        );
+        let selected_window = self
+            .overview
+            .cards
+            .get(self.overview.selected)
+            .map(|card| card.window.clone());
+        // Keep targets fixed during entry and exit, even if a client resizes or
+        // another client appears. Removed windows disappear immediately.
+        if self.overview.layout_context == Some(context)
+            && self.overview.motion.is_animating()
+            && !self.overview.cards.is_empty()
+        {
+            self.overview
+                .cards
+                .retain(|card| windows.contains(&card.window));
+            self.overview.selected = selected_window
+                .as_ref()
+                .and_then(|selected| {
+                    self.overview
+                        .cards
+                        .iter()
+                        .position(|card| &card.window == selected)
+                })
+                .unwrap_or_else(|| {
+                    self.overview
+                        .selected
+                        .min(self.overview.cards.len().saturating_sub(1))
+                });
+            return;
+        }
+        self.overview.layout_context = Some(context);
         // Preserve tile order while previews zoom back to their desktop stacking order.
         if !self.overview.cards.is_empty() {
             windows.sort_by_key(|window| {
@@ -220,7 +259,10 @@ impl State {
             });
         }
         let count = windows.len();
-        self.overview.selected = self.overview.selected.min(count.saturating_sub(1));
+        self.overview.selected = selected_window
+            .as_ref()
+            .and_then(|selected| windows.iter().position(|window| window == selected))
+            .unwrap_or_else(|| self.overview.selected.min(count.saturating_sub(1)));
         let slots = layout(output, bar_height, self.dock_reserve, count);
         self.overview.cards = windows
             .into_iter()

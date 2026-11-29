@@ -23,7 +23,7 @@ pub struct DarkColor {
     tint: u32,
 }
 
-const fn dark(key: &'static str, name: &'static str, accent: u32, tint: u32) -> DarkColor {
+const fn preset(key: &'static str, name: &'static str, accent: u32, tint: u32) -> DarkColor {
     DarkColor {
         key,
         name,
@@ -33,28 +33,37 @@ const fn dark(key: &'static str, name: &'static str, accent: u32, tint: u32) -> 
 }
 
 pub const DARK_COLORS: [DarkColor; 7] = [
-    dark("navy-blue", "Navy Blue", 0x92baf7, 0x355dc2),
-    dark("purple", "Purple", 0xc9a2f6, 0x963ed8),
-    dark("green", "Green", 0x8bd9a5, 0x289c56),
-    dark("teal", "Teal", 0x7bd4d0, 0x269d9d),
-    dark("burgundy", "Burgundy", 0xf3a1b7, 0xaf3361),
-    dark("amber", "Amber", 0xf3c47f, 0xbc692b),
-    dark("charcoal", "Charcoal", 0xc3c7cf, 0x747982),
+    preset("navy-blue", "Navy Blue", 0x92baf7, 0x355dc2),
+    preset("purple", "Purple", 0xc9a2f6, 0x963ed8),
+    preset("green", "Green", 0x8bd9a5, 0x289c56),
+    preset("teal", "Teal", 0x7bd4d0, 0x269d9d),
+    preset("burgundy", "Burgundy", 0xf3a1b7, 0xaf3361),
+    preset("amber", "Amber", 0xf3c47f, 0xbc692b),
+    preset("charcoal", "Charcoal", 0xc3c7cf, 0x747982),
+];
+
+/// Light presets in index order, with legacy Opal first as the default.
+pub const LIGHT_COLORS: [DarkColor; 6] = [
+    preset("opal", "Opal", 0x795132, 0xb99b7b),
+    preset("porcelain", "Porcelain", 0x49535f, 0xa9afb6),
+    preset("mist", "Mist", 0x365779, 0x9fb7cc),
+    preset("celadon", "Celadon", 0x3c5e50, 0xa7bbad),
+    preset("lilac", "Lilac", 0x624c75, 0xb8aac6),
+    preset("rose", "Rose", 0x754b55, 0xc6a7ab),
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Theme {
     pub mode: Mode,
     dark_index: usize,
+    light_index: usize,
 }
 
 impl Theme {
     pub fn from_key(mode: Mode, key: &str) -> Self {
         if mode == Mode::Light {
-            return Self {
-                mode,
-                ..Self::default()
-            };
+            let index = LIGHT_COLORS.iter().position(|preset| preset.key == key);
+            return Self::light(index.unwrap_or_default());
         }
         // Preserve the closest color from version 1 appearance files.
         let key = match key {
@@ -70,13 +79,23 @@ impl Theme {
             .iter()
             .position(|preset| preset.key == key)
             .unwrap_or(0);
-        Self { mode, dark_index }
+        Self::dark(dark_index)
     }
 
     pub fn dark(index: usize) -> Self {
         Self {
             mode: Mode::Dark,
             dark_index: index.min(DARK_COLORS.len() - 1),
+            ..Self::default()
+        }
+    }
+
+    /// Selects a light preset, clamping out-of-range indices to the last preset.
+    pub fn light(index: usize) -> Self {
+        Self {
+            mode: Mode::Light,
+            light_index: index.min(LIGHT_COLORS.len() - 1),
+            ..Self::default()
         }
     }
 
@@ -84,10 +103,15 @@ impl Theme {
         self.dark_index
     }
 
+    /// Returns the index in [`LIGHT_COLORS`].
+    pub fn light_index(self) -> usize {
+        self.light_index
+    }
+
     pub fn key(self) -> &'static str {
         match self.mode {
             Mode::Dark => DARK_COLORS[self.dark_index].key,
-            Mode::Light => "opal",
+            Mode::Light => LIGHT_COLORS[self.light_index].key,
         }
     }
 
@@ -95,30 +119,50 @@ impl Theme {
         rgb(DARK_COLORS[self.dark_index].tint)
     }
 
+    /// Returns the light preset's normalized RGB tint.
+    pub fn light_tint(self) -> Color {
+        rgb(LIGHT_COLORS[self.light_index].tint)
+    }
+
     pub fn colors(self) -> Palette {
-        let tint = self.dark_tint();
-        let accent = rgb(DARK_COLORS[self.dark_index].accent);
         match self.mode {
-            Mode::Dark => Palette {
-                base: mix(rgb(0x08090b), tint, 0.14),
-                surface: mix(rgb(0x141416), tint, 0.22),
-                raised: mix(rgb(0x202024), tint, 0.34),
-                selected: mix(rgb(0x1c1c20), tint, 0.48),
-                text: mix(rgb(0xffffff), accent, 0.08),
-                muted: mix(rgb(0xd3d2d4), accent, 0.20),
-                accent,
-                warning: rgb(0xe6b97c),
-            },
-            Mode::Light => Palette {
+            Mode::Dark => {
+                let tint = self.dark_tint();
+                let accent = rgb(DARK_COLORS[self.dark_index].accent);
+                Palette {
+                    base: mix(rgb(0x101113), tint, 0.03),
+                    surface: mix(rgb(0x1a1b1e), tint, 0.05),
+                    raised: mix(rgb(0x25262a), tint, 0.07),
+                    selected: mix(rgb(0x303135), tint, 0.12),
+                    text: mix(rgb(0xffffff), accent, 0.08),
+                    muted: mix(rgb(0xd3d2d4), accent, 0.12),
+                    accent,
+                    warning: rgb(0xe6b97c),
+                }
+            }
+            Mode::Light if self.light_index == 0 => Palette {
                 base: rgb(0xeee9e0),
                 surface: rgb(0xf6f2eb),
                 raised: rgb(0xe8dfd1),
                 selected: rgb(0xe1d1bb),
                 text: rgb(0x2d251e),
                 muted: rgb(0x5e4c3c),
-                accent: rgb(0x795132),
+                accent: rgb(LIGHT_COLORS[0].accent),
                 warning: rgb(0x8b3e24),
             },
+            Mode::Light => {
+                let tint = self.light_tint();
+                Palette {
+                    base: mix(rgb(0xf2f3f4), tint, 0.08),
+                    surface: mix(rgb(0xfafbfc), tint, 0.04),
+                    raised: mix(rgb(0xe9ebed), tint, 0.13),
+                    selected: mix(rgb(0xe1e4e7), tint, 0.24),
+                    text: rgb(0x24272b),
+                    muted: rgb(0x515861),
+                    accent: rgb(LIGHT_COLORS[self.light_index].accent),
+                    warning: rgb(0x8b3e24),
+                }
+            }
         }
     }
 }
@@ -179,15 +223,46 @@ mod tests {
         };
         let themes = (0..DARK_COLORS.len())
             .map(Theme::dark)
-            .chain(std::iter::once(Theme::from_key(Mode::Light, "opal")));
+            .chain((0..LIGHT_COLORS.len()).map(Theme::light));
         for theme in themes {
             let colors = theme.colors();
-            for surface in [colors.base, colors.surface, colors.raised, colors.selected] {
-                assert!(contrast(colors.text, surface) >= 4.5, "{}", theme.key());
-                assert!(contrast(colors.muted, surface) >= 4.5, "{}", theme.key());
-                assert!(contrast(colors.accent, surface) >= 3.0, "{}", theme.key());
+            for (background, surface) in [
+                ("base", colors.base),
+                ("surface", colors.surface),
+                ("raised", colors.raised),
+                ("selected", colors.selected),
+            ] {
+                for (foreground, color) in [
+                    ("text", colors.text),
+                    ("muted", colors.muted),
+                    ("accent", colors.accent),
+                    ("warning", colors.warning),
+                ] {
+                    let ratio = contrast(color, surface);
+                    assert!(
+                        ratio >= 4.5,
+                        "{}: {foreground} on {background} has contrast {ratio:.2}:1",
+                        theme.key()
+                    );
+                }
             }
         }
+    }
+
+    #[test]
+    fn light_presets_round_trip_by_index_and_key() {
+        for (index, preset) in LIGHT_COLORS.iter().enumerate() {
+            let theme = Theme::light(index);
+            assert_eq!(theme.mode, Mode::Light);
+            assert_eq!(theme.light_index(), index);
+            assert_eq!(theme.key(), preset.key);
+            assert_eq!(theme.light_tint(), rgb(preset.tint));
+            assert_eq!(Theme::from_key(Mode::Light, preset.key), theme);
+        }
+        assert_eq!(
+            Theme::light(usize::MAX).light_index(),
+            LIGHT_COLORS.len() - 1
+        );
     }
 
     #[test]

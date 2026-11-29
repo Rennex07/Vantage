@@ -7,7 +7,7 @@ use vte4::{
 };
 
 use crate::{
-    palette::{Mode, Theme, hex},
+    palette::{Mode, Palette, hex},
     preferences,
 };
 
@@ -52,7 +52,7 @@ fn open_console(app: &gtk::Application, network: bool) {
         "Console"
     };
     let title = gtk::Label::new(Some(name));
-    title.add_css_class("console-title");
+    title.set_ellipsize(pango::EllipsizeMode::End);
     let mark = gtk::Label::new(Some(if network { "⌁" } else { "›_" }));
     mark.add_css_class("console-mark");
     let header = gtk::HeaderBar::builder()
@@ -94,10 +94,51 @@ fn open_console(app: &gtk::Application, network: bool) {
     }
 }
 
+// Keep the parent-directory monitor alive until the window is destroyed.
+// Atomic preference replacement is reported as a move/create in that directory.
+pub(crate) fn watch_appearance(
+    window: &gtk::ApplicationWindow,
+    mut update: impl FnMut(preferences::Appearance) + 'static,
+) {
+    use std::{cell::RefCell, rc::Rc};
+    let callback = Rc::new(RefCell::new(move || update(preferences::appearance())));
+    let monitor = preferences::appearance_path().and_then(|path| {
+        let dir = path.parent()?;
+        fs::create_dir_all(dir).ok()?;
+        let monitor = gio::File::for_path(dir)
+            .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+            .ok()?;
+        let callback = callback.clone();
+        monitor.connect_changed(move |_, file, other, _| {
+            if file.path().as_ref() == Some(&path)
+                || other.and_then(|file| file.path()).as_ref() == Some(&path)
+            {
+                (callback.borrow_mut())();
+            }
+        });
+        Some(monitor)
+    });
+    if let Some(monitor) = monitor {
+        window.connect_destroy(move |_| {
+            monitor.cancel();
+        });
+    } else {
+        // Unusual filesystems may not support monitoring. Keep a low-frequency fallback.
+        let weak = window.downgrade();
+        glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
+            if weak.upgrade().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            (callback.borrow_mut())();
+            glib::ControlFlow::Continue
+        });
+    }
+}
+
 fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, network: bool) {
     let style = gtk::CssProvider::new();
     let display = WidgetExt::display(window);
-    let mut current = preferences::appearance().theme;
+    let mut current = preferences::appearance();
     apply_theme(terminal, &style, current, network);
     gtk::style_context_add_provider_for_display(
         &display,
@@ -105,34 +146,43 @@ fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, netwo
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
     let terminal = terminal.downgrade();
-    glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+    let (cleanup_display, cleanup_style) = (display.clone(), style.clone());
+    window.connect_destroy(move |_| {
+        gtk::style_context_remove_provider_for_display(&cleanup_display, &cleanup_style)
+    });
+    watch_appearance(window, move |next| {
         let Some(terminal) = terminal.upgrade() else {
-            gtk::style_context_remove_provider_for_display(&display, &style);
-            return glib::ControlFlow::Break;
+            return;
         };
-        let next = preferences::appearance().theme;
-        if next != current {
+        if next.theme != current.theme || next.reduce_motion != current.reduce_motion {
             current = next;
             apply_theme(&terminal, &style, current, network);
         }
-        glib::ControlFlow::Continue
     });
 }
 
-fn apply_theme(terminal: &Terminal, style: &gtk::CssProvider, theme: Theme, network: bool) {
-    let colors = theme.colors();
-    let [base, surface, raised, selected, text, accent, muted] = [
-        colors.base,
-        colors.surface,
-        colors.raised,
-        colors.selected,
-        colors.text,
-        colors.accent,
-        colors.muted,
-    ]
-    .map(hex);
+fn apply_theme(
+    terminal: &Terminal,
+    style: &gtk::CssProvider,
+    appearance: preferences::Appearance,
+    network: bool,
+) {
+    configure_gtk_appearance(appearance);
+    let colors = appearance.theme.colors();
+    let [base, text, accent, muted] =
+        [colors.base, colors.text, colors.accent, colors.muted].map(hex);
+    let (terminal_bg, terminal_fg, cursor, scrollbar) = if network {
+        ("#0d1629", "#eef4ff", "#91bffa", "#6981a6")
+    } else {
+        (
+            base.as_str(),
+            text.as_str(),
+            accent.as_str(),
+            muted.as_str(),
+        )
+    };
     let rgba = |color: &str| gdk::RGBA::parse(color).expect("valid terminal color");
-    let palette = match (network, theme.mode) {
+    let palette = match (network, appearance.theme.mode) {
         (true, _) => [
             "#0d1629", "#ab515c", "#488065", "#a47a55", "#1b2c4d", "#395579", "#293f5d", "#b4c6df",
             "#6981a6", "#ff9da4", "#86cda9", "#ecb77c", "#669cec", "#ba9ce0", "#91bffa", "#eef4ff",
@@ -148,24 +198,68 @@ fn apply_theme(terminal: &Terminal, style: &gtk::CssProvider, theme: Theme, netw
     }
     .map(rgba);
     terminal.set_colors(
-        Some(&rgba(if network { "#eef4ff" } else { &text })),
-        Some(&rgba(if network { "#0d1629" } else { &base })),
+        Some(&rgba(terminal_fg)),
+        Some(&rgba(terminal_bg)),
         &palette.each_ref(),
     );
-    terminal.set_color_cursor(Some(&rgba(&accent)));
+    terminal.set_color_cursor(Some(&rgba(cursor)));
+    let chrome = app_chrome_css(colors, appearance.reduce_motion);
     style.load_from_string(&format!(
-        "window, scrolledwindow {{ background: {base}; color: {text}; }}
-         headerbar {{ min-height: 42px; padding: 0 8px; font-family: Roboto, sans-serif;
-                      background: linear-gradient(shade({raised}, 1.16), {surface}); color: {text};
-                      border-bottom: 1px solid {selected}; box-shadow: inset 0 2px alpha(white, 0.45); }}
-         .console-title {{ font-weight: 900; }}
-         .console-mark {{ font-family: monospace; font-weight: bold; font-size: 14px;
-                          color: {text}; background: {selected}; border-radius: 8px;
-                          min-width: 26px; margin: 7px 4px; box-shadow: inset 0 1px alpha(white, 0.45); }}
-         headerbar button {{ color: {text}; }}
-         headerbar button:hover {{ background: {selected}; }}
-         scrollbar slider {{ background: {muted}; min-width: 5px; }}"
+        "{chrome}
+         window, scrolledwindow {{ background: {terminal_bg}; color: {terminal_fg}; }}
+         .console-mark {{
+             font-family: monospace; font-weight: 600; color: {muted}; padding: 0 6px;
+         }}
+         scrollbar.vertical slider {{ background: {scrollbar}; min-width: 6px; }}"
     ));
+}
+
+pub(super) fn configure_gtk_appearance(appearance: preferences::Appearance) {
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(appearance.theme.mode == Mode::Dark);
+        settings.set_gtk_enable_animations(!appearance.reduce_motion);
+    }
+}
+
+pub(super) fn app_chrome_css(colors: Palette, reduce_motion: bool) -> String {
+    let [surface, raised, selected, text, muted, accent] = [
+        colors.surface,
+        colors.raised,
+        colors.selected,
+        colors.text,
+        colors.muted,
+        colors.accent,
+    ]
+    .map(hex);
+    let duration = if reduce_motion { 0 } else { 120 };
+    format!(
+        "window {{ font-family: Roboto, sans-serif; font-size: 11pt; }}
+         headerbar, headerbar:backdrop {{
+             min-height: 40px; padding: 0 8px; background: {surface}; color: {text};
+             border-bottom: 1px solid alpha({text}, 0.16); box-shadow: none;
+             transition: none;
+         }}
+         headerbar:backdrop {{ color: {muted}; }}
+         headerbar > windowhandle > box > label {{
+             padding: 0 8px; font-weight: 600; filter: none;
+         }}
+         headerbar windowcontrols {{ margin: 0; border-spacing: 4px; }}
+         headerbar windowcontrols > button {{
+             min-width: 30px; min-height: 30px; padding: 0; margin: 5px 0;
+             border: none; border-radius: 8px; background: transparent;
+             color: inherit; box-shadow: none; text-shadow: none;
+             transition: background-color {duration}ms ease-out;
+         }}
+         headerbar windowcontrols > button > image {{
+             min-width: 16px; min-height: 16px; -gtk-icon-size: 16px;
+             background: none; box-shadow: none; -gtk-icon-shadow: none;
+         }}
+         headerbar windowcontrols > button:hover {{ background-color: {raised}; color: {text}; }}
+         headerbar windowcontrols > button:active {{ background-color: {selected}; }}
+         headerbar windowcontrols > button:focus-visible {{
+             outline: 2px solid {accent}; outline-offset: -2px;
+         }}"
+    )
 }
 
 fn bind_clipboard_keys(terminal: &Terminal) {
