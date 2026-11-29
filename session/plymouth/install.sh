@@ -62,6 +62,10 @@ case " $GRUB_CMDLINE_LINUX_DEFAULT " in
     *' plymouth.ignore-serial-consoles '*) ;;
     *) GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT plymouth.ignore-serial-consoles" ;;
 esac
+# Hidden autoboot suppresses GRUB's own Booting announcement.
+# Keep a short interruptible window for the recovery menu (Esc/Shift).
+GRUB_TIMEOUT_STYLE=hidden
+GRUB_TIMEOUT=2
 # Preserve firmware graphics through the kernel handoff where supported.
 GRUB_GFXMODE="${GRUB_GFXMODE:-auto}"
 GRUB_GFXPAYLOAD_LINUX="${GRUB_GFXPAYLOAD_LINUX:-keep}"
