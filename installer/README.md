@@ -70,3 +70,12 @@ zone through timedatectl. Network and authorization errors must remain visible.
 
 References: https://live-team.pages.debian.net/live-manual/html/live-manual/customizing-installer.en.html
 and https://manpages.debian.org/trixie/live-build/lb_config.1.en.html
+
+## Automated build
+
+The Experimental installer GitHub Actions workflow builds on Debian 13
+inside a disposable privileged container on a hosted runner. It runs the Rust
+release tests, builds the package and Live ISO, checks the image contents and
+produces SHA256SUMS. Successful builds upload both artifacts; failures upload
+logs. This does not replace BIOS/UEFI boot and interactive installation tests.
+The workflow runs only on experimental pushes or manual dispatch.

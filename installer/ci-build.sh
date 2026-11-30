@@ -1,0 +1,56 @@
+#!/bin/bash
+# Invoked only inside a disposable Debian 13 amd64 build container.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+exec > >(tee /output/build.log) 2>&1
+apt-get update
+apt-get install -y --no-install-recommends \
+    ca-certificates curl git build-essential pkg-config dpkg-dev desktop-file-utils \
+    libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libudev-dev libinput-dev \
+    libseat-dev libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 libgtk-4-dev \
+    libvte-2.91-gtk4-dev live-build debootstrap xorriso squashfs-tools \
+    isolinux syslinux-common grub-pc-bin grub-efi-amd64-bin dosfstools mtools \
+    rsync cpio file gpg debian-archive-keyring
+useradd -m builder
+mkdir -p /work/source /work/packages
+cp -a /source/. /work/source/
+chown -R builder:builder /work
+runuser -u builder -- bash -c '
+    set -e
+    cd /work/source
+    curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    export PATH="$HOME/.cargo/bin:$PATH"
+    rustc -V
+    cargo test --release --locked
+    sh installer/build-package.sh /work/packages
+'
+deb=$(find /work/packages -maxdepth 1 -name 'vantage_*_amd64.deb' -print -quit)
+test -n "$deb"
+dpkg-deb --info "$deb" | tee /output/package-info.log
+dpkg-deb --contents "$deb" | tee /output/package-contents.log
+cp "$deb" /output/
+sh /work/source/installer/prepare-live.sh "$deb" /work/live
+cd /work/live
+lb build 2>&1 | tee /output/live-build.log
+test -s live-image-amd64.hybrid.iso
+iso=/output/vantage-experimental-amd64.iso
+cp live-image-amd64.hybrid.iso "$iso"
+# Validate image contents before publishing; this is not a VM boot test.
+xorriso -indev "$iso" -report_el_torito plain 2>&1 | tee /output/boot-catalog.log
+mkdir -p /work/iso-check
+xorriso -osirrox on -indev "$iso" -extract /live /work/iso-check/live
+find /work/iso-check/live -name '*.squashfs' -print | grep -q .
+squash=$(find /work/iso-check/live -name '*.squashfs' -print -quit)
+unsquashfs -ll "$squash" > /output/live-files.log
+grep -Eq '/usr/bin/vantage$' /output/live-files.log
+grep -Eq '/usr/bin/vantage-console$' /output/live-files.log
+grep -Eq '/usr/share/wayland-sessions/vantage.desktop$' /output/live-files.log
+grep -Eq '/etc/pam.d/vantage-lock$' /output/live-files.log
+if [ -f /work/iso-check/live/filesystem.packages-remove ]; then
+    if grep -Eq '^vantage([[:space:]]|$)' /work/iso-check/live/filesystem.packages-remove; then
+        echo "Vantage is marked for removal during installation" >&2
+        exit 1
+    fi
+fi
+cd /output
+sha256sum ./*.deb ./*.iso > SHA256SUMS
