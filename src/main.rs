@@ -55,10 +55,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             std::process::exit(code);
         }
-        Some("--network") => std::process::exit(i32::from(console::run(true).get())),
+        Some("--network") => std::process::exit(i32::from(desktop::run_settings("network").get())),
+        Some("--bluetooth") => {
+            std::process::exit(i32::from(desktop::run_settings("bluetooth").get()))
+        }
         Some("--apps") => std::process::exit(i32::from(desktop::run_launcher().get())),
-        Some("--settings") => std::process::exit(i32::from(desktop::run_settings(false).get())),
-        Some("--sound") => std::process::exit(i32::from(desktop::run_settings(true).get())),
+        Some("--settings") => {
+            std::process::exit(i32::from(desktop::run_settings("appearance").get()))
+        }
+        Some("--sound") => std::process::exit(i32::from(desktop::run_settings("sound").get())),
         Some("--nested") => nested::run(),
         None if backend.is_none() => nested::run(),
         Some("--help" | "-h") => {

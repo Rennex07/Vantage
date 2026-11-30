@@ -33,17 +33,17 @@ impl Tool {
 
     pub fn open_with_x11(self, socket: &OsStr, x11: Option<&x11::X11>) -> io::Result<()> {
         let mut command = match self {
-            Self::Apps | Self::Network | Self::Settings | Self::Sound => {
+            Self::Apps | Self::Network | Self::Bluetooth | Self::Settings | Self::Sound => {
                 let mut command = Command::new(env::current_exe()?);
                 command.arg(match self {
                     Self::Apps => "--apps",
                     Self::Network => "--network",
+                    Self::Bluetooth => "--bluetooth",
                     Self::Sound => "--sound",
                     _ => "--settings",
                 });
                 command
             }
-            Self::Bluetooth => Command::new("blueman-manager"),
             Self::Mixer => Command::new("pavucontrol"),
         };
         wayland(&mut command, socket);
@@ -127,12 +127,12 @@ pub fn run_launcher() -> glib::ExitCode {
     app.run_with_args(&["vantage-apps"])
 }
 
-pub fn run_settings(sound: bool) -> glib::ExitCode {
+pub fn run_settings(page: &'static str) -> glib::ExitCode {
     let app = gtk::Application::builder()
         .application_id("org.vantage.Settings")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(move |app| settings::show(app, sound));
+    app.connect_activate(move |app| settings::show(app, page));
     app.run_with_args(&["vantage-settings"])
 }
 

@@ -974,7 +974,7 @@ impl State {
                         self.status_error = Some(match tool {
                             Tool::Apps => "Could not open Applications.",
                             Tool::Network => "Could not open Network & Wi-Fi.",
-                            Tool::Bluetooth => "Bluetooth settings needs the blueman package.",
+                            Tool::Bluetooth => "Could not open Bluetooth settings.",
                             Tool::Sound => "Could not open Sound settings.",
                             Tool::Mixer => "The advanced mixer needs pavucontrol.",
                             Tool::Settings => "Could not open Settings.",
