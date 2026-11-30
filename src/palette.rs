@@ -124,6 +124,22 @@ impl Theme {
         rgb(LIGHT_COLORS[self.light_index].tint)
     }
 
+    /// Premultiplied palette-aware overview scrim. Light themes keep
+    /// a bright background; dark themes retain their chosen hue.
+    pub fn overview_scrim(self, strength: f32) -> [f32; 4] {
+        let (color, opacity) = match self.mode {
+            Mode::Dark => (mix(self.colors().base, self.dark_tint(), 0.18), 0.57),
+            Mode::Light => (mix(self.colors().base, self.light_tint(), 0.12), 0.45),
+        };
+        let a = strength.clamp(0.0, 1.0) * opacity;
+        [
+            color.0 as f32 * a,
+            color.1 as f32 * a,
+            color.2 as f32 * a,
+            a,
+        ]
+    }
+
     pub fn colors(self) -> Palette {
         match self.mode {
             Mode::Dark => {
@@ -204,6 +220,36 @@ pub fn hex((r, g, b): Color) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_scrim_tracks_theme_and_is_premultiplied() {
+        for mode in [Mode::Dark, Mode::Light] {
+            let count = if mode == Mode::Dark {
+                DARK_COLORS.len()
+            } else {
+                LIGHT_COLORS.len()
+            };
+            let theme = |i| {
+                if mode == Mode::Dark {
+                    Theme::dark(i)
+                } else {
+                    Theme::light(i)
+                }
+            };
+            let first = theme(0).overview_scrim(1.0);
+            for i in 0..count {
+                let t = theme(i);
+                let full = t.overview_scrim(1.0);
+                assert_eq!(t.overview_scrim(0.0), [0.0; 4]);
+                assert!(full[..3].iter().all(|c| *c >= 0.0 && *c <= full[3]));
+                assert_eq!(t.overview_scrim(0.5), full.map(|c| c * 0.5));
+                if i != 0 {
+                    assert_ne!(full, first);
+                }
+            }
+        }
+        assert!(Theme::light(2).overview_scrim(1.0)[0] > Theme::dark(2).overview_scrim(1.0)[0]);
+    }
 
     #[test]
     fn text_and_controls_are_legible_across_all_presets() {

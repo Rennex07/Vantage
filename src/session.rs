@@ -1055,7 +1055,7 @@ impl Scene {
             draw_texture(&mut frame, scene, bounds, bounds)?;
         } else {
             wallpaper::draw(&mut frame, &wallpaper, bounds, 1.0)?;
-            dim_wallpaper(&mut frame, bounds, overview as f32)?;
+            dim_wallpaper(&mut frame, bounds, overview as f32, theme)?;
             if status_view.solid {
                 let mut remaining = windows.elements.len();
                 for surface in windows
@@ -1346,14 +1346,10 @@ pub(crate) fn dim_wallpaper(
     frame: &mut GlesFrame<'_, '_>,
     bounds: Rectangle<i32, Physical>,
     strength: f32,
+    theme: crate::palette::Theme,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     if strength > 0.0 {
-        let alpha = strength * 0.57;
-        frame.draw_solid(
-            bounds,
-            &[bounds],
-            [0.03 * alpha, 0.05 * alpha, 0.11 * alpha, alpha].into(),
-        )?;
+        frame.draw_solid(bounds, &[bounds], theme.overview_scrim(strength).into())?;
     }
     Ok(())
 }
@@ -1365,7 +1361,14 @@ fn overview_label(
 ) -> Result<GlesTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     theme::texture(renderer, (230, 26).into(), |context| {
-        theme::glass_surface(context, (1.0, 1.0, 228.0, 24.0), 12.0, colors.base, 0.95)?;
+        theme::frost_surface(
+            context,
+            (1.0, 1.0, 228.0, 24.0),
+            8.0,
+            colors.surface,
+            colors.text,
+            0.98,
+        )?;
         theme::font(context, 12.0, FontWeight::Bold);
         theme::ink(context, colors.text, 1.0);
         let mut title = title.to_owned();
@@ -1538,7 +1541,7 @@ fn overview_controls_texture(
 // Match the footprint of a conventional 100%-scale Windows-style arrow.
 // Shell chrome scaling is not the output's pointer scale.
 fn cursor_dimensions() -> (i32, i32) {
-    (16, 24)
+    (20, 29)
 }
 
 // Paint at the actual pointer resolution, not a scaled shell texture.
@@ -1546,12 +1549,12 @@ fn cursor_dimensions() -> (i32, i32) {
 // against white windows, without theme-dependent tinting or downsampling.
 fn paint_cursor(ctx: &vte4::gtk::cairo::Context) -> Result<(), vte4::gtk::cairo::Error> {
     ctx.move_to(1.0, 1.0);
-    ctx.line_to(1.0, 18.5);
-    ctx.line_to(5.5, 14.5);
-    ctx.line_to(9.1, 22.5);
-    ctx.line_to(12.0, 21.2);
-    ctx.line_to(8.5, 13.4);
-    ctx.line_to(15.0, 13.4);
+    ctx.line_to(1.0, 22.0);
+    ctx.line_to(6.5, 17.0);
+    ctx.line_to(11.0, 27.5);
+    ctx.line_to(14.8, 25.7);
+    ctx.line_to(10.3, 15.9);
+    ctx.line_to(18.7, 15.9);
     ctx.close_path();
     ctx.set_line_width(2.0);
     ctx.set_line_join(vte4::gtk::cairo::LineJoin::Round);
@@ -1572,7 +1575,9 @@ mod cursor_damage_tests {
     fn cursor_remains_white_with_black_outline_on_both_backgrounds() {
         use vte4::gtk::cairo::{Context, Format, ImageSurface};
         for background in [0.0, 1.0] {
-            let mut surface = ImageSurface::create(Format::ARgb32, 16, 24).unwrap();
+            let mut surface =
+                ImageSurface::create(Format::ARgb32, cursor_dimensions().0, cursor_dimensions().1)
+                    .unwrap();
             {
                 let ctx = Context::new(&surface).unwrap();
                 ctx.set_source_rgb(background, background, background);
@@ -1591,7 +1596,7 @@ mod cursor_damage_tests {
             assert_eq!(at(3, 7), 0xffff_ffff);
             assert_eq!(at(0, 7), 0xff00_0000);
             assert_eq!(
-                at(15, 0),
+                at(19, 0),
                 if background == 0.0 {
                     0xff00_0000
                 } else {
