@@ -38,6 +38,11 @@ cp live-image-amd64.hybrid.iso "$iso"
 # Validate image contents before publishing; this is not a VM boot test.
 xorriso -indev "$iso" -report_el_torito plain 2>&1 | tee /output/boot-catalog.log
 mkdir -p /work/iso-check
+# Inspect the graphical installer initrd for the actual embedded preseed.
+xorriso -osirrox on -indev "$iso" -extract /install/gtk/initrd.gz /work/iso-check/installer-initrd.gz
+mkdir -p /work/iso-check/installer-initrd
+(cd /work/iso-check/installer-initrd && gzip -dc ../installer-initrd.gz | cpio -id --quiet ./preseed.cfg preseed.cfg)
+cmp /work/source/installer/preseed.cfg /work/iso-check/installer-initrd/preseed.cfg
 xorriso -osirrox on -indev "$iso" -extract /live /work/iso-check/live
 find /work/iso-check/live -name '*.squashfs' -print | grep -q .
 squash=$(find /work/iso-check/live -name '*.squashfs' -print -quit)

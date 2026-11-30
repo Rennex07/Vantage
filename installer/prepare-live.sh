@@ -17,11 +17,11 @@ lb config --mode debian --distribution trixie --architectures amd64 \
     --binary-images iso-hybrid --archive-areas "main non-free-firmware" \
     --debian-installer live --debian-installer-gui true \
     --bootappend-live "boot=live components" \
-    --debian-installer-preseedfile "$repo/preseed.cfg" \
     --iso-application "Vantage experimental" --iso-volume "VANTAGE_EXPERIMENTAL"
 mkdir -p config/packages.chroot config/package-lists \
     config/includes.chroot/etc/lightdm/lightdm.conf.d \
-    config/hooks/live
+    config/hooks/live config/includes.installer
+cp -- "$repo/preseed.cfg" config/includes.installer/preseed.cfg
 cp -- "$deb" config/packages.chroot/
 cp -- "$repo/vantage.list.chroot" config/package-lists/
 cp -- "$repo/50-vantage.conf" config/includes.chroot/etc/lightdm/lightdm.conf.d/

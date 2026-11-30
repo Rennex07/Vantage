@@ -18,6 +18,8 @@ export PATH="$tmp/bin:$PATH"
 touch "$tmp/vantage.deb"
 sh "$root/installer/prepare-live.sh" "$tmp/vantage.deb" "$tmp/build"
 test -f "$tmp/build/config/packages.chroot/vantage.deb"
+cmp "$root/installer/preseed.cfg" "$tmp/build/config/includes.installer/preseed.cfg"
+if grep -qx -- "--debian-installer-preseedfile" "$tmp/build/lb-arguments"; then exit 1; fi
 cmp "$root/installer/vantage.list.chroot" "$tmp/build/config/package-lists/vantage.list.chroot"
 cmp "$root/installer/50-vantage.conf" "$tmp/build/config/includes.chroot/etc/lightdm/lightdm.conf.d/50-vantage.conf"
 test -f "$tmp/build/config/hooks/live/0900-enable-timesync.hook.chroot"
