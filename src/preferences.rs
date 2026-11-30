@@ -32,6 +32,9 @@ pub struct Appearance {
     pub reduce_motion: bool,
     pub aod: Aod,
     pub aod_pixel_shift: bool,
+    pub clock_12_hour: bool,
+    pub clock_seconds: bool,
+    pub clock_date: bool,
 }
 
 impl Default for Appearance {
@@ -43,6 +46,9 @@ impl Default for Appearance {
             reduce_motion: false,
             aod: Aod::default(),
             aod_pixel_shift: true,
+            clock_12_hour: false,
+            clock_seconds: false,
+            clock_date: true,
         }
     }
 }
@@ -295,6 +301,9 @@ fn set_appearance_at(path: &Path, appearance: Appearance) -> io::Result<()> {
         "reduce_transparency": appearance.reduce_transparency,
         "reduce_motion": appearance.reduce_motion,
         "aod_pixel_shift": appearance.aod_pixel_shift,
+        "clock_12_hour": appearance.clock_12_hour,
+        "clock_seconds": appearance.clock_seconds,
+        "clock_date": appearance.clock_date,
         "aod": match appearance.aod {
             Aod::Off => "off",
             Aod::Classic => "classic",
@@ -346,6 +355,9 @@ fn parse_appearance(bytes: &[u8]) -> Appearance {
             .unwrap_or_default(),
         reduce_motion: settings["reduce_motion"].as_bool().unwrap_or_default(),
         aod_pixel_shift: settings["aod_pixel_shift"].as_bool().unwrap_or(true),
+        clock_12_hour: settings["clock_12_hour"].as_bool().unwrap_or(false),
+        clock_seconds: settings["clock_seconds"].as_bool().unwrap_or(false),
+        clock_date: settings["clock_date"].as_bool().unwrap_or(true),
         aod: match settings["aod"].as_str() {
             Some("off") => Aod::Off,
             Some("classic") => Aod::Classic,

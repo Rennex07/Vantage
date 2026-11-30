@@ -75,6 +75,10 @@ impl LockScreen {
                     let scale = f64::from(width) / 560.0;
                     ctx.scale(scale, scale);
                     theme::display_font(ctx, 146.0);
+                    let measured = ctx.text_extents(&status.clock)?.x_advance();
+                    if measured > 520.0 {
+                        theme::display_font(ctx, 146.0 * 520.0 / measured);
+                    }
                     theme::ink(ctx, (0.04, 0.035, 0.055), 0.43);
                     centered(ctx, &status.clock, 280.0, 132.0)?;
                     theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);

@@ -23,7 +23,7 @@ pub(super) fn show(app: &gtk::Application, initial_page: &str) {
     }
     let pages = gtk::Stack::builder().transition_duration(180).build();
     let title = gtk::Label::builder()
-        .label("Settings")
+        .label("Vantage Settings")
         .css_classes(["title", "heading"])
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
@@ -465,7 +465,7 @@ fn append_display_modes(page: &gtk::Box) {
         .iter()
         .map(|mode| {
             format!(
-                "{} ? {} ? {:.2} Hz",
+                "{} x {} @ {:.2} Hz",
                 mode[0],
                 mode[1],
                 f64::from(mode[2]) / 1000.0

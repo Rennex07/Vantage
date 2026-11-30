@@ -215,10 +215,11 @@ fn show_launcher(app: &gtk::Application) {
         let (id, app) = entry;
         let name = title_for(entry);
         let settings = id.as_deref() == Some(SETTINGS_APP_ID);
-        let app_icon = app
-            .as_ref()
-            .and_then(|app| app.icon())
-            .or_else(|| settings.then(|| gio::ThemedIcon::new("preferences-system").upcast()));
+        let app_icon = if settings {
+            Some(gio::ThemedIcon::new("emblem-system-symbolic").upcast())
+        } else {
+            app.as_ref().and_then(|app| app.icon())
+        };
         let icon = app_icon.as_ref().map_or_else(
             || gtk::Image::from_icon_name("application-x-executable"),
             gtk::Image::from_gicon,
