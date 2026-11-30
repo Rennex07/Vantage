@@ -186,3 +186,7 @@ back in after installation. Start X11 apps from Vantage's launcher or Console.
 ## License
 
 GPL-3.0-only. The Contours wallpaper and wordmark come from Vantage-OS.
+
+## Experimental installation image
+
+See [installer/README.md](installer/README.md) for the Debian Live and package build pipeline. This is experimental and has not passed the installation test gates.

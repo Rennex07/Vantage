@@ -1,0 +1,6 @@
+lightdm
+lightdm-gtk-greeter
+systemd-timesyncd
+sudo
+network-manager
+firmware-linux-free
