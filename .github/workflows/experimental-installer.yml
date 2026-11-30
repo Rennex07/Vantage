@@ -18,7 +18,8 @@ jobs:
           persist-credentials: false
       - name: Check scripts
         run: |
-          for script in installer/*.sh installer/*.hook.chroot; do sh -n "$script"; done
+          for script in installer/build-package.sh installer/prepare-live.sh installer/test-prepare-live.sh installer/*.hook.chroot; do sh -n "$script"; done
+          bash -n installer/ci-build.sh
           sh installer/test-prepare-live.sh
       - name: Build in isolated Debian 13 environment
         run: |
