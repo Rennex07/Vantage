@@ -20,6 +20,8 @@ jobs:
         run: |
           for script in installer/build-package.sh installer/prepare-live.sh installer/test-prepare-live.sh installer/*.hook.chroot; do sh -n "$script"; done
           bash -n installer/ci-build.sh
+          sh -n installer/qa-guest.sh
+          python3 -B installer/test-qa-vbox.py -v
           sh installer/test-prepare-live.sh
       - name: Build in isolated Debian 13 environment
         run: |
