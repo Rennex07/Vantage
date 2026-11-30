@@ -282,6 +282,15 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn effects_status(&self) -> &'static str {
+        if self.glass_failed {
+            "failed"
+        } else if self.glass.is_none() {
+            "unavailable"
+        } else {
+            "available"
+        }
+    }
     pub fn new(
         renderer: &mut GlesRenderer,
         draw_cursor: bool,

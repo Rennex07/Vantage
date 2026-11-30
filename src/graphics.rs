@@ -72,3 +72,62 @@ mod tests {
         assert!(Profile::Safe.safe("i915", "Mesa Intel"));
     }
 }
+
+fn status_path(socket: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    let name = socket.to_str()?;
+    if !name.starts_with("wayland-")
+        || name.len() > 40
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    let dir = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    dir.is_absolute()
+        .then(|| dir.join(format!("vantage-{name}-effects")))
+}
+
+pub struct EffectsStatus {
+    path: Option<std::path::PathBuf>,
+    last: Option<&'static str>,
+}
+impl EffectsStatus {
+    pub fn new(socket: &std::ffi::OsStr) -> Self {
+        let path = status_path(socket);
+        if let Some(path) = &path {
+            let _ = std::fs::remove_file(path);
+        }
+        Self { path, last: None }
+    }
+    pub fn publish(&mut self, value: &'static str) {
+        if self.last == Some(value) {
+            return;
+        }
+        if let Some(path) = &self.path {
+            let result = (|| -> std::io::Result<()> {
+                use std::io::Write;
+                let mut file = tempfile::NamedTempFile::new_in(
+                    path.parent()
+                        .ok_or_else(|| std::io::Error::other("No runtime directory"))?,
+                )?;
+                file.write_all(value.as_bytes())?;
+                file.persist(path)?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                eprintln!("Cannot publish effects status: {error}");
+            }
+        }
+        self.last = Some(value);
+    }
+}
+impl Drop for EffectsStatus {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+pub fn effects_status() -> Option<String> {
+    let path = status_path(&std::env::var_os("WAYLAND_DISPLAY")?)?;
+    std::fs::read_to_string(path).ok()
+}

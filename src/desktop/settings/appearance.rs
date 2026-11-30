@@ -60,6 +60,12 @@ pub(super) fn page() -> gtk::Box {
         let error = error.clone();
         move |control| {
             let mut value = preferences::appearance();
+            if crate::graphics::effects_status().as_deref() != Some("available")
+                || value.reduce_transparency
+                || !control.is_sensitive()
+            {
+                return;
+            }
             value.effects = match control.selected() {
                 0 => Effects::Full,
                 1 => Effects::Balanced,
@@ -79,6 +85,52 @@ pub(super) fn page() -> gtk::Box {
     );
     description.add_css_class("dim-label");
     visual_effects.append(&description);
+    let availability = label("");
+    availability.add_css_class("dim-label");
+    visual_effects.append(&availability);
+    let update = |effects: &gtk::DropDown, availability: &gtk::Label| {
+        let current = preferences::appearance();
+        let status = crate::graphics::effects_status();
+        let reason = match status.as_deref() {
+            Some("available") if current.reduce_transparency => {
+                Some("Solid surfaces: Reduce transparency is enabled in Accessibility.")
+            }
+            Some("available") => None,
+            Some("failed") => Some("Solid surfaces: glass rendering failed in this session."),
+            Some("unavailable") => Some(
+                "Solid surfaces: graphics compatibility mode or glass initialization prevents blur.",
+            ),
+            _ => Some("Graphics capabilities are unavailable for this session."),
+        };
+        let selected = if reason.is_some() {
+            2
+        } else {
+            match current.effects {
+                Effects::Full => 0,
+                Effects::Balanced => 1,
+                Effects::Reduced => 2,
+            }
+        };
+        if effects.selected() != selected {
+            effects.set_sensitive(false);
+            effects.set_selected(selected);
+        }
+        if availability.label().as_str() != reason.unwrap_or("") {
+            availability.set_label(reason.unwrap_or(""));
+        }
+        availability.set_visible(reason.is_some());
+        effects.set_sensitive(reason.is_none());
+    };
+    update(&effects, &availability);
+    let weak = effects.downgrade();
+    let hint = availability.downgrade();
+    glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+        let (Some(effects), Some(hint)) = (weak.upgrade(), hint.upgrade()) else {
+            return glib::ControlFlow::Break;
+        };
+        update(&effects, &hint);
+        glib::ControlFlow::Continue
+    });
     content.append(&visual_effects);
     content.append(&error);
     content
