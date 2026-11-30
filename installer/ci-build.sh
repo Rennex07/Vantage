@@ -1,6 +1,12 @@
 #!/bin/bash
 # Invoked only inside a disposable Debian 13 amd64 build container.
 set -euo pipefail
+case "${1:-}" in
+    "") profile=experimental;;
+    --qa) profile=qa;;
+    *) echo "Unknown CI build profile" >&2; exit 2;;
+esac
+test "$#" -le 1
 export DEBIAN_FRONTEND=noninteractive
 exec > >(tee /output/build.log) 2>&1
 apt-get update
@@ -29,11 +35,15 @@ test -n "$deb"
 dpkg-deb --info "$deb" | tee /output/package-info.log
 dpkg-deb --contents "$deb" | tee /output/package-contents.log
 cp "$deb" /output/
-sh /work/source/installer/prepare-live.sh "$deb" /work/live
+if [ "$profile" = qa ]; then
+    sh /work/source/installer/prepare-live.sh "$deb" /work/live --qa
+else
+    sh /work/source/installer/prepare-live.sh "$deb" /work/live
+fi
 cd /work/live
 lb build 2>&1 | tee /output/live-build.log
 test -s live-image-amd64.hybrid.iso
-iso=/output/vantage-experimental-amd64.iso
+iso="/output/vantage-$profile-amd64.iso"
 cp live-image-amd64.hybrid.iso "$iso"
 # Validate image contents before publishing; this is not a VM boot test.
 xorriso -indev "$iso" -report_el_torito plain 2>&1 | tee /output/boot-catalog.log
@@ -42,7 +52,12 @@ mkdir -p /work/iso-check
 xorriso -osirrox on -indev "$iso" -extract /install/gtk/initrd.gz /work/iso-check/installer-initrd.gz
 mkdir -p /work/iso-check/installer-initrd
 (cd /work/iso-check/installer-initrd && gzip -dc ../installer-initrd.gz | cpio -id --quiet ./preseed.cfg preseed.cfg)
-cmp /work/source/installer/preseed.cfg /work/iso-check/installer-initrd/preseed.cfg
+expected=/work/iso-check/expected-preseed.cfg
+cp /work/source/installer/preseed.cfg "$expected"
+if [ "$profile" = qa ]; then
+    cat /work/source/installer/qa-preseed.cfg >> "$expected"
+fi
+cmp "$expected" /work/iso-check/installer-initrd/preseed.cfg
 xorriso -osirrox on -indev "$iso" -extract /live /work/iso-check/live
 find /work/iso-check/live -name '*.squashfs' -print | grep -q .
 squash=$(find /work/iso-check/live -name '*.squashfs' -print -quit)
@@ -51,6 +66,16 @@ grep -Eq '/usr/bin/vantage$' /output/live-files.log
 grep -Eq '/usr/bin/vantage-console$' /output/live-files.log
 grep -Eq '/usr/share/wayland-sessions/vantage.desktop$' /output/live-files.log
 grep -Eq '/etc/pam.d/vantage-lock$' /output/live-files.log
+if [ "$profile" = qa ]; then
+    grep -Eq '/usr/local/lib/vantage-qa/check-guest$' /output/live-files.log
+    grep -Eq '/usr/local/lib/vantage-qa/PROFILE$' /output/live-files.log
+    unsquashfs -cat "$squash" usr/local/lib/vantage-qa/check-guest > /work/iso-check/check-guest
+    cmp /work/source/installer/qa-guest.sh /work/iso-check/check-guest
+else
+    if grep -Eq '/usr/local/lib/vantage-qa(/|$)' /output/live-files.log; then
+        echo "QA files leaked into standard ISO" >&2; exit 1
+    fi
+fi
 if [ -f /work/iso-check/live/filesystem.packages-remove ]; then
     if grep -Eq '^vantage([[:space:]]|$)' /work/iso-check/live/filesystem.packages-remove; then
         echo "Vantage is marked for removal during installation" >&2

@@ -143,3 +143,11 @@ must still be verified on a built QA ISO. No credentials are embedded, and no
 SSH service or automatic login is enabled. Keep QA artifacts separate from the
 regular CI-published ISO. Reference: Debian 13 installation guide, appendix B.4
 (https://www.debian.org/releases/trixie/amd64/apbs04.en.html).
+
+The separate QA installer workflow builds and publishes `vantage-qa-amd64`
+from Experimental changes. Its container uses `ci-build.sh --qa`, verifies the
+actual installer initrd preseed and the guest checker in the squashfs, and
+publishes `vantage-qa-amd64.iso` with SHA256SUMS. The standard workflow keeps its
+existing artifact name and now also rejects leaked QA files. Running builds are
+not cancelled by newer commits; newer queued runs may supersede pending runs.
+Successful CI builds are not evidence of runtime installation or login.
