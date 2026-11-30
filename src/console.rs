@@ -122,17 +122,17 @@ pub(crate) fn watch_appearance(
         window.connect_destroy(move |_| {
             monitor.cancel();
         });
-    } else {
-        // Unusual filesystems may not support monitoring. Keep a low-frequency fallback.
-        let weak = window.downgrade();
-        glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
-            if weak.upgrade().is_none() {
-                return glib::ControlFlow::Break;
-            }
-            (callback.borrow_mut())();
-            glib::ControlFlow::Continue
-        });
     }
+    // Atomic replacement notifications can be missed or coalesced even when
+    // monitor creation succeeds. Reconcile with the persisted settings regularly.
+    let weak = window.downgrade();
+    glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+        if weak.upgrade().is_none() {
+            return glib::ControlFlow::Break;
+        }
+        (callback.borrow_mut())();
+        glib::ControlFlow::Continue
+    });
 }
 
 fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, network: bool) {
