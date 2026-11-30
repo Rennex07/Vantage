@@ -495,6 +495,7 @@ impl State {
         let appearance = crate::preferences::appearance();
         if self.appearance != appearance {
             self.appearance = appearance;
+            self.refresh_status();
             if appearance.reduce_motion {
                 self.workspaces.settle();
                 self.overview.settle();
