@@ -347,8 +347,9 @@ impl StatusBar {
 }
 
 pub fn bounds(width: i32, scale: f64) -> Rectangle<i32, Physical> {
-    let height = (BAR_HEIGHT * scale * super::CHROME_SCALE)
-        .clamp(32.0, 84.0 * super::CHROME_SCALE)
+    let bar_scale = super::CHROME_SCALE * 1.15;
+    let height = (BAR_HEIGHT * scale * bar_scale)
+        .clamp(32.0, 84.0 * bar_scale)
         .round() as i32;
     Rectangle::from_size((width, height).into())
 }
@@ -1383,19 +1384,26 @@ mod tests {
         let bar = bounds(1280, 1.5);
         let popup = panel_bounds(output, bar, Panel::Settings);
         let hits = (bar, popup);
-        assert_eq!(bar.size.h, 71);
-        let network = (
-            f64::from(popup.loc.x) + 35.0,
-            f64::from(popup.loc.y) + 100.0,
-        )
-            .into();
-        let power = (
-            f64::from(popup.loc.x) + 35.0,
-            f64::from(popup.loc.y) + 390.0,
+        assert_eq!(bounds(1920, 1.0).size.h, 54);
+        assert_eq!(bar.size.h, 81);
+        let point = |x: f64, y: f64| {
+            (
+                f64::from(popup.loc.x) + x * f64::from(popup.size.w) / f64::from(PANEL_WIDTH),
+                f64::from(popup.loc.y)
+                    + y * f64::from(popup.size.h) / f64::from(Panel::Settings.size().1),
+            )
+                .into()
+        };
+        let network = point(20.0, 59.0);
+        let power = point(20.0, 231.0);
+        let workspace = (
+            (WORKSPACE_X + WORKSPACE_STEP + WORKSPACE_WIDTH / 2.0) * f64::from(bar.size.h)
+                / BAR_HEIGHT,
+            f64::from(bar.size.h) / 2.0,
         )
             .into();
         assert_eq!(
-            action_at(hits, (382.0, 34.0).into(), Panel::Closed, true),
+            action_at(hits, workspace, Panel::Closed, true),
             Some(Action::Workspace(1))
         );
         assert_eq!(action_at(hits, network, Panel::Closed, true), None);

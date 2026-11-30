@@ -106,6 +106,7 @@ pub fn run() -> Result<()> {
     )?;
     state.advertise_dmabuf(&kms.renderer);
     state.native_session = true;
+    state.start_boot_locker()?;
     state.controls = Some(crate::system_controls::Controls::start());
     match crate::notification_bus::Service::start(state.notifications.clone()) {
         Ok(service) => {

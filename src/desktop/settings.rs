@@ -13,8 +13,8 @@ use super::Tool;
 mod appearance;
 mod date_time;
 
-const SIDEBAR_BREAKPOINT: i32 = 740;
-const MAX_PAGE_WIDTH: i32 = 760;
+const SIDEBAR_BREAKPOINT: i32 = 820;
+const MAX_PAGE_WIDTH: i32 = 840;
 
 pub(super) fn show(app: &gtk::Application, sound_direct: bool) {
     if let Some(settings) = gtk::Settings::default() {
@@ -44,7 +44,7 @@ pub(super) fn show(app: &gtk::Application, sound_direct: bool) {
     let navigation = gtk::Box::new(gtk::Orientation::Vertical, 10);
     navigation.add_css_class("settings-navigation");
     navigation.add_css_class("body");
-    navigation.set_width_request(220);
+    navigation.set_width_request(244);
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search settings")
         .build();

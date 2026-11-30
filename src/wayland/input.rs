@@ -3,8 +3,9 @@ use std::{io, time::Instant};
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
-        GestureEndEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
+        InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionEvent,
     },
     delegate_seat,
     input::{
@@ -122,6 +123,7 @@ impl State {
     pub fn host_focus(&mut self, focused: bool) {
         self.host_focused = focused;
         self.workspace_swipe.cancel();
+        self.overview_pinch.cancel();
         self.last_activity = Instant::now();
         if focused {
             let keyboard = self.keyboard.clone();
@@ -186,6 +188,9 @@ impl State {
                     | InputEvent::GestureSwipeBegin { .. }
                     | InputEvent::GestureSwipeUpdate { .. }
                     | InputEvent::GestureSwipeEnd { .. }
+                    | InputEvent::GesturePinchBegin { .. }
+                    | InputEvent::GesturePinchUpdate { .. }
+                    | InputEvent::GesturePinchEnd { .. }
             )
         {
             self.last_activity = Instant::now();
@@ -244,7 +249,35 @@ impl State {
         }
 
         match input {
+            InputEvent::GesturePinchBegin { event } => {
+                self.workspace_swipe.cancel();
+                self.overview_pinch.begin(
+                    event.fingers(),
+                    self.host_focused
+                        && !pointer.is_grabbed()
+                        && !self.status_panel.open()
+                        && self.dock_menu.is_none()
+                        && self.dragged_window.is_none()
+                        && self.resizing_window.is_none(),
+                );
+            }
+            InputEvent::GesturePinchUpdate { event } => self.overview_pinch.update(event.scale()),
+            InputEvent::GesturePinchEnd { event } => {
+                let cancel = event.cancelled()
+                    || !self.host_focused
+                    || pointer.is_grabbed()
+                    || self.status_panel.open()
+                    || self.dock_menu.is_some()
+                    || self.dragged_window.is_some()
+                    || self.resizing_window.is_some();
+                if let Some(open) = self.overview_pinch.end(cancel) {
+                    if open != self.overview.open {
+                        self.set_overview(open);
+                    }
+                }
+            }
             InputEvent::GestureSwipeBegin { event } => {
+                self.overview_pinch.cancel();
                 self.workspace_swipe.begin(
                     event.fingers(),
                     self.host_focused

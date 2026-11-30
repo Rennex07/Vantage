@@ -51,8 +51,7 @@ Vantage preview entry from your previous desktop's autostart if you used it.
 
 Open **Quick settings** from the top-right controls. Open **Settings** there or
 from the app launcher for a window with a searchable category sidebar. Use
-**Date & Time** to change the system time zone. **Appearance** offers a warm Light theme with the Opal
-wallpaper and seven Dark colors with matching Contours wallpaper and glass, as well as effects, solid
+**Date & Time** to change the system time zone. **Appearance** offers six Light and seven Dark palettes with matching wallpaper and glass, as well as effects, solid
 surfaces, and reduced motion under **Accessibility**. Appearance changes apply to the shell, Settings,
 app search, and Console as they run. Files uses the palette at launch.
 **Sound** adjusts volume, mute, and the default output
@@ -62,14 +61,13 @@ Vantage session. **Connectivity** opens NetworkManager for Wi-Fi and Blueman
 for Bluetooth. The top panel reports battery and USB storage status when available.
 
 Open **Quick settings → Power** to lock or shut down. **F9** and **Super+L**
-also lock the session. After five seconds, the wallpaper dims as the clock
-moves down and grows. While the always-on display is active, press a key or
-left double-click to wake it and show the password field. The wake key is
+also lock the session. Native startup requires a local password and the installed Vantage PAM configuration, and starts at the authenticated lock screen. After 30 seconds on startup (three seconds after a normal lock or ambient wake), the wallpaper dims. While the always-on display is active, press a key or
+left double-click to wake it to the lock screen. The wake key is
 consumed. Enter the password after the field appears. Vantage verifies the password with Debian PAM. Set a Debian
 password before locking an account configured for automatic login. In
 **Settings → Lock Screen**, choose full-screen wallpaper, clock only, or off.
 **Shut down** prompts for confirmation.
-**Alt+F4** closes the focused app.
+**Alt+F4** closes the focused app. Three-finger spread opens the overview; three-finger pinch inward closes it. Physical touchpad gesture support depends on the input backend.
 
 ## Install the boot splash
 
