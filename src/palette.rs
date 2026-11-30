@@ -127,11 +127,12 @@ impl Theme {
     /// Premultiplied palette-aware overview scrim. Light themes keep
     /// a bright background; dark themes retain their chosen hue.
     pub fn overview_scrim(self, strength: f32) -> [f32; 4] {
-        let (color, opacity) = match self.mode {
-            Mode::Dark => (mix(self.colors().base, self.dark_tint(), 0.18), 0.57),
-            Mode::Light => (mix(self.colors().base, self.light_tint(), 0.12), 0.45),
+        // Do not let the underlying wallpaper dominate the overview hue.
+        let color = match self.mode {
+            Mode::Dark => mix(self.colors().base, self.dark_tint(), 0.30),
+            Mode::Light => mix(self.colors().base, self.light_tint(), 0.16),
         };
-        let a = strength.clamp(0.0, 1.0) * opacity;
+        let a = strength.clamp(0.0, 1.0);
         [
             color.0 as f32 * a,
             color.1 as f32 * a,

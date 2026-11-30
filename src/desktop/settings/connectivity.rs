@@ -217,6 +217,17 @@ fn network() -> Result<Snapshot, String> {
     })
 }
 fn bluetooth() -> Result<Snapshot, String> {
+    let controllers = bt(&["list"]).run()?;
+    if !controllers
+        .lines()
+        .any(|line| line.trim_start().starts_with("Controller "))
+    {
+        return Ok(Snapshot {
+            status: "No Bluetooth adapter detected.".into(),
+            rows: vec![],
+            actions: vec![],
+        });
+    }
     let show = bt(&["show"]).run()?;
     if !show
         .lines()

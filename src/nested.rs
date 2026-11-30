@@ -91,7 +91,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         size,
                         Transform::Flipped180,
                         scale,
-                        true,
+                        false,
                     )?;
                 }
                 let submit_start = metrics.start();

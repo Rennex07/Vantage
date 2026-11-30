@@ -31,6 +31,55 @@ pub(super) fn page() -> gtk::Box {
     content.append(&zones);
     content.append(&apply);
     content.append(&error);
+    let clock_heading = label("Clock appearance");
+    clock_heading.add_css_class("title-2");
+    content.append(&clock_heading);
+    let prefs = crate::preferences::appearance();
+    let format = gtk::DropDown::from_strings(&["24-hour", "12-hour (AM/PM)"]);
+    format.set_selected(u32::from(prefs.clock_12_hour));
+    format.update_property(&[gtk::accessible::Property::Label("Clock format")]);
+    content.append(&label("Time format"));
+    content.append(&format);
+    let clock_error = error_label();
+    format.connect_selected_notify({
+        let error = clock_error.clone();
+        move |format| {
+            let mut prefs = crate::preferences::appearance();
+            prefs.clock_12_hour = format.selected() == 1;
+            set_error(
+                &error,
+                crate::preferences::set_appearance(prefs)
+                    .err()
+                    .map(|e| e.to_string())
+                    .as_deref(),
+            );
+        }
+    });
+    for (title, field, update) in [
+        ("Show seconds", prefs.clock_seconds, 0),
+        ("Show date in top bar", prefs.clock_date, 1),
+    ] {
+        let toggle = gtk::CheckButton::with_label(title);
+        toggle.set_active(field);
+        let error = clock_error.clone();
+        toggle.connect_toggled(move |toggle| {
+            let mut prefs = crate::preferences::appearance();
+            if update == 0 {
+                prefs.clock_seconds = toggle.is_active();
+            } else {
+                prefs.clock_date = toggle.is_active();
+            }
+            set_error(
+                &error,
+                crate::preferences::set_appearance(prefs)
+                    .err()
+                    .map(|e| e.to_string())
+                    .as_deref(),
+            );
+        });
+        content.append(&toggle);
+    }
+    content.append(&clock_error);
 
     let active = Rc::new(RefCell::new(String::new()));
     zones.connect_selected_item_notify({

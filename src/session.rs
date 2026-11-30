@@ -90,7 +90,7 @@ impl Server {
                 data.as_mut().launch_exited(exit);
             }
         })?;
-        let interval = Duration::from_secs(2);
+        let interval = Duration::from_secs(1);
         handle.insert_source(Timer::from_duration(interval), move |_, _, data| {
             data.as_mut().refresh_status();
             TimeoutAction::ToDuration(interval)
@@ -740,7 +740,8 @@ impl Scene {
                     icon: None,
                 }),
         );
-        self.dock.sync_apps(renderer, &apps)?;
+        self.dock
+            .sync_apps(renderer, &apps, state.appearance.theme)?;
         let position = state.workspaces.position(now);
         let fullscreen = state.fullscreen_visible(now);
         let chrome_duration = if state.appearance.reduce_motion {
@@ -1186,18 +1187,24 @@ impl Scene {
             )?;
         }
         if let Some(area) = state.snap_preview() {
-            frame.draw_solid(
-                area,
-                &[Rectangle::from_size(area.size)],
-                [0.055, 0.12, 0.19, 0.26].into(),
-            )?;
+            frame.draw_solid(area, &[Rectangle::from_size(area.size)], {
+                let (r, g, b) = theme.colors().accent;
+                let a = 0.26;
+                [r as f32 * a, g as f32 * a, b as f32 * a, a].into()
+            })?;
             let edges = [
                 Rectangle::new((0, 0).into(), (area.size.w, 2).into()),
                 Rectangle::new((0, area.size.h - 2).into(), (area.size.w, 2).into()),
                 Rectangle::new((0, 0).into(), (2, area.size.h).into()),
                 Rectangle::new((area.size.w - 2, 0).into(), (2, area.size.h).into()),
             ];
-            frame.draw_solid(area, &edges, [0.35, 0.61, 0.81, 0.90].into())?;
+            let (r, g, b) = theme.colors().accent;
+            let a = 0.90;
+            frame.draw_solid(
+                area,
+                &edges,
+                [r as f32 * a, g as f32 * a, b as f32 * a, a].into(),
+            )?;
         }
         if let Some(bar) = bar {
             if let Some((old_size, previous)) = &self.previous_bar
@@ -1308,11 +1315,10 @@ impl Scene {
                 1.0 - Ease::Out.sample(progress(now, self.started, Duration::from_millis(520)));
             if entrance > 0.0 {
                 let alpha = 0.88 * entrance as f32;
-                frame.draw_solid(
-                    bounds,
-                    &[bounds],
-                    [0.015 * alpha, 0.026 * alpha, 0.051 * alpha, alpha].into(),
-                )?;
+                frame.draw_solid(bounds, &[bounds], {
+                    let (r, g, b) = theme.colors().base;
+                    [r as f32 * alpha, g as f32 * alpha, b as f32 * alpha, alpha].into()
+                })?;
             }
         }
         if state.display_brightness < 100 {

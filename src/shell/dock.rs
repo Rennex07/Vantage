@@ -125,6 +125,7 @@ pub struct Dock {
     shader: GlesTexProgram,
     started: Option<Instant>,
     pins: Vec<DockPin>,
+    icon_theme: Theme,
     icons: Vec<GlesTexture>,
     hints: Vec<GlesTexture>,
     add_hint: GlesTexture,
@@ -151,9 +152,13 @@ impl Dock {
             shader,
             started: Some(Instant::now()),
             pins: Vec::new(),
+            icon_theme: Theme::default(),
             icons: Vec::new(),
-            hints: vec![hint(renderer, "Console")?, hint(renderer, "Files")?],
-            add_hint: hint(renderer, "Add apps")?,
+            hints: vec![
+                hint(renderer, "Console", Theme::default())?,
+                hint(renderer, "Files", Theme::default())?,
+            ],
+            add_hint: hint(renderer, "Add apps", Theme::default())?,
             motion: HashMap::new(),
         })
     }
@@ -162,14 +167,16 @@ impl Dock {
         &mut self,
         renderer: &mut GlesRenderer,
         pins: &[DockPin],
+        palette: Theme,
     ) -> Result<(), Box<dyn Error>> {
-        if self.pins == pins {
+        let theme_changed = self.icon_theme != palette;
+        if self.pins == pins && !theme_changed {
             return Ok(());
         }
         let mut icons = Vec::new();
         let mut hints = Vec::new();
         for pin in pins {
-            if let Some(index) = self.pins.iter().position(|old| old == pin) {
+            if !theme_changed && let Some(index) = self.pins.iter().position(|old| old == pin) {
                 icons.push(self.icons[index].clone());
                 hints.push(self.hints[App::ALL.len() + index].clone());
                 continue;
@@ -179,16 +186,28 @@ impl Dock {
                 .icon
                 .as_deref()
                 .and_then(|path| load_icon(renderer, path));
-            icons.push(match icon {
-                Some(texture) => texture,
-                None => fallback_icon(renderer, &name)?,
+            icons.push(if pin.id == crate::preferences::SETTINGS_APP_ID {
+                settings_icon(renderer, palette)?
+            } else {
+                match icon {
+                    Some(texture) => texture,
+                    None => fallback_icon(renderer, &name, palette)?,
+                }
             });
-            hints.push(hint(renderer, &name)?);
+            hints.push(hint(renderer, &name, palette)?);
         }
         self.motion
             .retain(|id, _| pins.iter().any(|pin| &pin.id == id));
         self.pins = pins.to_vec();
         self.icons = icons;
+        if theme_changed {
+            self.hints = vec![
+                hint(renderer, "Console", palette)?,
+                hint(renderer, "Files", palette)?,
+            ];
+            self.add_hint = hint(renderer, "Add apps", palette)?;
+        }
+        self.icon_theme = palette;
         self.hints.truncate(App::ALL.len());
         self.hints.extend(hints);
         Ok(())
@@ -480,28 +499,73 @@ fn load_icon(renderer: &mut GlesRenderer, path: &Path) -> Option<GlesTexture> {
         .ok()
 }
 
-fn fallback_icon(renderer: &mut GlesRenderer, name: &str) -> Result<GlesTexture, Box<dyn Error>> {
+fn settings_icon(
+    renderer: &mut GlesRenderer,
+    palette: Theme,
+) -> Result<GlesTexture, Box<dyn Error>> {
+    theme::texture(renderer, (32, 32).into(), |ctx| {
+        use std::f64::consts::TAU;
+        theme::ink(ctx, palette.colors().text, 1.0);
+        for tooth in 0..8 {
+            ctx.save()?;
+            ctx.translate(16.0, 16.0);
+            ctx.rotate(f64::from(tooth) * TAU / 8.0);
+            ctx.rectangle(-2.0, -14.0, 4.0, 6.0);
+            ctx.fill()?;
+            ctx.restore()?;
+        }
+        ctx.arc(16.0, 16.0, 10.5, 0.0, TAU);
+        ctx.new_sub_path();
+        ctx.arc_negative(16.0, 16.0, 4.6, TAU, 0.0);
+        ctx.fill()
+    })
+}
+fn fallback_icon(
+    renderer: &mut GlesRenderer,
+    name: &str,
+    palette: Theme,
+) -> Result<GlesTexture, Box<dyn Error>> {
     let letter = name
         .chars()
         .find(|ch| ch.is_alphanumeric())
         .map_or_else(|| "?".into(), |ch| ch.to_uppercase().collect::<String>());
     theme::texture(renderer, (32, 32).into(), |context| {
-        theme::card(context, 32.0, 32.0, 9.0)?;
+        let colors = palette.colors();
+        theme::frost_surface(
+            context,
+            (1.0, 1.0, 30.0, 30.0),
+            9.0,
+            colors.surface,
+            colors.text,
+            0.96,
+        )?;
         theme::font(context, 16.0, FontWeight::Bold);
-        theme::ink(context, theme::TEXT, 1.0);
+        theme::ink(context, colors.text, 1.0);
         let width = context.text_extents(&letter)?.x_advance();
         context.move_to((32.0 - width) / 2.0, 22.0);
         context.show_text(&letter)
     })
 }
 
-fn hint(renderer: &mut GlesRenderer, name: &str) -> Result<GlesTexture, Box<dyn Error>> {
+fn hint(
+    renderer: &mut GlesRenderer,
+    name: &str,
+    palette: Theme,
+) -> Result<GlesTexture, Box<dyn Error>> {
     let name: String = name.chars().filter(|ch| !ch.is_control()).collect();
     let width = (24 + 11 * name.chars().count().min(26) as i32).max(76);
     theme::texture(renderer, (width, 34).into(), |context| {
-        theme::card(context, f64::from(width), 34.0, 9.0)?;
+        let colors = palette.colors();
+        theme::frost_surface(
+            context,
+            (1.0, 1.0, f64::from(width) - 2.0, 32.0),
+            9.0,
+            colors.surface,
+            colors.text,
+            0.96,
+        )?;
         theme::font(context, 15.0, FontWeight::Bold);
-        theme::ink(context, theme::TEXT, 1.0);
+        theme::ink(context, colors.text, 1.0);
         let label = theme::fit_text(context, &name, f64::from(width - 20))?;
         let label_width = context.text_extents(&label)?.x_advance();
         context.move_to((f64::from(width) - label_width) / 2.0, 22.0);

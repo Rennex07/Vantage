@@ -125,6 +125,7 @@ impl Panel {
 pub struct Status {
     pub clock: String,
     pub date: String,
+    show_date: bool,
     network: &'static str,
     bluetooth: &'static str,
     usb_storage: bool,
@@ -134,9 +135,16 @@ pub struct Status {
 impl Status {
     pub fn read() -> Self {
         let now = DateTime::now_local().ok();
+        let prefs = crate::preferences::appearance();
+        let format = match (prefs.clock_12_hour, prefs.clock_seconds) {
+            (true, true) => "%I:%M:%S %p",
+            (true, false) => "%I:%M %p",
+            (false, true) => "%H:%M:%S",
+            (false, false) => "%H:%M",
+        };
         let clock = now
             .as_ref()
-            .and_then(|time| time.format("%H:%M").ok())
+            .and_then(|time| time.format(format).ok())
             .map_or_else(|| "--:--".into(), Into::into);
         let date = now
             .and_then(|time| time.format("%a, %b %e").ok())
@@ -227,6 +235,7 @@ impl Status {
         Self {
             clock,
             date,
+            show_date: prefs.clock_date,
             network,
             bluetooth,
             usb_storage,
@@ -277,7 +286,16 @@ impl BarView {
         let notifications = view.notifications && width >= 500.0;
         Self {
             theme: view.theme,
-            clock: (width >= 820.0).then(|| (view.status.date.clone(), view.status.clock.clone())),
+            clock: (width >= 820.0).then(|| {
+                (
+                    if view.status.show_date {
+                        view.status.date.clone()
+                    } else {
+                        String::new()
+                    },
+                    view.status.clock.clone(),
+                )
+            }),
             network: view.status.network,
             bluetooth: view.status.bluetooth,
             usb_storage: view.status.usb_storage,
@@ -578,13 +596,17 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
         theme::ink(context, colors.text, 1.0);
         theme::font(context, 16.0, FontWeight::Normal);
         let suffix = format!("   ·   {clock}");
-        let available = width - 2.0 * (OVERVIEW_X + OVERVIEW_WIDTH + 8.0);
-        let date = theme::fit_text(
-            context,
-            date,
-            available - context.text_extents(&suffix)?.x_advance(),
-        )?;
-        centered(context, &format!("{date}{suffix}"), width / 2.0, 27.0)?;
+        if date.is_empty() {
+            centered(context, clock, width / 2.0, 27.0)?;
+        } else {
+            let available = width - 2.0 * (OVERVIEW_X + OVERVIEW_WIDTH + 8.0);
+            let date = theme::fit_text(
+                context,
+                date,
+                available - context.text_extents(&suffix)?.x_advance(),
+            )?;
+            centered(context, &format!("{date}{suffix}"), width / 2.0, 27.0)?;
+        }
     }
     if view.notifications {
         let x = width - SETTINGS_WIDTH - ALERTS_WIDTH;
@@ -1307,6 +1329,7 @@ mod tests {
             status: Status {
                 clock: "12:30".into(),
                 date: "Sun, Nov 29".into(),
+                show_date: true,
                 network: "Disconnected",
                 bluetooth: "No adapter detected",
                 usb_storage: false,
