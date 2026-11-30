@@ -1,7 +1,12 @@
 #!/bin/sh
 # Prepare a fresh Debian Live build directory. Does not build or write a disk.
 set -eu
-[ "$#" -eq 2 ] || { echo "Usage: $0 VANTAGE_DEB NEW_BUILD_DIRECTORY" >&2; exit 1; }
+[ "$#" -eq 2 ] || [ "$#" -eq 3 ] || { echo "Usage: $0 VANTAGE_DEB NEW_BUILD_DIRECTORY [--qa]" >&2; exit 1; }
+case "${3:-}" in
+    "") application="Vantage experimental"; volume=VANTAGE_EXPERIMENTAL; qa=false;;
+    --qa) application="Vantage QA (disposable VM only)"; volume=VANTAGE_QA; qa=true;;
+    *) echo "Unknown build profile: $3" >&2; exit 1;;
+esac
 repo=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 deb_dir=$(CDPATH= cd -- "$(dirname -- "$1")" && pwd)
 deb="$deb_dir/$(basename -- "$1")"
@@ -17,11 +22,17 @@ lb config --mode debian --distribution trixie --architectures amd64 \
     --binary-images iso-hybrid --archive-areas "main non-free-firmware" \
     --debian-installer live --debian-installer-gui true \
     --bootappend-live "boot=live components" \
-    --iso-application "Vantage experimental" --iso-volume "VANTAGE_EXPERIMENTAL"
+    --iso-application "$application" --iso-volume "$volume"
 mkdir -p config/packages.chroot config/package-lists \
     config/includes.chroot/etc/lightdm/lightdm.conf.d \
     config/hooks/live config/includes.installer
 cp -- "$repo/preseed.cfg" config/includes.installer/preseed.cfg
+if [ "$qa" = true ]; then
+    cat "$repo/qa-preseed.cfg" >> config/includes.installer/preseed.cfg
+    mkdir -p config/includes.chroot/usr/local/lib/vantage-qa
+    install -m 755 "$repo/qa-guest.sh" config/includes.chroot/usr/local/lib/vantage-qa/check-guest
+    printf "%s\n" "QA media: manual account and storage confirmation required." > config/includes.chroot/usr/local/lib/vantage-qa/PROFILE
+fi
 cp -- "$deb" config/packages.chroot/
 cp -- "$repo/vantage.list.chroot" config/package-lists/
 cp -- "$repo/50-vantage.conf" config/includes.chroot/etc/lightdm/lightdm.conf.d/

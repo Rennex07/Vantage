@@ -32,4 +32,21 @@ if sh "$root/installer/prepare-live.sh" "$tmp/missing.deb" "$tmp/other"; then
     echo "Missing package was accepted" >&2; exit 1
 fi
 test ! -e "$tmp/other"
-echo "PASS: mocked image preparation and rejection paths"
+# The QA profile is explicitly selected and cannot change the production profile.
+test ! -e "$tmp/build/config/includes.chroot/usr/local/lib/vantage-qa"
+grep -qx VANTAGE_EXPERIMENTAL "$tmp/build/lb-arguments"
+sh "$root/installer/prepare-live.sh" "$tmp/vantage.deb" "$tmp/qa" --qa
+cat "$root/installer/preseed.cfg" "$root/installer/qa-preseed.cfg" > "$tmp/expected-preseed"
+cmp "$tmp/expected-preseed" "$tmp/qa/config/includes.installer/preseed.cfg"
+cmp "$root/installer/qa-guest.sh" "$tmp/qa/config/includes.chroot/usr/local/lib/vantage-qa/check-guest"
+test -x "$tmp/qa/config/includes.chroot/usr/local/lib/vantage-qa/check-guest"
+grep -qx VANTAGE_QA "$tmp/qa/lb-arguments"
+# Explicit allowlist: no unattended storage/account decisions or shell execution.
+if ! awk '!/^#/ && NF && ($1 != "d-i" || $2 !~ /^(debian-installer\/locale|keyboard-configuration\/xkb-keymap|netcfg\/get_hostname|netcfg\/get_domain|time\/zone|clock-setup\/ntp)$/) { bad=1 } END { exit bad }' "$tmp/expected-preseed"; then
+    echo "Unexpected QA preseed key" >&2; exit 1
+fi
+if sh "$root/installer/prepare-live.sh" "$tmp/vantage.deb" "$tmp/invalid" --unknown; then
+    echo "Unknown profile accepted" >&2; exit 1
+fi
+test ! -e "$tmp/invalid"
+echo "PASS: mocked image preparation, QA isolation and rejection paths"

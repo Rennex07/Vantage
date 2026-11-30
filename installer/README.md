@@ -118,3 +118,28 @@ The host parser and configuration checks have unit tests:
 ```sh
 python3 -B installer/test-qa-vbox.py -v
 ```
+
+### QA-only installation media
+
+For a separate disposable test image, pass the explicit `--qa` option:
+
+```sh
+sh installer/prepare-live.sh /path/to/vantage.deb /path/to/new-qa-build --qa
+```
+
+Build with live-build as above. The image volume is VANTAGE_QA rather than
+VANTAGE_EXPERIMENTAL. Its embedded preseed requests US English, US keyboard,
+QA hostname/domain and Asia/Phnom_Penh time zone. The standard preseed and
+standard ISO remain unchanged. Network selection, credentials, partitioning,
+disk-write confirmation and GRUB target selection remain interactive; this is
+partial automation, not a fully unattended installer. The actual answers and
+skipped screens still require a BIOS/UEFI boot test.
+
+After logging into an installed QA guest, the guest checker is intended to be
+available at /usr/local/lib/vantage-qa/check-guest without an extra file transfer.
+Run it with the installed package revision, time zone and network mode as above.
+This inclusion is tested at the configuration level; installed-file persistence
+must still be verified on a built QA ISO. No credentials are embedded, and no
+SSH service or automatic login is enabled. Keep QA artifacts separate from the
+regular CI-published ISO. Reference: Debian 13 installation guide, appendix B.4
+(https://www.debian.org/releases/trixie/amd64/apbs04.en.html).
