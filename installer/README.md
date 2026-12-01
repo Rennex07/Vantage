@@ -48,10 +48,14 @@ zone, account and storage layout through Debian Installer. Read the target and
 partitioning confirmation before approving; do not attach any personal disks
 or use a physical machine for initial tests.
 
+The graphical installer uses larger text and prefers 1024×768. Choose your
+country from the full list. The time-zone page shows the country's default and
+any regional choices. Sign in once through LightDM to open Vantage. The desktop
+can still be locked during the session.
+
 The installer requests NTP clock synchronization and the image enables
-systemd-timesyncd for synchronization when a network becomes available.
-Country selection supplies Debian Installer's time zone choices; it is not
-IP-based location detection. NTP synchronizes absolute time, not time zone.
+systemd-timesyncd for synchronization when a network becomes available. Debian
+Installer uses your selected country to offer time zones.
 The existing Settings > Date & Time page changes the installed system time
 zone through timedatectl. Network and authorization errors must remain visible.
 

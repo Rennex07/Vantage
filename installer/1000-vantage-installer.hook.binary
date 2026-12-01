@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+
+assets=$(CDPATH= cd -- "$(dirname -- "$0")/../../installer-assets" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# GRUB's EFI framebuffer inherits gfxmode. Keep 800x600 as a fallback.
+grep -Eq '^[[:space:]]*set gfxmode=800x600$' boot/grub/config.cfg
+sed -i 's/gfxmode=800x600/gfxmode=1024x768,800x600,auto/' boot/grub/config.cfg
+# BIOS uses a VESA mode number. Change the primary graphical installer entry.
+grep -A5 '^label installstart$' isolinux/install.cfg | grep -q 'append vga=788'
+sed -i '/^label installstart$/,/^$/s/append vga=788/append vga=791/' isolinux/install.cfg
+
+for archive in install/initrd.gz install/gtk/initrd.gz; do
+    mkdir "$work/initrd"
+    gzip -dc "$archive" > "$work/initrd.cpio"
+    (
+        cd "$work/initrd"
+        cpio -id --quiet --no-absolute-filenames < "$work/initrd.cpio"
+        localechooser=usr/bin/localechooser
+        grep -Eq '^[[:space:]]*20\).*country shortlist' "$localechooser"
+        grep -Eq '^[[:space:]]*24\).*We have a country' "$localechooser"
+        awk -v replacement="$assets/localechooser-country.inc" '
+            /^[[:space:]]*20\)/ {
+                print "       20) # Select a country"
+                while ((getline line < replacement) > 0) print line
+                close(replacement)
+                replaced = 1
+            }
+            /^[[:space:]]*24\)/ { replaced = 0 }
+            !replaced { print }
+            /^[[:space:]]*29\)/ {
+                print "\t\tif [ \"$LASTSTATE\" -eq 30 ]; then"
+                print "\t\t\tSTATE=20"
+                print "\t\t\tcontinue"
+                print "\t\tfi"
+            }
+        ' "$localechooser" > localechooser.new
+        cat localechooser.new > "$localechooser"
+        rm localechooser.new
+        sh -n "$localechooser"
+        install -D -m 644 "$assets/location.templates" var/lib/dpkg/info/vantage-location.templates
+        install -D -m 644 "$assets/installer-path.sh" usr/lib/debian-installer.d/S68vantage-path
+        install -D -m 755 "$assets/installer-time-zone.sh" usr/local/sbin/tzsetup
+        if [ -f etc/gtk-2.0/gtkrc ]; then
+            sed -i '/^gtk-font-name[[:space:]]*=/s/DejaVu Sans 9/DejaVu Sans 11/' etc/gtk-2.0/gtkrc
+        fi
+        find . -print0 | cpio --null -o -H newc --quiet > "$work/initrd.cpio"
+    )
+    gzip -n -c "$work/initrd.cpio" > "$archive"
+    rm -rf "$work/initrd"
+done

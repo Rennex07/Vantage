@@ -1,0 +1,5 @@
+Template: vantage-installer/country
+Type: select
+Choices-C: ${CODES}
+Choices: ${NAMES}
+Description: ${TITLE}
