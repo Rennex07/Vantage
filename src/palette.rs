@@ -124,21 +124,10 @@ impl Theme {
         rgb(LIGHT_COLORS[self.light_index].tint)
     }
 
-    /// Premultiplied palette-aware overview scrim. Light themes keep
-    /// a bright background; dark themes retain their chosen hue.
+    /// Dim the actual wallpaper without replacing or recoloring it.
+    /// Keep overview cards and other chrome palette-aware independently.
     pub fn overview_scrim(self, strength: f32) -> [f32; 4] {
-        // Do not let the underlying wallpaper dominate the overview hue.
-        let color = match self.mode {
-            Mode::Dark => mix(self.colors().base, self.dark_tint(), 0.30),
-            Mode::Light => mix(self.colors().base, self.light_tint(), 0.16),
-        };
-        let a = strength.clamp(0.0, 1.0);
-        [
-            color.0 as f32 * a,
-            color.1 as f32 * a,
-            color.2 as f32 * a,
-            a,
-        ]
+        [0.0, 0.0, 0.0, 0.48 * strength.clamp(0.0, 1.0)]
     }
 
     pub fn colors(self) -> Palette {
@@ -223,33 +212,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overview_scrim_tracks_theme_and_is_premultiplied() {
-        for mode in [Mode::Dark, Mode::Light] {
-            let count = if mode == Mode::Dark {
-                DARK_COLORS.len()
-            } else {
-                LIGHT_COLORS.len()
-            };
-            let theme = |i| {
-                if mode == Mode::Dark {
-                    Theme::dark(i)
-                } else {
-                    Theme::light(i)
-                }
-            };
-            let first = theme(0).overview_scrim(1.0);
-            for i in 0..count {
-                let t = theme(i);
-                let full = t.overview_scrim(1.0);
-                assert_eq!(t.overview_scrim(0.0), [0.0; 4]);
-                assert!(full[..3].iter().all(|c| *c >= 0.0 && *c <= full[3]));
-                assert_eq!(t.overview_scrim(0.5), full.map(|c| c * 0.5));
-                if i != 0 {
-                    assert_ne!(full, first);
-                }
-            }
+    fn overview_scrim_preserves_wallpaper_in_every_palette() {
+        for theme in (0..DARK_COLORS.len())
+            .map(Theme::dark)
+            .chain((0..LIGHT_COLORS.len()).map(Theme::light))
+        {
+            assert_eq!(theme.overview_scrim(-1.0), [0.0; 4]);
+            assert_eq!(theme.overview_scrim(0.5), [0.0, 0.0, 0.0, 0.24]);
+            assert_eq!(theme.overview_scrim(1.0), [0.0, 0.0, 0.0, 0.48]);
+            assert_eq!(theme.overview_scrim(2.0), theme.overview_scrim(1.0));
         }
-        assert!(Theme::light(2).overview_scrim(1.0)[0] > Theme::dark(2).overview_scrim(1.0)[0]);
     }
 
     #[test]
