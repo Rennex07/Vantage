@@ -166,8 +166,6 @@ pub enum Action {
     Previous,
     PlayPause,
     Next,
-    Activate(u64),
-    ContextMenu(u64, i32, i32),
     TrayMenu(TrayMenuAction),
     Backlight(i8),
 }
@@ -284,7 +282,7 @@ fn pixmap(width: i32, height: i32, bytes: &[u8]) -> Option<TrayIcon> {
         return None;
     }
     let mut pixels = Vec::with_capacity(bytes.len());
-    for p in bytes.chunks_exact(4) {
+    for p in bytes.as_chunks::<4>().0 {
         let a = u32::from(p[0]);
         let premul = |value: u8| (u32::from(value) * a + 127) / 255;
         let word = (a << 24) | (premul(p[1]) << 16) | (premul(p[2]) << 8) | premul(p[3]);
@@ -964,16 +962,6 @@ fn run(
                         }
                         Action::Backlight(delta) => {
                             snapshot.backlight_error = !adjust_backlight(delta);
-                        }
-                        Action::Activate(id) | Action::ContextMenu(id, _, _) => {
-                            if let Some(item) = entries.borrow().iter().find(|item| item.id == id) {
-                                let (method, x, y) = match action {
-                                    Action::ContextMenu(_, x, y) => ("ContextMenu", x, y),
-                                    _ if item_menu_only(&bus, item) => ("ContextMenu", 0, 0),
-                                    _ => ("Activate", 0, 0),
-                                };
-                                item_action(&bus, item, method, x, y);
-                            }
                         }
                         Action::TrayMenu(action) => {
                             tray_menu_action(

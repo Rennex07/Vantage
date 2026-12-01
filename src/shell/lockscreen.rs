@@ -188,7 +188,7 @@ fn brighten_clock(pixels: &mut [u8]) {
         if a == 0 || r.min(g).min(b) * 10 < a * 9 {
             continue;
         }
-        let gain = |v: u32| ((3 * v + 1) / 2).min(255);
+        let gain = |v: u32| (3 * v).div_ceil(2).min(255);
         *pixel = ((gain(a) << 24) | (gain(r) << 16) | (gain(g) << 8) | gain(b)).to_ne_bytes();
     }
 }
@@ -252,6 +252,170 @@ fn mask_aod_pixels(pixels: &mut [u8], width: usize, phase: usize, half_mask: boo
             }
         }
     }
+}
+
+fn sign_height(width: i32) -> i32 {
+    (width * SIGN_HEIGHT / SIGN_WIDTH).max(1)
+}
+
+pub fn sign_bounds(width: i32, height: i32) -> Rectangle<i32, Physical> {
+    let w = (height * SIGN_WIDTH / 800)
+        .clamp(300, 940)
+        .min((width - 24).max(1));
+    let h = sign_height(w);
+    Rectangle::new(((width - w) / 2, (height - h) / 2).into(), (w, h).into())
+}
+
+pub fn submit_contains(width: i32, height: i32, point: Point<f64, Logical>) -> bool {
+    let bounds = sign_bounds(width, height);
+    let scale = f64::from(bounds.size.w) / f64::from(SIGN_WIDTH);
+    let x = (point.x - f64::from(bounds.loc.x)) / scale;
+    let y = (point.y - f64::from(bounds.loc.y)) / scale;
+    (x - SUBMIT_X).hypot(y - SUBMIT_Y) <= 23.0
+}
+
+fn paint_sign_in(
+    ctx: &Context,
+    colors: Theme,
+    sign: SignIn<'_>,
+    solid: bool,
+) -> Result<(), CairoError> {
+    let palette = colors.colors();
+    let light = colors.mode == Mode::Light;
+    let frost = if light {
+        mix(palette.surface, (0.51, 0.43, 0.36), 0.20)
+    } else {
+        mix(palette.surface, palette.accent, 0.11)
+    };
+    let contrast = if light {
+        (0.17, 0.13, 0.12)
+    } else {
+        (0.98, 0.98, 1.0)
+    };
+    let card_opacity = if solid {
+        1.0
+    } else if light {
+        0.83
+    } else {
+        0.70
+    };
+    theme::glass_surface(ctx, (2.0, 2.0, 384.0, 246.0), 37.0, frost, card_opacity)?;
+
+    let center = f64::from(SIGN_WIDTH) / 2.0;
+    let badge = mix(frost, palette.accent, if light { 0.28 } else { 0.24 });
+    theme::glass_surface(ctx, (center - 33.0, 27.0, 66.0, 66.0), 30.0, badge, 0.79)?;
+    theme::ink(ctx, contrast, 0.95);
+    ctx.set_line_width(2.0);
+    theme::dot(ctx, center, 55.0, 6.0)?;
+    ctx.move_to(center - 12.0, 75.0);
+    ctx.curve_to(
+        center - 11.0,
+        64.0,
+        center + 11.0,
+        64.0,
+        center + 12.0,
+        75.0,
+    );
+    ctx.set_line_cap(LineCap::Round);
+    ctx.stroke()?;
+
+    theme::font(ctx, 28.0, FontWeight::Bold);
+    theme::ink(ctx, contrast, 1.0);
+    ctx.save()?;
+    ctx.rectangle(24.0, 98.0, 340.0, 48.0);
+    ctx.clip();
+    centered(ctx, sign.user, center, 130.0)?;
+    ctx.restore()?;
+
+    let field_color = mix(frost, contrast, if light { 0.10 } else { 0.05 });
+    theme::glass_surface(ctx, FIELD, 28.0, field_color, 0.94)?;
+    if sign.dots == 0 {
+        theme::font(ctx, 16.0, FontWeight::Normal);
+        theme::ink(ctx, contrast, 0.80);
+        ctx.move_to(56.0, 194.0);
+        ctx.show_text("Password")?;
+    } else {
+        theme::ink(ctx, contrast, 1.0);
+        for index in 0..sign.dots {
+            theme::dot(ctx, 58.0 + 8.3 * index as f64, 188.0, 2.6)?;
+            ctx.fill()?;
+        }
+    }
+
+    let button = mix(frost, palette.accent, if light { 0.38 } else { 0.29 });
+    theme::glass_surface(
+        ctx,
+        (SUBMIT_X - 20.0, SUBMIT_Y - 20.0, 40.0, 40.0),
+        20.0,
+        button,
+        1.0,
+    )?;
+    theme::ink(
+        ctx,
+        contrast,
+        if sign.status == SignInStatus::Checking {
+            0.45
+        } else {
+            0.95
+        },
+    );
+    ctx.set_line_width(1.8);
+    ctx.move_to(SUBMIT_X - 7.0, SUBMIT_Y);
+    ctx.line_to(SUBMIT_X + 6.5, SUBMIT_Y);
+    ctx.move_to(SUBMIT_X + 0.5, SUBMIT_Y - 6.0);
+    ctx.line_to(SUBMIT_X + 6.5, SUBMIT_Y);
+    ctx.line_to(SUBMIT_X + 0.5, SUBMIT_Y + 6.0);
+    ctx.stroke()?;
+
+    let (label, ink) = match sign.status {
+        SignInStatus::Incorrect => (
+            "Incorrect password",
+            if light {
+                (0.46, 0.07, 0.11)
+            } else {
+                (1.0, 0.72, 0.74)
+            },
+        ),
+        SignInStatus::Unavailable => ("Could not verify the password", contrast),
+        SignInStatus::Checking => ("Checking…", contrast),
+        SignInStatus::Ready if sign.caps_lock => ("Caps Lock is on", contrast),
+        SignInStatus::Ready => return Ok(()),
+    };
+    theme::font(ctx, 12.0, FontWeight::Bold);
+    theme::ink(ctx, ink, 1.0);
+    centered(ctx, label, center, 235.0)
+}
+
+fn centered(ctx: &Context, text: &str, x: f64, y: f64) -> Result<(), CairoError> {
+    let extents = ctx.text_extents(text)?;
+    ctx.move_to(x - extents.x_bearing() - extents.width() / 2.0, y);
+    ctx.show_text(text)
+}
+
+pub fn boot_wordmark(path: &Path) -> Result<(), Box<dyn Error>> {
+    const WIDTH: u32 = 420;
+    const HEIGHT: u32 = 106;
+    let mut surface = ImageSurface::create(Format::ARgb32, WIDTH as i32, HEIGHT as i32)?;
+    {
+        let ctx = Context::new(&surface)?;
+        theme::display_font(&ctx, 72.0);
+        theme::ink(&ctx, (0.91, 0.95, 1.0), 1.0);
+        centered(&ctx, "VANTAGE", f64::from(WIDTH) / 2.0, 78.0)?;
+    }
+    let pixels = surface.data()?;
+    let rgba = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| {
+            let argb = u32::from_ne_bytes(*pixel);
+            let [a, r, g, b] = argb.to_be_bytes();
+            let straight = |value: u8| (u16::from(value) * 255 / u16::from(a.max(1))) as u8;
+            [straight(r), straight(g), straight(b), a]
+        })
+        .collect::<Vec<_>>();
+    image::save_buffer(path, &rgba, WIDTH, HEIGHT, image::ColorType::Rgba8)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -472,168 +636,4 @@ mod pixel_mask_tests {
         }
         assert_eq!(masked_phases, 1);
     }
-}
-
-fn sign_height(width: i32) -> i32 {
-    (width * SIGN_HEIGHT / SIGN_WIDTH).max(1)
-}
-
-pub fn sign_bounds(width: i32, height: i32) -> Rectangle<i32, Physical> {
-    let w = (height * SIGN_WIDTH / 800)
-        .clamp(300, 940)
-        .min((width - 24).max(1));
-    let h = sign_height(w);
-    Rectangle::new(((width - w) / 2, (height - h) / 2).into(), (w, h).into())
-}
-
-pub fn submit_contains(width: i32, height: i32, point: Point<f64, Logical>) -> bool {
-    let bounds = sign_bounds(width, height);
-    let scale = f64::from(bounds.size.w) / f64::from(SIGN_WIDTH);
-    let x = (point.x - f64::from(bounds.loc.x)) / scale;
-    let y = (point.y - f64::from(bounds.loc.y)) / scale;
-    (x - SUBMIT_X).hypot(y - SUBMIT_Y) <= 23.0
-}
-
-fn paint_sign_in(
-    ctx: &Context,
-    colors: Theme,
-    sign: SignIn<'_>,
-    solid: bool,
-) -> Result<(), CairoError> {
-    let palette = colors.colors();
-    let light = colors.mode == Mode::Light;
-    let frost = if light {
-        mix(palette.surface, (0.51, 0.43, 0.36), 0.20)
-    } else {
-        mix(palette.surface, palette.accent, 0.11)
-    };
-    let contrast = if light {
-        (0.17, 0.13, 0.12)
-    } else {
-        (0.98, 0.98, 1.0)
-    };
-    let card_opacity = if solid {
-        1.0
-    } else if light {
-        0.83
-    } else {
-        0.70
-    };
-    theme::glass_surface(ctx, (2.0, 2.0, 384.0, 246.0), 37.0, frost, card_opacity)?;
-
-    let center = f64::from(SIGN_WIDTH) / 2.0;
-    let badge = mix(frost, palette.accent, if light { 0.28 } else { 0.24 });
-    theme::glass_surface(ctx, (center - 33.0, 27.0, 66.0, 66.0), 30.0, badge, 0.79)?;
-    theme::ink(ctx, contrast, 0.95);
-    ctx.set_line_width(2.0);
-    theme::dot(ctx, center, 55.0, 6.0)?;
-    ctx.move_to(center - 12.0, 75.0);
-    ctx.curve_to(
-        center - 11.0,
-        64.0,
-        center + 11.0,
-        64.0,
-        center + 12.0,
-        75.0,
-    );
-    ctx.set_line_cap(LineCap::Round);
-    ctx.stroke()?;
-
-    theme::font(ctx, 28.0, FontWeight::Bold);
-    theme::ink(ctx, contrast, 1.0);
-    ctx.save()?;
-    ctx.rectangle(24.0, 98.0, 340.0, 48.0);
-    ctx.clip();
-    centered(ctx, sign.user, center, 130.0)?;
-    ctx.restore()?;
-
-    let field_color = mix(frost, contrast, if light { 0.10 } else { 0.05 });
-    theme::glass_surface(ctx, FIELD, 28.0, field_color, 0.94)?;
-    if sign.dots == 0 {
-        theme::font(ctx, 16.0, FontWeight::Normal);
-        theme::ink(ctx, contrast, 0.80);
-        ctx.move_to(56.0, 194.0);
-        ctx.show_text("Password")?;
-    } else {
-        theme::ink(ctx, contrast, 1.0);
-        for index in 0..sign.dots {
-            theme::dot(ctx, 58.0 + 8.3 * index as f64, 188.0, 2.6)?;
-            ctx.fill()?;
-        }
-    }
-
-    let button = mix(frost, palette.accent, if light { 0.38 } else { 0.29 });
-    theme::glass_surface(
-        ctx,
-        (SUBMIT_X - 20.0, SUBMIT_Y - 20.0, 40.0, 40.0),
-        20.0,
-        button,
-        1.0,
-    )?;
-    theme::ink(
-        ctx,
-        contrast,
-        if sign.status == SignInStatus::Checking {
-            0.45
-        } else {
-            0.95
-        },
-    );
-    ctx.set_line_width(1.8);
-    ctx.move_to(SUBMIT_X - 7.0, SUBMIT_Y);
-    ctx.line_to(SUBMIT_X + 6.5, SUBMIT_Y);
-    ctx.move_to(SUBMIT_X + 0.5, SUBMIT_Y - 6.0);
-    ctx.line_to(SUBMIT_X + 6.5, SUBMIT_Y);
-    ctx.line_to(SUBMIT_X + 0.5, SUBMIT_Y + 6.0);
-    ctx.stroke()?;
-
-    let (label, ink) = match sign.status {
-        SignInStatus::Incorrect => (
-            "Incorrect password",
-            if light {
-                (0.46, 0.07, 0.11)
-            } else {
-                (1.0, 0.72, 0.74)
-            },
-        ),
-        SignInStatus::Unavailable => ("Could not verify the password", contrast),
-        SignInStatus::Checking => ("Checking…", contrast),
-        SignInStatus::Ready if sign.caps_lock => ("Caps Lock is on", contrast),
-        SignInStatus::Ready => return Ok(()),
-    };
-    theme::font(ctx, 12.0, FontWeight::Bold);
-    theme::ink(ctx, ink, 1.0);
-    centered(ctx, label, center, 235.0)
-}
-
-fn centered(ctx: &Context, text: &str, x: f64, y: f64) -> Result<(), CairoError> {
-    let extents = ctx.text_extents(text)?;
-    ctx.move_to(x - extents.x_bearing() - extents.width() / 2.0, y);
-    ctx.show_text(text)
-}
-
-pub fn boot_wordmark(path: &Path) -> Result<(), Box<dyn Error>> {
-    const WIDTH: u32 = 420;
-    const HEIGHT: u32 = 106;
-    let mut surface = ImageSurface::create(Format::ARgb32, WIDTH as i32, HEIGHT as i32)?;
-    {
-        let ctx = Context::new(&surface)?;
-        theme::display_font(&ctx, 72.0);
-        theme::ink(&ctx, (0.91, 0.95, 1.0), 1.0);
-        centered(&ctx, "VANTAGE", f64::from(WIDTH) / 2.0, 78.0)?;
-    }
-    let pixels = surface.data()?;
-    let rgba = pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|pixel| {
-            let argb = u32::from_ne_bytes(*pixel);
-            let [a, r, g, b] = argb.to_be_bytes();
-            let straight = |value: u8| (u16::from(value) * 255 / u16::from(a.max(1))) as u8;
-            [straight(r), straight(g), straight(b), a]
-        })
-        .collect::<Vec<_>>();
-    image::save_buffer(path, &rgba, WIDTH, HEIGHT, image::ColorType::Rgba8)?;
-    Ok(())
 }

@@ -474,13 +474,14 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
         if let Ok((result, action_error)) = rx.try_recv() {
             busy.set(false);
             last_refresh = Instant::now();
-            if let (Ok(snapshot), Some(previous)) = (&result, &previous_snapshot) {
-                if snapshot == previous && action_error.is_none() {
-                    set_error(&error, None);
-                    bar.set_sensitive(true);
-                    list.set_sensitive(true);
-                    return glib::ControlFlow::Continue;
-                }
+            if let (Ok(snapshot), Some(previous)) = (&result, &previous_snapshot)
+                && snapshot == previous
+                && action_error.is_none()
+            {
+                set_error(&error, None);
+                bar.set_sensitive(true);
+                list.set_sensitive(true);
+                return glib::ControlFlow::Continue;
             }
             while let Some(child) = list.first_child() {
                 list.remove(&child);
