@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
+    fs::DirEntry,
     process::Command,
     rc::Rc,
     sync::{
@@ -163,11 +164,22 @@ pub enum TrayMenuAction {
 pub enum Action {
     Volume(i8),
     Mute,
+    MicMute,
     Previous,
     PlayPause,
+    Pause,
+    Stop,
     Next,
     TrayMenu(TrayMenuAction),
     Backlight(i8),
+    KeyboardBacklight(KeyboardBacklight),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeyboardBacklight {
+    Down,
+    Up,
+    Cycle,
 }
 
 pub struct Controls {
@@ -682,36 +694,38 @@ struct Backlight {
     max: u32,
 }
 
-fn backlight() -> Option<Backlight> {
-    let mut devices = Vec::new();
-    for entry in std::fs::read_dir("/sys/class/backlight").ok()?.flatten() {
+impl Backlight {
+    fn read(entry: &DirEntry) -> Option<Self> {
         let path = entry.path();
-        let read = |key: &str| std::fs::read_to_string(path.join(key)).ok();
-        let Some(max) = read("max_brightness")
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .filter(|&n| n > 0)
-        else {
-            continue;
+        let read = |key: &str| {
+            std::fs::read_to_string(path.join(key))
+                .ok()?
+                .trim()
+                .parse::<u32>()
+                .ok()
         };
-        let Some(current) = read("brightness").and_then(|s| s.trim().parse::<u32>().ok()) else {
-            continue;
-        };
-        let Some(name) = entry.file_name().into_string().ok() else {
-            continue;
-        };
-        let raw = read("type").is_some_and(|s| s.trim() == "raw");
-        devices.push((
-            !raw,
-            name.clone(),
-            Backlight {
-                name,
-                current: current.min(max),
-                max,
-            },
-        ));
+        let max = read("max_brightness").filter(|&n| n > 0)?;
+        let current = read("brightness")?;
+        Some(Self {
+            name: entry.file_name().into_string().ok()?,
+            current: current.min(max),
+            max,
+        })
     }
-    devices.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    devices.into_iter().next().map(|(_, _, device)| device)
+}
+
+fn backlight() -> Option<Backlight> {
+    std::fs::read_dir("/sys/class/backlight")
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let device = Backlight::read(&entry)?;
+            let raw = std::fs::read_to_string(entry.path().join("type"))
+                .is_ok_and(|value| value.trim() == "raw");
+            Some((!raw, device))
+        })
+        .min_by(|(a_type, a), (b_type, b)| (a_type, &a.name).cmp(&(b_type, &b.name)))
+        .map(|(_, device)| device)
 }
 
 fn backlight_percent(device: &Backlight) -> u8 {
@@ -725,9 +739,47 @@ fn brightness_target(current: u32, max: u32, delta: i8) -> u32 {
 }
 
 fn adjust_backlight(delta: i8) -> bool {
-    let Some(device) = backlight() else {
-        return false;
+    backlight().is_some_and(|device| {
+        set_brightness(
+            "backlight",
+            &device.name,
+            brightness_target(device.current, device.max, delta),
+        )
+    })
+}
+
+fn keyboard_brightness_target(current: u32, max: u32, action: KeyboardBacklight) -> u32 {
+    match action {
+        KeyboardBacklight::Down => current.saturating_sub(1),
+        KeyboardBacklight::Up => current.saturating_add(1).min(max),
+        KeyboardBacklight::Cycle if current == max => 0,
+        KeyboardBacklight::Cycle => current + 1,
+    }
+}
+
+fn adjust_keyboard_backlight(action: KeyboardBacklight) {
+    let Ok(entries) = std::fs::read_dir("/sys/class/leds") else {
+        return;
     };
+    if let Some(device) = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(":kbd_backlight")
+        })
+        .filter_map(|entry| Backlight::read(&entry))
+        .min_by(|a, b| a.name.cmp(&b.name))
+    {
+        let target = keyboard_brightness_target(device.current, device.max, action);
+        if target != device.current {
+            let _ = set_brightness("leds", &device.name, target);
+        }
+    }
+}
+
+fn set_brightness(subsystem: &str, name: &str, value: u32) -> bool {
     let Ok(bus) = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) else {
         return false;
     };
@@ -739,14 +791,7 @@ fn adjust_backlight(delta: i8) -> bool {
         "/org/freedesktop/login1/session/self",
         "org.freedesktop.login1.Session",
         "SetBrightness",
-        Some(
-            &(
-                "backlight",
-                device.name.as_str(),
-                brightness_target(device.current, device.max, delta),
-            )
-                .to_variant(),
-        ),
+        Some(&(subsystem, name, value).to_variant()),
     )
     .is_some()
 }
@@ -950,10 +995,19 @@ fn run(
                         Action::Mute => {
                             let _ = audio(&["set-sink-mute", "@DEFAULT_SINK@", "toggle"]);
                         }
-                        Action::Previous | Action::PlayPause | Action::Next => {
+                        Action::MicMute => {
+                            let _ = audio(&["set-source-mute", "@DEFAULT_SOURCE@", "toggle"]);
+                        }
+                        Action::Previous
+                        | Action::PlayPause
+                        | Action::Pause
+                        | Action::Stop
+                        | Action::Next => {
                             if let Some(name) = &target_player {
                                 let method = match action {
                                     Action::Previous => "Previous",
+                                    Action::Pause => "Pause",
+                                    Action::Stop => "Stop",
                                     Action::Next => "Next",
                                     _ => "PlayPause",
                                 };
@@ -963,6 +1017,7 @@ fn run(
                         Action::Backlight(delta) => {
                             snapshot.backlight_error = !adjust_backlight(delta);
                         }
+                        Action::KeyboardBacklight(action) => adjust_keyboard_backlight(action),
                         Action::TrayMenu(action) => {
                             tray_menu_action(
                                 &bus,
@@ -1289,6 +1344,22 @@ mod tests {
         assert_eq!(brightness_target(3, 100, -5), 5);
         assert_eq!(brightness_target(99, 100, 5), 100);
         assert_eq!(brightness_target(1, 3, -5), 1);
+    }
+
+    #[test]
+    fn keyboard_backlight_steps_and_cycles_through_off() {
+        assert_eq!(keyboard_brightness_target(1, 3, KeyboardBacklight::Up), 2);
+        assert_eq!(keyboard_brightness_target(3, 3, KeyboardBacklight::Up), 3);
+        assert_eq!(keyboard_brightness_target(1, 3, KeyboardBacklight::Down), 0);
+        assert_eq!(keyboard_brightness_target(0, 3, KeyboardBacklight::Down), 0);
+        assert_eq!(
+            keyboard_brightness_target(1, 3, KeyboardBacklight::Cycle),
+            2
+        );
+        assert_eq!(
+            keyboard_brightness_target(3, 3, KeyboardBacklight::Cycle),
+            0
+        );
     }
 
     #[test]

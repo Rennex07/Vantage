@@ -61,6 +61,11 @@ device directly, with **Advanced mixer** for input devices and per-app volume.
 Vantage session. **Connectivity** opens NetworkManager for Wi-Fi and Blueman
 for Bluetooth. The top panel reports battery and USB storage status when available.
 
+In a native Vantage session, laptop media keys control speaker volume and mute,
+microphone mute, display brightness, keyboard backlight, and playback when Linux
+exposes the corresponding keys and devices. Use the laptop's Fn or Fn Lock mode
+to select the printed shortcut functions.
+
 Open **Quick settings → Power** to lock or shut down. **F9** and **Super+L**
 also lock the session. Native startup requires a local password and the installed Vantage PAM configuration, and starts at the authenticated lock screen. After 30 seconds on startup (three seconds after a normal lock or ambient wake), the wallpaper dims. While the always-on display is active, press a key or
 left double-click to wake it to the lock screen. The wake key is
