@@ -6,11 +6,11 @@ use std::{
     rc::Rc,
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use vte4::gtk::{self, glib, prelude::*};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Operation {
     program: &'static str,
     args: Vec<String>,
@@ -39,10 +39,55 @@ impl Operation {
             } else {
                 error.into_owned()
             };
-            Err(format!("{}: {}", self.program, message.trim()))
+            Err(command_failure(
+                self.program,
+                output.status.code(),
+                &message,
+            ))
         }
     }
 }
+fn command_failure(program: &str, code: Option<i32>, message: &str) -> String {
+    let message = message.trim();
+    if message.is_empty() {
+        let status = code.map_or_else(|| "terminated".to_owned(), |n| format!("exit status {n}"));
+        format!(
+            "{program} returned no diagnostic ({status}). Check service and adapter availability."
+        )
+    } else {
+        format!("{program}: {message}")
+    }
+}
+
+fn device_detail(state: &str, profile: &str) -> String {
+    match state {
+        "unmanaged" => {
+            "Unmanaged by NetworkManager; may be configured by another network service.".into()
+        }
+        "unavailable" => "Unavailable; check adapter, cable or radio state.".into(),
+        "disconnected" => "Disconnected".into(),
+        _ if profile.is_empty() || profile == "--" => state.to_owned(),
+        _ => format!("{state} · {profile}"),
+    }
+}
+
+fn interface_addresses(output: &str) -> String {
+    output
+        .lines()
+        .flat_map(|line| line.split_whitespace().skip(2))
+        .filter_map(|field| {
+            let (address, prefix) = field.split_once('/')?;
+            let ip = address.parse::<std::net::IpAddr>().ok()?;
+            let bits = prefix.parse::<u8>().ok()?;
+            if bits > if ip.is_ipv4() { 32 } else { 128 } {
+                return None;
+            }
+            Some(field)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn nm(args: &[&str]) -> Operation {
     let mut all = vec!["--wait", "15"];
     all.extend_from_slice(args);
@@ -86,11 +131,14 @@ fn uuid(value: &str) -> bool {
         && value.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct Row {
+    section: &'static str,
     title: String,
     detail: String,
     actions: Vec<(&'static str, Operation)>,
 }
+#[derive(Debug, PartialEq, Eq)]
 struct Snapshot {
     status: String,
     rows: Vec<Row>,
@@ -115,13 +163,23 @@ fn network() -> Result<Snapshot, String> {
             continue;
         }
         wifi |= f[1] == "wifi";
+        let mut detail = device_detail(&f[2], &f[3]);
+        if let Ok(output) = Operation::new("ip", &["-brief", "address", "show", "dev", &f[0]]).run()
+        {
+            let addresses = interface_addresses(&output);
+            if !addresses.is_empty() {
+                detail.push_str("\nAddresses: ");
+                detail.push_str(&addresses);
+            }
+        }
         rows.push(Row {
+            section: "Network interfaces",
             title: format!(
                 "{} · {}",
                 if f[1] == "wifi" { "Wi-Fi" } else { "Ethernet" },
                 f[0]
             ),
-            detail: format!("{} · {}", f[2], f[3]),
+            detail,
             actions: vec![],
         });
     }
@@ -156,6 +214,7 @@ fn network() -> Result<Snapshot, String> {
                 let connected = f[0] == "*";
                 let open = f[4].is_empty() || f[4] == "--";
                 rows.push(Row {
+                    section: "Available Wi-Fi networks",
                     title: f[2].clone(),
                     detail: format!(
                         "{}% signal · {}{}",
@@ -186,7 +245,8 @@ fn network() -> Result<Snapshot, String> {
         }
         let active = !f[3].is_empty() && f[3] != "--";
         rows.push(Row {
-            title: format!("Saved · {}", f[1]),
+            section: "Saved connections",
+            title: f[1].clone(),
             detail: if active {
                 format!("Active on {}", f[3])
             } else {
@@ -210,7 +270,7 @@ fn network() -> Result<Snapshot, String> {
                 if enabled { "enabled" } else { "disabled" }
             )
         } else {
-            "No Wi-Fi adapter detected. Ethernet and saved connections are shown below.".into()
+            "No Wi-Fi adapter is exposed to this system. Virtual machines commonly present Ethernet instead of the host Wi-Fi radio.".into()
         },
         rows,
         actions,
@@ -223,7 +283,7 @@ fn bluetooth() -> Result<Snapshot, String> {
         .any(|line| line.trim_start().starts_with("Controller "))
     {
         return Ok(Snapshot {
-            status: "No Bluetooth adapter detected.".into(),
+            status: "No Bluetooth controller is exposed to BlueZ. Connect a supported adapter or pass one through to the virtual machine.".into(),
             rows: vec![],
             actions: vec![],
         });
@@ -234,7 +294,7 @@ fn bluetooth() -> Result<Snapshot, String> {
         .any(|s| s.trim_start().starts_with("Controller "))
     {
         return Ok(Snapshot {
-            status: "No Bluetooth adapter detected.".into(),
+            status: "No Bluetooth controller is exposed to BlueZ. Connect a supported adapter or pass one through to the virtual machine.".into(),
             rows: vec![],
             actions: vec![],
         });
@@ -274,6 +334,7 @@ fn bluetooth() -> Result<Snapshot, String> {
             let is_paired = listed(&paired);
             let is_connected = listed(&connected);
             rows.push(Row {
+                section: "Bluetooth devices",
                 title: name.into(),
                 detail: if is_connected {
                     "Connected"
@@ -357,6 +418,8 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
     content.append(&list);
     let (tx, rx) = mpsc::channel();
     let busy = Rc::new(Cell::new(false));
+    let mut last_refresh = Instant::now();
+    let mut previous_snapshot: Option<Snapshot> = None;
     refresh.connect_clicked({
         let busy = busy.clone();
         let tx = tx.clone();
@@ -381,6 +444,15 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
         };
         if let Ok((result, action_error)) = rx.try_recv() {
             busy.set(false);
+            last_refresh = Instant::now();
+            if let (Ok(snapshot), Some(previous)) = (&result, &previous_snapshot) {
+                if snapshot == previous && action_error.is_none() {
+                    set_error(&error, None);
+                    bar.set_sensitive(true);
+                    list.set_sensitive(true);
+                    return glib::ControlFlow::Continue;
+                }
+            }
             while let Some(child) = list.first_child() {
                 list.remove(&child);
             }
@@ -393,7 +465,8 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
             set_error(&error, action_error.as_deref());
             match result {
                 Err(reason) => {
-                    status.set_label("Device service unavailable.");
+                    previous_snapshot = None;
+                    status.set_label("Unable to read device status.");
                     set_error(&error, Some(&reason));
                 }
                 Ok(snapshot) => {
@@ -407,10 +480,19 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
                         });
                         b
                     };
-                    for (title, op) in snapshot.actions {
-                        bar.append(&button(title, op));
+                    let mut section = "";
+                    for (title, op) in &snapshot.actions {
+                        bar.append(&button(title, op.clone()));
                     }
-                    for row in snapshot.rows {
+                    for row in &snapshot.rows {
+                        if section != row.section {
+                            section = row.section;
+                            let heading = label(section);
+                            heading.add_css_class("title-4");
+                            heading.set_margin_top(10);
+                            heading.set_margin_start(12);
+                            list.append(&heading);
+                        }
                         let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
                         line.add_css_class("settings-row");
                         let labels = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -422,17 +504,19 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
                         detail.add_css_class("dim-label");
                         labels.append(&detail);
                         line.append(&labels);
-                        for (title, op) in row.actions {
-                            line.append(&button(title, op));
+                        for (title, op) in &row.actions {
+                            line.append(&button(title, op.clone()));
                         }
                         list.append(&line);
                     }
+                    previous_snapshot = Some(snapshot);
                 }
             }
         }
         if list.is_mapped()
             && !busy.get()
-            && status.label().as_str() == "Loading device information…"
+            && (status.label().as_str() == "Loading device information…"
+                || last_refresh.elapsed() >= Duration::from_secs(5))
         {
             start(&busy, &tx, bluetooth_page, None);
         }
@@ -451,6 +535,28 @@ mod tests {
             fields(r"*:AA\:BB\:CC\:DD\:EE\:FF:Cafe\: WiFi:80:WPA2"),
             ["*", "AA:BB:CC:DD:EE:FF", "Cafe: WiFi", "80", "WPA2"]
         );
+    }
+    #[test]
+    fn empty_command_failures_are_explained() {
+        let message = command_failure("bluetoothctl", Some(1), "");
+        assert!(message.contains("exit status 1"));
+        assert!(message.contains("no diagnostic"));
+        assert_eq!(command_failure("nmcli", Some(2), "denied"), "nmcli: denied");
+    }
+    #[test]
+    fn unmanaged_state_is_not_misreported_as_disconnected() {
+        assert!(device_detail("unmanaged", "--").contains("NetworkManager"));
+        assert_eq!(device_detail("connected", "Wired"), "connected · Wired");
+        assert_eq!(device_detail("disconnected", "--"), "Disconnected");
+    }
+    #[test]
+    fn reads_interface_addresses_without_assuming_network_manager_ownership() {
+        assert_eq!(
+            interface_addresses("enp0s3 UP 10.0.2.15/24 fe80::1/64\n"),
+            "10.0.2.15/24, fe80::1/64"
+        );
+        assert_eq!(interface_addresses("eth0 DOWN\n"), "");
+        assert_eq!(interface_addresses("eth0 UP malformed/24 10.0.0.1/99"), "");
     }
     #[test]
     fn validates_identifiers() {
