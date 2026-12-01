@@ -1,6 +1,12 @@
 use std::{
-    cmp::Reverse, error::Error, ffi::CStr, io, os::unix::net::UnixStream, path::Path,
-    process::Command, time::Instant,
+    cmp::Reverse,
+    error::Error,
+    ffi::CStr,
+    io,
+    os::unix::net::UnixStream,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
 };
 
 use signal_hook::{
@@ -22,13 +28,16 @@ use smithay::{
             Bind,
             gles::{GlesRenderer, ffi},
         },
-        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        session::{
+            Event as SessionEvent, Session,
+            libseat::{LibSeatSession, LibSeatSessionNotifier},
+        },
         udev::{all_gpus, primary_gpu},
     },
     output::{Mode, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{
-            EventLoop, Interest, Mode as PollMode, PostAction,
+            Dispatcher, EventLoop, Interest, Mode as PollMode, PostAction,
             generic::Generic,
             timer::{TimeoutAction, Timer},
         },
@@ -59,6 +68,29 @@ fn lightdm_authenticated() -> bool {
         .is_ok_and(|output| output.status.success() && output.stdout == b"lightdm\n")
 }
 
+fn wait_for_seat(
+    session: &LibSeatSession,
+    notifier: LibSeatSessionNotifier,
+) -> Result<LibSeatSessionNotifier> {
+    if session.is_active() {
+        return Ok(notifier);
+    }
+    // LightDM may spawn the compositor before switching away from the greeter VT.
+    let mut events = EventLoop::try_new()?;
+    let handle = events.handle();
+    let dispatcher = Dispatcher::new(notifier, |_, _, _: &mut ()| ());
+    let token = handle.register_dispatcher(dispatcher.clone())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.is_active() {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err("Start Vantage from an active local TTY login".into());
+        };
+        events.dispatch(remaining, &mut ())?;
+    }
+    handle.remove(token);
+    Ok(dispatcher.into_source_inner())
+}
+
 pub fn run() -> Result<()> {
     let requested_size = match std::env::var("VANTAGE_DISPLAY_SIZE") {
         Ok(value) => parse_display_size(&value).or_else(|| {
@@ -72,10 +104,8 @@ pub fn run() -> Result<()> {
         }
     };
     let (mut session, session_events) = LibSeatSession::new()?;
+    let session_events = wait_for_seat(&session, session_events)?;
     let seat = session.seat();
-    if !session.is_active() {
-        return Err("Start Vantage from an active local TTY login".into());
-    }
     let mut outputs = all_gpus(&seat)?;
     if let Some(primary) = primary_gpu(&seat)?
         && let Some(index) = outputs.iter().position(|path| *path == primary)
