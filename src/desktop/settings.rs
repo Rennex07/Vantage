@@ -513,12 +513,11 @@ fn append_display_modes(page: &gtk::Box) {
     let selected = choices.clone();
     let feedback = notice.clone();
     apply.connect_clicked(move |_| {
-        if let Some(mode) = modes.get(selected.selected() as usize) {
-            if let Err(error) =
+        if let Some(mode) = modes.get(selected.selected() as usize)
+            && let Err(error) =
                 control::request(&format!("preview {} {} {}", mode[0], mode[1], mode[2]))
-            {
-                feedback.set_label(&error.to_string());
-            }
+        {
+            feedback.set_label(&error.to_string());
         }
     });
     for (button, command) in [(&keep, "keep"), (&revert, "revert")] {
@@ -557,10 +556,10 @@ fn append_display_modes(page: &gtk::Box) {
             apply.set_sensitive(!preview);
             keep.set_sensitive(preview);
             revert.set_sensitive(preview);
-            if let Some(message) = status["notice"].as_str() {
-                if notice.label().as_str() != message {
-                    notice.set_label(message);
-                }
+            if let Some(message) = status["notice"].as_str()
+                && notice.label().as_str() != message
+            {
+                notice.set_label(message);
             }
         } else {
             apply.set_sensitive(false);

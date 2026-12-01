@@ -18,7 +18,7 @@ use smithay::{
 use crate::{
     frame_metrics::FrameMetrics,
     graphics::Profile,
-    session::{Scene, Server},
+    session::{DrawGeometry, Scene, Server},
     shell::launch,
     wayland::State,
 };
@@ -86,9 +86,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         &mut state,
                         renderer,
                         &mut target,
-                        size,
-                        Transform::Flipped180,
-                        scale,
+                        DrawGeometry {
+                            size,
+                            transform: Transform::Flipped180,
+                            scale,
+                        },
                         true,
                     )?;
                 }

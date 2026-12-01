@@ -42,7 +42,7 @@ use crate::{
     display_control::{self, ModeKey, Request},
     frame_metrics::FrameMetrics,
     graphics::Profile,
-    session::{Scene, Server},
+    session::{NativeDamage, Scene, Server},
     shell::launch,
     wayland::{Shortcut, State},
 };
@@ -197,7 +197,7 @@ pub fn run() -> Result<()> {
                         .frame_presented(presented, native.pending_lock_frame, flip);
                     native
                         .metrics
-                        .presented(metadata.as_ref().map(|m| m.sequence as u32), flip);
+                        .presented(metadata.as_ref().map(|m| m.sequence), flip);
                 }
                 Ok(None) => native.metrics.cancel_pending(),
                 Err(error) => native.error = Some(error.into()),
@@ -600,9 +600,11 @@ impl Kms {
             &mut target,
             size,
             shell_scale,
-            age,
-            cursor_only,
-            animating,
+            NativeDamage {
+                age,
+                cursor_only,
+                animating,
+            },
         )?;
         let submit_start = metrics.start();
         self.scanout.queue_buffer(Some(sync), None, ())?;
