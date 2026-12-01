@@ -124,6 +124,12 @@ impl Theme {
         rgb(LIGHT_COLORS[self.light_index].tint)
     }
 
+    /// Dim the actual wallpaper without replacing or recoloring it.
+    /// Keep overview cards and other chrome palette-aware independently.
+    pub fn overview_scrim(self, strength: f32) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.48 * strength.clamp(0.0, 1.0)]
+    }
+
     pub fn colors(self) -> Palette {
         match self.mode {
             Mode::Dark => {
@@ -204,6 +210,19 @@ pub fn hex((r, g, b): Color) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_scrim_preserves_wallpaper_in_every_palette() {
+        for theme in (0..DARK_COLORS.len())
+            .map(Theme::dark)
+            .chain((0..LIGHT_COLORS.len()).map(Theme::light))
+        {
+            assert_eq!(theme.overview_scrim(-1.0), [0.0; 4]);
+            assert_eq!(theme.overview_scrim(0.5), [0.0, 0.0, 0.0, 0.24]);
+            assert_eq!(theme.overview_scrim(1.0), [0.0, 0.0, 0.0, 0.48]);
+            assert_eq!(theme.overview_scrim(2.0), theme.overview_scrim(1.0));
+        }
+    }
 
     #[test]
     fn text_and_controls_are_legible_across_all_presets() {

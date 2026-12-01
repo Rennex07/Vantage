@@ -16,8 +16,6 @@ use smithay::{
 };
 use vte4::gtk::cairo::{Context, Error as CairoError, FontSlant, FontWeight, Format, ImageSurface};
 
-pub const TEXT: (f64, f64, f64) = (0.933, 0.957, 1.0);
-
 pub fn ink(context: &Context, (r, g, b): (f64, f64, f64), alpha: f64) {
     context.set_source_rgba(r, g, b, alpha);
 }
@@ -30,27 +28,6 @@ pub fn rounded(context: &Context, (x, y, w, h): (f64, f64, f64, f64), radius: f6
     context.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
     context.arc(x + r, y + r, r, PI, PI + FRAC_PI_2);
     context.close_path();
-}
-
-pub fn card(context: &Context, width: f64, height: f64, radius: f64) -> Result<(), CairoError> {
-    draw_card(context, width, height, radius, 1.0)
-}
-
-pub fn draw_card(
-    context: &Context,
-    width: f64,
-    height: f64,
-    radius: f64,
-    opacity: f64,
-) -> Result<(), CairoError> {
-    frost_surface(
-        context,
-        (1.0, 1.0, width - 2.0, height - 2.0),
-        radius,
-        (0.105, 0.112, 0.125),
-        TEXT,
-        0.96 * opacity,
-    )
 }
 
 pub fn frost_surface(

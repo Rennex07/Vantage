@@ -2,14 +2,14 @@ window.thunar.background {
   background-color: transparent;
   color: @theme_fg_color;
   font-family: Roboto, sans-serif;
-  font-size: 11pt;
+  font-size: 12pt;
 }
 
 window.thunar headerbar,
 window.thunar .titlebar,
 window.thunar headerbar:backdrop,
 window.thunar .titlebar:backdrop {
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 8px;
   background: @theme_bg_color;
   border-bottom: 1px solid alpha(@theme_fg_color, 0.16);

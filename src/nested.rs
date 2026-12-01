@@ -60,7 +60,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     println!("WAYLAND_DISPLAY={}", server.socket.to_string_lossy());
     let mut metrics = FrameMetrics::new("nested", None);
     let mut next_frame: Option<Instant> = None;
+    let mut effects_status = crate::graphics::EffectsStatus::new(&server.socket);
     while !state.closed {
+        effects_status.publish(scene.effects_status());
         let now = Instant::now();
         if next_frame.is_some_and(|deadline| now >= deadline) {
             state.redraw = true;
@@ -91,7 +93,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                             transform: Transform::Flipped180,
                             scale,
                         },
-                        true,
+                        false,
                     )?;
                 }
                 let submit_start = metrics.start();

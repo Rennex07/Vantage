@@ -21,6 +21,7 @@ use crate::{
 };
 
 const DIM_AFTER_LOCK: Duration = Duration::from_secs(3);
+const DIM_AFTER_BOOT: Duration = Duration::from_secs(30);
 const DIM_AFTER_INPUT: Duration = Duration::from_secs(3);
 const DIM_AFTER_PASSWORD_INPUT: Duration = Duration::from_secs(18);
 const DIM_DURATION: Duration = Duration::from_millis(850);
@@ -136,6 +137,7 @@ impl WakeClick {
 
 pub(super) struct Lock {
     active: bool,
+    startup_lock: bool,
     covered_at: Option<Instant>,
     unlocked_at: Option<Instant>,
     idle: Idle,
@@ -154,6 +156,7 @@ impl Lock {
     pub fn new() -> Self {
         Self {
             active: false,
+            startup_lock: false,
             covered_at: None,
             unlocked_at: None,
             idle: Idle {
@@ -205,6 +208,20 @@ pub(super) fn local_password_missing() -> bool {
 }
 
 impl State {
+    // Native startup must enter the same authenticated locker as manual lock.
+    // Never create an unusable password screen for unconfigured accounts.
+    pub(crate) fn start_boot_locker(&mut self) -> io::Result<()> {
+        if local_password_missing() {
+            return Err(io::Error::other(
+                "Set a local Debian password before starting the Vantage native session",
+            ));
+        }
+        self.start_locker()?;
+        self.lock.startup_lock = true;
+        self.lock.idle.dim_at = Instant::now() + DIM_AFTER_BOOT;
+        Ok(())
+    }
+
     pub(super) fn start_locker(&mut self) -> io::Result<()> {
         if self.lock_active() {
             return Ok(());
@@ -213,7 +230,10 @@ impl State {
             return Err(io::Error::new(io::ErrorKind::NotFound, SERVICE_PATH));
         }
         self.workspace_swipe.cancel();
+        self.overview_pinch.cancel();
         self.lock.active = true;
+        self.lock.startup_lock = false;
+        self.lock.idle.dim_at = Instant::now() + DIM_AFTER_LOCK;
         self.close_event = None;
         self.notifications.borrow_mut().set_private(true);
         self.notification_hits = Default::default();
@@ -531,7 +551,12 @@ impl State {
             let now = Instant::now();
             self.lock.covered_at = Some(now);
             self.lock.idle = Idle {
-                dim_at: now + DIM_AFTER_LOCK,
+                dim_at: now
+                    + if self.lock.startup_lock {
+                        DIM_AFTER_BOOT
+                    } else {
+                        DIM_AFTER_LOCK
+                    },
                 waking: None,
                 dim_started: false,
             };
@@ -541,6 +566,7 @@ impl State {
 
     fn unlock_session(&mut self) {
         self.lock.active = false;
+        self.lock.startup_lock = false;
         self.last_activity = Instant::now();
         self.lock.unlocked_at = Some(Instant::now());
         self.lock.show_sign_in(false, Instant::now(), true);

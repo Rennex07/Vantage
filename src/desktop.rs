@@ -33,17 +33,17 @@ impl Tool {
 
     pub fn open_with_x11(self, socket: &OsStr, x11: Option<&x11::X11>) -> io::Result<()> {
         let mut command = match self {
-            Self::Apps | Self::Network | Self::Settings | Self::Sound => {
+            Self::Apps | Self::Network | Self::Bluetooth | Self::Settings | Self::Sound => {
                 let mut command = Command::new(env::current_exe()?);
                 command.arg(match self {
                     Self::Apps => "--apps",
                     Self::Network => "--network",
+                    Self::Bluetooth => "--bluetooth",
                     Self::Sound => "--sound",
                     _ => "--settings",
                 });
                 command
             }
-            Self::Bluetooth => Command::new("blueman-manager"),
             Self::Mixer => Command::new("pavucontrol"),
         };
         wayland(&mut command, socket);
@@ -127,12 +127,12 @@ pub fn run_launcher() -> glib::ExitCode {
     app.run_with_args(&["vantage-apps"])
 }
 
-pub fn run_settings(sound: bool) -> glib::ExitCode {
+pub fn run_settings(page: &'static str) -> glib::ExitCode {
     let app = gtk::Application::builder()
         .application_id("org.vantage.Settings")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(move |app| settings::show(app, sound));
+    app.connect_activate(move |app| settings::show(app, page));
     app.run_with_args(&["vantage-settings"])
 }
 
@@ -215,10 +215,11 @@ fn show_launcher(app: &gtk::Application) {
         let (id, app) = entry;
         let name = title_for(entry);
         let settings = id.as_deref() == Some(SETTINGS_APP_ID);
-        let app_icon = app
-            .as_ref()
-            .and_then(|app| app.icon())
-            .or_else(|| settings.then(|| gio::ThemedIcon::new("preferences-system").upcast()));
+        let app_icon = if settings {
+            Some(gio::ThemedIcon::new("emblem-system-symbolic").upcast())
+        } else {
+            app.as_ref().and_then(|app| app.icon())
+        };
         let icon = app_icon.as_ref().map_or_else(
             || gtk::Image::from_icon_name("application-x-executable"),
             gtk::Image::from_gicon,

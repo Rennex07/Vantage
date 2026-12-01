@@ -24,6 +24,8 @@ struct Grade {
     lift: Color,
     luma: Color,
     light: f64,
+    light_tint: Color,
+    light_strength: f64,
 }
 
 impl Grade {
@@ -33,6 +35,8 @@ impl Grade {
             lift: mix((0.007, 0.009, 0.010), tint, 0.072),
             luma: mix((0.20, 0.20, 0.20), tint, 0.86),
             light: f64::from(theme.mode == Mode::Light),
+            light_tint: theme.light_tint(),
+            light_strength: if theme.light_index() == 0 { 0.0 } else { 0.88 },
         }
     }
 
@@ -44,6 +48,9 @@ impl Grade {
             lift: mix(self.lift, target.lift, amount),
             luma: mix(self.luma, target.luma, amount),
             light: self.light + (target.light - self.light) * amount,
+            light_tint: mix(self.light_tint, target.light_tint, amount),
+            light_strength: self.light_strength
+                + (target.light_strength - self.light_strength) * amount,
         }
     }
 
@@ -72,6 +79,7 @@ pub struct Wallpaper {
     contours: GlesTexture,
     opal: GlesTexture,
     shader: GlesTexProgram,
+    light_shader: GlesTexProgram,
     current: Option<(Theme, Grade, Transition)>,
     cached: Option<(Size<i32, Physical>, Grade, GlesTexture)>,
 }
@@ -83,6 +91,13 @@ impl Wallpaper {
             opal: load(renderer, Mode::Light)?,
             shader: renderer
                 .compile_custom_texture_shader(include_str!("wallpaper.frag"), &Grade::names())?,
+            light_shader: renderer.compile_custom_texture_shader(
+                include_str!("wallpaper-light.frag"),
+                &[
+                    UniformName::new("palette_tint", UniformType::_3f),
+                    UniformName::new("palette_strength", UniformType::_1f),
+                ],
+            )?,
             current: None,
             cached: None,
         })
@@ -140,7 +155,7 @@ impl Wallpaper {
         reduce_motion: bool,
     ) -> Result<GlesTexture, GlesError> {
         let grade = self.grade(theme, now, reduce_motion);
-        if grade.light >= 1.0 {
+        if grade.light >= 1.0 && grade.light_strength == 0.0 {
             return Ok(self.opal.clone());
         }
         if self
@@ -175,7 +190,25 @@ impl Wallpaper {
                 &grade.uniforms(),
             )?;
             if grade.light > 0.0 {
-                draw(&mut frame, &self.opal, bounds, grade.light as f32)?;
+                if grade.light_strength == 0.0 {
+                    draw(&mut frame, &self.opal, bounds, grade.light as f32)?;
+                } else {
+                    let (r, g, b) = grade.light_tint;
+                    frame.render_texture_from_to(
+                        &self.opal,
+                        cover(self.opal.size(), size),
+                        bounds,
+                        &[bounds],
+                        &[],
+                        Transform::Normal,
+                        grade.light as f32,
+                        Some(&self.light_shader),
+                        &[
+                            Uniform::new("palette_tint", (r as f32, g as f32, b as f32)),
+                            Uniform::new("palette_strength", grade.light_strength as f32),
+                        ],
+                    )?;
+                }
             }
             let _ = frame.finish()?;
             *cached_grade = grade;
@@ -240,4 +273,22 @@ pub fn cover(source: Size<i32, Buffer>, target: Size<i32, Physical>) -> Rectangl
         ((source.w - visible.0) / 2.0, (source.h - visible.1) / 2.0).into(),
         visible.into(),
     )
+}
+
+#[cfg(test)]
+mod grade_tests {
+    use super::*;
+    #[test]
+    fn light_palette_is_distinct_and_transition_continuous() {
+        let opal = Grade::for_theme(Theme::light(0));
+        assert_eq!(opal.light_strength, 0.0);
+        for index in 1..crate::palette::LIGHT_COLORS.len() {
+            let next = Grade::for_theme(Theme::light(index));
+            assert!(next.light_strength > 0.0);
+            assert_ne!(opal.light_tint, next.light_tint);
+            let mid = opal.blend(next, 0.5);
+            assert!(mid.light_strength > 0.0 && mid.light_strength < next.light_strength);
+            assert!(mid.light_tint == mix(opal.light_tint, next.light_tint, 0.5));
+        }
+    }
 }

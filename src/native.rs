@@ -106,6 +106,7 @@ pub fn run() -> Result<()> {
     )?;
     state.advertise_dmabuf(&kms.renderer);
     state.native_session = true;
+    state.start_boot_locker()?;
     state.controls = Some(crate::system_controls::Controls::start());
     match crate::notification_bus::Service::start(state.notifications.clone()) {
         Ok(service) => {
@@ -255,7 +256,9 @@ pub fn run() -> Result<()> {
         std::thread::available_parallelism().map_or(1, |count| count.get()),
     );
     println!("WAYLAND_DISPLAY={}", server.socket.to_string_lossy());
+    let mut effects_status = crate::graphics::EffectsStatus::new(&server.socket);
     while !native.state.closed {
+        effects_status.publish(native.kms.scene.effects_status());
         if let Some(error) = native.error.take() {
             return Err(error);
         }

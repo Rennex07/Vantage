@@ -239,6 +239,53 @@ captured normal boot; the GRUB core still displayed its Booting Debian
 GNU/Linux message before Plymouth. Complete silent startup remains open.
 The resolution override is VM-local, not a fixed resolution for all hardware.
 
+### Startup lock, consistent scale, wallpaper and gestures
+
+Native startup enters the existing PAM locker before the desktop, requiring
+configured local password authentication. Startup ambient delay is 30 seconds;
+normal lock/wake remains three seconds. Top bar scale increases 15% (47 to
+54 physical pixels at 1080p), including hit geometry; built-in GTK text is
+12 pt and Settings has a wider navigation and content area. The native white
+cursor is enlarged to 20x29 physical pixels, an original Windows-like arrow
+rather than a claim of exact Windows artwork or viewer scaling parity.
+Light palettes now grade the Opal artwork while preserving luminance.
+Three-finger spread opens overview and inward pinch closes it, with a
+threshold, cancellation and focus/grab checks. Physical gesture verification
+requires a gesture-capable input device; two-finger app gestures are not
+reserved by this recognizer. Early legacy BIOS GRUB messages originate before
+the generated configuration and need a separate quiet bootloader build or
+migration. Do not modify installed boot sectors merely to hide cosmetic text.
+Combined release/runtime validation pending.
+
+### Overview palette and visual QA follow-up
+
+Removed fixed navy overview scrim in both direct and frosted rendering paths.
+Scrim, selection borders, controls and title labels follow the active theme;
+initial switcher layout uses the actual top-bar height. All 72 release tests
+passed and the updated compositor was installed and byte-compared in Vantage
+Test. Actual 1920x1080 screenshots confirmed light Mist and dark Purple Alt+Tab
+appearance and return to the selected window. Six light palette Settings
+captures confirmed distinct wallpaper grading in the exposed desktop strip.
+Cursor movement-difference captures measured 20x29 pixels, 160 pure-white and
+21 pure-black changed pixels on both dark sign-in and light Settings. One
+freeze occurred on the preceding build after releasing Alt+Tab; recovery by
+reset succeeded, and two switcher trials passed on the updated build. This is
+not sufficient to establish that the intermittent freeze is resolved. Early
+GRUB text and physical touchpad gesture verification remain open.
+
+### GRUB hidden autoboot verification
+
+The remaining Booting Debian GNU/Linux announcement was caused by menu
+style with a zero timeout, not by the kernel. Opt-in splash installation now
+selects hidden autoboot with a two-second interruptible timeout. Vantage Test
+was backed up, regenerated and syntax-checked with recovery entries retained.
+Two reboot sequences (44 and 54 captured frames) did not show the automatic
+Booting announcement. A VM-local graphical terminal override also removed
+serial-port errors caused by the disabled virtual UART. Both reboots reached
+the authenticated lock screen. Earlier BIOS GRUB loading and Welcome to GRUB
+messages remain visible; they precede the configured menu. No boot sectors
+or bootloader binaries were modified.
+
 ## Milestone 1 Visual identity and motion
 
 ### Design direction

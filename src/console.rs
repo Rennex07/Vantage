@@ -30,7 +30,7 @@ pub fn run(network: bool) -> glib::ExitCode {
 fn open_console(app: &gtk::Application, network: bool) {
     let terminal = Terminal::new();
     terminal.set_font(Some(&pango::FontDescription::from_string(
-        "JetBrains Mono 11",
+        "JetBrains Mono 12",
     )));
     terminal.set_focusable(true);
     terminal.set_scrollback_lines(10_000);
@@ -122,17 +122,17 @@ pub(crate) fn watch_appearance(
         window.connect_destroy(move |_| {
             monitor.cancel();
         });
-    } else {
-        // Unusual filesystems may not support monitoring. Keep a low-frequency fallback.
-        let weak = window.downgrade();
-        glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
-            if weak.upgrade().is_none() {
-                return glib::ControlFlow::Break;
-            }
-            (callback.borrow_mut())();
-            glib::ControlFlow::Continue
-        });
     }
+    // Atomic replacement notifications can be missed or coalesced even when
+    // monitor creation succeeds. Reconcile with the persisted settings regularly.
+    let weak = window.downgrade();
+    glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
+        if weak.upgrade().is_none() {
+            return glib::ControlFlow::Break;
+        }
+        (callback.borrow_mut())();
+        glib::ControlFlow::Continue
+    });
 }
 
 fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, network: bool) {
@@ -233,9 +233,9 @@ pub(super) fn app_chrome_css(colors: Palette, reduce_motion: bool) -> String {
     .map(hex);
     let duration = if reduce_motion { 0 } else { 120 };
     format!(
-        "window {{ font-family: Roboto, sans-serif; font-size: 11pt; }}
+        "window {{ font-family: Roboto, sans-serif; font-size: 12pt; }}
          headerbar, headerbar:backdrop {{
-             min-height: 40px; padding: 0 8px; background: {surface}; color: {text};
+             min-height: 44px; padding: 0 8px; background: {surface}; color: {text};
              border-bottom: 1px solid alpha({text}, 0.16); box-shadow: none;
              transition: none;
          }}
@@ -245,13 +245,13 @@ pub(super) fn app_chrome_css(colors: Palette, reduce_motion: bool) -> String {
          }}
          headerbar windowcontrols {{ margin: 0; border-spacing: 4px; }}
          headerbar windowcontrols > button {{
-             min-width: 30px; min-height: 30px; padding: 0; margin: 5px 0;
+             min-width: 34px; min-height: 34px; padding: 0; margin: 5px 0;
              border: none; border-radius: 8px; background: transparent;
              color: inherit; box-shadow: none; text-shadow: none;
              transition: background-color {duration}ms ease-out;
          }}
          headerbar windowcontrols > button > image {{
-             min-width: 16px; min-height: 16px; -gtk-icon-size: 16px;
+             min-width: 18px; min-height: 18px; -gtk-icon-size: 18px;
              background: none; box-shadow: none; -gtk-icon-shadow: none;
          }}
          headerbar windowcontrols > button:hover {{ background-color: {raised}; color: {text}; }}

@@ -119,7 +119,11 @@ impl State {
             self.set_overview(true);
             if let Some(output) = self.spaces[self.workspaces.active].output_geometry(&self.output)
             {
-                self.build_overview_cards(output.size, BAR_HEIGHT as i32);
+                let bar_height = self
+                    .status_hits
+                    .map(|(bar, _)| bar.size.h)
+                    .unwrap_or(BAR_HEIGHT as i32);
+                self.build_overview_cards(output.size, bar_height);
             }
             if let Some(index) = self
                 .overview
@@ -140,7 +144,7 @@ impl State {
         self.set_overview(!self.overview.open);
     }
 
-    fn set_overview(&mut self, open: bool) {
+    pub(super) fn set_overview(&mut self, open: bool) {
         let now = Instant::now();
         let duration = if self.appearance.reduce_motion {
             Duration::ZERO

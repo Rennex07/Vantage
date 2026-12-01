@@ -11,18 +11,19 @@ use vte4::gtk::{self, gdk, gio, glib, prelude::*};
 use super::Tool;
 
 mod appearance;
+mod connectivity;
 mod date_time;
 
-const SIDEBAR_BREAKPOINT: i32 = 740;
-const MAX_PAGE_WIDTH: i32 = 760;
+const SIDEBAR_BREAKPOINT: i32 = 820;
+const MAX_PAGE_WIDTH: i32 = 840;
 
-pub(super) fn show(app: &gtk::Application, sound_direct: bool) {
+pub(super) fn show(app: &gtk::Application, initial_page: &str) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_icon_theme_name(Some("Adwaita"));
     }
     let pages = gtk::Stack::builder().transition_duration(180).build();
     let title = gtk::Label::builder()
-        .label("Settings")
+        .label("Vantage Settings")
         .css_classes(["title", "heading"])
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
@@ -44,7 +45,7 @@ pub(super) fn show(app: &gtk::Application, sound_direct: bool) {
     let navigation = gtk::Box::new(gtk::Orientation::Vertical, 10);
     navigation.add_css_class("settings-navigation");
     navigation.add_css_class("body");
-    navigation.set_width_request(220);
+    navigation.set_width_request(244);
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search settings")
         .build();
@@ -163,24 +164,14 @@ pub(super) fn show(app: &gtk::Application, sound_direct: bool) {
             "Network",
             "network-wireless-symbolic",
             "wifi wi-fi ethernet internet",
-            device_page(
-                "Network",
-                "Network & Wi-Fi",
-                "network-wireless-symbolic",
-                Tool::Network,
-            ),
+            connectivity::page(false),
         ),
         (
             "bluetooth",
             "Bluetooth",
             "bluetooth-active-symbolic",
             "devices pair wireless",
-            device_page(
-                "Bluetooth",
-                "Bluetooth devices",
-                "bluetooth-active-symbolic",
-                Tool::Bluetooth,
-            ),
+            connectivity::page(true),
         ),
         (
             "lock",
@@ -279,11 +270,10 @@ pub(super) fn show(app: &gtk::Application, sound_direct: bool) {
             }
         }
     });
-    categories.select_row(
-        categories
-            .row_at_index(if sound_direct { 2 } else { 0 })
-            .as_ref(),
-    );
+    let initial = (0..)
+        .map_while(|i| categories.row_at_index(i))
+        .find(|row| row.widget_name().as_str() == initial_page);
+    categories.select_row(initial.as_ref());
     super::install_style(&window);
     window.present();
 }
@@ -295,14 +285,6 @@ fn show_page(pages: &gtk::Stack, name: &str) {
         gtk::StackTransitionType::Crossfade
     };
     pages.set_visible_child_full(name, transition);
-}
-
-fn device_page(title: &str, action: &str, icon: &str, tool: Tool) -> gtk::Box {
-    let content = page(title);
-    let issue = error_label();
-    content.append(&tool_button(action, icon, tool, &issue));
-    content.append(&issue);
-    content
 }
 
 fn page(title: &str) -> gtk::Box {
@@ -483,7 +465,7 @@ fn append_display_modes(page: &gtk::Box) {
         .iter()
         .map(|mode| {
             format!(
-                "{} ? {} ? {:.2} Hz",
+                "{} x {} @ {:.2} Hz",
                 mode[0],
                 mode[1],
                 f64::from(mode[2]) / 1000.0

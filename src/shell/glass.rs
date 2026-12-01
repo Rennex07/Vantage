@@ -280,7 +280,7 @@ impl Glass {
         {
             let mut frame = renderer.render(&mut scene, size, SURFACE_TRANSFORM)?;
             wallpaper::draw(&mut frame, wallpaper, bounds, 1.0)?;
-            crate::session::dim_wallpaper(&mut frame, bounds, style.overview)?;
+            crate::session::dim_wallpaper(&mut frame, bounds, style.overview, style.theme)?;
             let _ = frame.finish()?;
         }
 

@@ -78,9 +78,61 @@ impl Swipe {
     }
 }
 
+/// Three-finger spread opens overview; pinch inward returns to the desktop.
+#[derive(Default)]
+pub struct Pinch {
+    scale: Option<f64>,
+}
+impl Pinch {
+    pub fn begin(&mut self, fingers: u32, eligible: bool) {
+        self.scale = (fingers == 3 && eligible).then_some(1.0);
+    }
+    pub fn update(&mut self, scale: f64) {
+        if self.scale.is_some() {
+            self.scale = (scale.is_finite() && scale > 0.0).then_some(scale);
+        }
+    }
+    pub fn cancel(&mut self) {
+        self.scale = None;
+    }
+    pub fn end(&mut self, cancelled: bool) -> Option<bool> {
+        let scale = self.scale.take()?;
+        if cancelled {
+            None
+        } else if scale >= 1.20 {
+            Some(true)
+        } else if scale <= 0.83 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_pinch_checks_scale_fingers_and_cancellation() {
+        let mut p = Pinch::default();
+        for (fingers, scale, cancelled, result) in [
+            (3, 1.3, false, Some(true)),
+            (3, 0.7, false, Some(false)),
+            (2, 1.4, false, None),
+            (3, 1.1, false, None),
+            (3, 1.4, true, None),
+            (3, f64::NAN, false, None),
+        ] {
+            p.begin(fingers, true);
+            p.update(scale);
+            assert_eq!(p.end(cancelled), result);
+        }
+        p.begin(3, true);
+        p.cancel();
+        p.update(1.5);
+        assert_eq!(p.end(false), None);
+    }
 
     #[test]
     fn three_finger_swipe_checks_direction_threshold_cancel_and_edges() {

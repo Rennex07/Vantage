@@ -90,7 +90,7 @@ impl Server {
                 data.as_mut().launch_exited(exit);
             }
         })?;
-        let interval = Duration::from_secs(2);
+        let interval = Duration::from_secs(1);
         handle.insert_source(Timer::from_duration(interval), move |_, _, data| {
             data.as_mut().refresh_status();
             TimeoutAction::ToDuration(interval)
@@ -296,6 +296,15 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn effects_status(&self) -> &'static str {
+        if self.glass_failed {
+            "failed"
+        } else if self.glass.is_none() {
+            "unavailable"
+        } else {
+            "available"
+        }
+    }
     pub fn new(
         renderer: &mut GlesRenderer,
         draw_cursor: bool,
@@ -732,7 +741,8 @@ impl Scene {
                     icon: None,
                 }),
         );
-        self.dock.sync_apps(renderer, &apps)?;
+        self.dock
+            .sync_apps(renderer, &apps, state.appearance.theme)?;
         let position = state.workspaces.position(now);
         let fullscreen = state.fullscreen_visible(now);
         let chrome_duration = if state.appearance.reduce_motion {
@@ -1056,7 +1066,7 @@ impl Scene {
             draw_texture(&mut frame, scene, bounds, bounds)?;
         } else {
             wallpaper::draw(&mut frame, &wallpaper, bounds, 1.0)?;
-            dim_wallpaper(&mut frame, bounds, overview as f32)?;
+            dim_wallpaper(&mut frame, bounds, overview as f32, theme)?;
             if status_view.solid {
                 let mut remaining = windows.elements.len();
                 for surface in windows
@@ -1178,18 +1188,24 @@ impl Scene {
             )?;
         }
         if let Some(area) = state.snap_preview() {
-            frame.draw_solid(
-                area,
-                &[Rectangle::from_size(area.size)],
-                [0.055, 0.12, 0.19, 0.26].into(),
-            )?;
+            frame.draw_solid(area, &[Rectangle::from_size(area.size)], {
+                let (r, g, b) = theme.colors().accent;
+                let a = 0.26;
+                [r as f32 * a, g as f32 * a, b as f32 * a, a].into()
+            })?;
             let edges = [
                 Rectangle::new((0, 0).into(), (area.size.w, 2).into()),
                 Rectangle::new((0, area.size.h - 2).into(), (area.size.w, 2).into()),
                 Rectangle::new((0, 0).into(), (2, area.size.h).into()),
                 Rectangle::new((area.size.w - 2, 0).into(), (2, area.size.h).into()),
             ];
-            frame.draw_solid(area, &edges, [0.35, 0.61, 0.81, 0.90].into())?;
+            let (r, g, b) = theme.colors().accent;
+            let a = 0.90;
+            frame.draw_solid(
+                area,
+                &edges,
+                [r as f32 * a, g as f32 * a, b as f32 * a, a].into(),
+            )?;
         }
         if let Some(bar) = bar {
             if let Some((old_size, previous)) = &self.previous_bar
@@ -1300,11 +1316,10 @@ impl Scene {
                 1.0 - Ease::Out.sample(progress(now, self.started, Duration::from_millis(520)));
             if entrance > 0.0 {
                 let alpha = 0.88 * entrance as f32;
-                frame.draw_solid(
-                    bounds,
-                    &[bounds],
-                    [0.015 * alpha, 0.026 * alpha, 0.051 * alpha, alpha].into(),
-                )?;
+                frame.draw_solid(bounds, &[bounds], {
+                    let (r, g, b) = theme.colors().base;
+                    [r as f32 * alpha, g as f32 * alpha, b as f32 * alpha, alpha].into()
+                })?;
             }
         }
         if state.display_brightness < 100 {
@@ -1347,14 +1362,10 @@ pub(crate) fn dim_wallpaper(
     frame: &mut GlesFrame<'_, '_>,
     bounds: Rectangle<i32, Physical>,
     strength: f32,
+    theme: crate::palette::Theme,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     if strength > 0.0 {
-        let alpha = strength * 0.57;
-        frame.draw_solid(
-            bounds,
-            &[bounds],
-            [0.03 * alpha, 0.05 * alpha, 0.11 * alpha, alpha].into(),
-        )?;
+        frame.draw_solid(bounds, &[bounds], theme.overview_scrim(strength).into())?;
     }
     Ok(())
 }
@@ -1366,7 +1377,14 @@ fn overview_label(
 ) -> Result<GlesTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     theme::texture(renderer, (230, 26).into(), |context| {
-        theme::glass_surface(context, (1.0, 1.0, 228.0, 24.0), 12.0, colors.base, 0.95)?;
+        theme::frost_surface(
+            context,
+            (1.0, 1.0, 228.0, 24.0),
+            8.0,
+            colors.surface,
+            colors.text,
+            0.98,
+        )?;
         theme::font(context, 12.0, FontWeight::Bold);
         theme::ink(context, colors.text, 1.0);
         let mut title = title.to_owned();
@@ -1539,20 +1557,20 @@ fn overview_controls_texture(
 // Match the footprint of a conventional 100%-scale Windows-style arrow.
 // Shell chrome scaling is not the output's pointer scale.
 fn cursor_dimensions() -> (i32, i32) {
-    (16, 24)
+    (14, 20)
 }
 
-// Paint at the actual pointer resolution, not a scaled shell texture.
-// A black stroke behind an opaque white fill gives a stable outline even
-// against white windows, without theme-dependent tinting or downsampling.
+// Original vector artwork, with a compact footprint based on the host
+// Windows standard arrow (12 x 18 visible pixels at the measured scale).
+// Render at native resolution and retain the top-left pointer hotspot.
 fn paint_cursor(ctx: &vte4::gtk::cairo::Context) -> Result<(), vte4::gtk::cairo::Error> {
     ctx.move_to(1.0, 1.0);
-    ctx.line_to(1.0, 18.5);
-    ctx.line_to(5.5, 14.5);
-    ctx.line_to(9.1, 22.5);
-    ctx.line_to(12.0, 21.2);
-    ctx.line_to(8.5, 13.4);
-    ctx.line_to(15.0, 13.4);
+    ctx.line_to(1.0, 15.0);
+    ctx.line_to(4.7, 11.5);
+    ctx.line_to(8.0, 18.6);
+    ctx.line_to(10.1, 17.4);
+    ctx.line_to(7.1, 11.0);
+    ctx.line_to(12.3, 11.0);
     ctx.close_path();
     ctx.set_line_width(2.0);
     ctx.set_line_join(vte4::gtk::cairo::LineJoin::Round);
@@ -1573,7 +1591,9 @@ mod cursor_damage_tests {
     fn cursor_remains_white_with_black_outline_on_both_backgrounds() {
         use vte4::gtk::cairo::{Context, Format, ImageSurface};
         for background in [0.0, 1.0] {
-            let mut surface = ImageSurface::create(Format::ARgb32, 16, 24).unwrap();
+            let mut surface =
+                ImageSurface::create(Format::ARgb32, cursor_dimensions().0, cursor_dimensions().1)
+                    .unwrap();
             {
                 let ctx = Context::new(&surface).unwrap();
                 ctx.set_source_rgb(background, background, background);
@@ -1592,7 +1612,7 @@ mod cursor_damage_tests {
             assert_eq!(at(3, 7), 0xffff_ffff);
             assert_eq!(at(0, 7), 0xff00_0000);
             assert_eq!(
-                at(15, 0),
+                at(13, 0),
                 if background == 0.0 {
                     0xff00_0000
                 } else {
