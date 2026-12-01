@@ -276,28 +276,57 @@ fn network() -> Result<Snapshot, String> {
         actions,
     })
 }
+fn kernel_bluetooth_controller(path: &std::path::Path) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        if name
+            .to_str()
+            .and_then(|name| name.strip_prefix("hci"))
+            .is_some_and(|index| {
+                !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn no_bluetooth_controller() -> Snapshot {
+    Snapshot {
+        status: "No Bluetooth adapter detected. Connect an adapter or pass one through to the virtual machine.".into(),
+        rows: vec![],
+        actions: vec![],
+    }
+}
+
 fn bluetooth() -> Result<Snapshot, String> {
+    // BlueZ can skip startup on a system with no controller. Avoid waiting for
+    // bluetoothctl to time out, while still querying BlueZ if sysfs can't be read.
+    if matches!(
+        kernel_bluetooth_controller(std::path::Path::new("/sys/class/bluetooth")),
+        Ok(false)
+    ) {
+        return Ok(no_bluetooth_controller());
+    }
     let controllers = bt(&["list"]).run()?;
     if !controllers
         .lines()
         .any(|line| line.trim_start().starts_with("Controller "))
     {
-        return Ok(Snapshot {
-            status: "No Bluetooth controller is exposed to BlueZ. Connect a supported adapter or pass one through to the virtual machine.".into(),
-            rows: vec![],
-            actions: vec![],
-        });
+        return Ok(no_bluetooth_controller());
     }
     let show = bt(&["show"]).run()?;
     if !show
         .lines()
         .any(|s| s.trim_start().starts_with("Controller "))
     {
-        return Ok(Snapshot {
-            status: "No Bluetooth controller is exposed to BlueZ. Connect a supported adapter or pass one through to the virtual machine.".into(),
-            rows: vec![],
-            actions: vec![],
-        });
+        return Ok(no_bluetooth_controller());
     }
     let powered = show.lines().any(|s| s.trim() == "Powered: yes");
     let mut actions = vec![(
@@ -558,6 +587,18 @@ mod tests {
         assert_eq!(interface_addresses("eth0 DOWN\n"), "");
         assert_eq!(interface_addresses("eth0 UP malformed/24 10.0.0.1/99"), "");
     }
+    #[test]
+    fn detects_kernel_bluetooth_controllers() -> std::io::Result<()> {
+        let sysfs = tempfile::tempdir()?;
+        assert!(!kernel_bluetooth_controller(&sysfs.path().join("absent"))?);
+        assert!(!kernel_bluetooth_controller(sysfs.path())?);
+        std::fs::create_dir(sysfs.path().join("hci0:1"))?;
+        assert!(!kernel_bluetooth_controller(sysfs.path())?);
+        std::fs::create_dir(sysfs.path().join("hci12"))?;
+        assert!(kernel_bluetooth_controller(sysfs.path())?);
+        Ok(())
+    }
+
     #[test]
     fn validates_identifiers() {
         assert!(address("AA:BB:CC:DD:EE:FF"));
