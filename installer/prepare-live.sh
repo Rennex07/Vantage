@@ -25,7 +25,7 @@ lb config --mode debian --distribution trixie --architectures amd64 \
     --iso-application "$application" --iso-volume "$volume"
 mkdir -p config/packages.chroot config/package-lists \
     config/includes.chroot/etc/lightdm/lightdm.conf.d \
-    config/hooks/live config/includes.installer
+    config/hooks/live config/includes.installer config/installer-assets
 cp -- "$repo/preseed.cfg" config/includes.installer/preseed.cfg
 if [ "$qa" = true ]; then
     cat "$repo/qa-preseed.cfg" >> config/includes.installer/preseed.cfg
@@ -38,4 +38,7 @@ cp -- "$repo/vantage.list.chroot" config/package-lists/
 cp -- "$repo/50-vantage.conf" config/includes.chroot/etc/lightdm/lightdm.conf.d/
 cp -- "$repo/0900-enable-timesync.hook.chroot" config/hooks/live/
 chmod 755 config/hooks/live/0900-enable-timesync.hook.chroot
+install -m 755 "$repo/1000-vantage-installer.hook.binary" config/hooks/live/
+cp -- "$repo/localechooser-country.inc" "$repo/location.templates" "$repo/installer-path.sh" \
+    "$repo/installer-time-zone.sh" config/installer-assets/
 echo "Prepared live-build configuration. Build only inside a disposable Debian 13 build VM."

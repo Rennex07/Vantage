@@ -51,13 +51,19 @@ mkdir -p /work/iso-check
 # Inspect the graphical installer initrd for the actual embedded preseed.
 xorriso -osirrox on -indev "$iso" -extract /install/gtk/initrd.gz /work/iso-check/installer-initrd.gz
 mkdir -p /work/iso-check/installer-initrd
-(cd /work/iso-check/installer-initrd && gzip -dc ../installer-initrd.gz | cpio -id --quiet ./preseed.cfg preseed.cfg)
+(cd /work/iso-check/installer-initrd && gzip -dc ../installer-initrd.gz | cpio -id --quiet \
+    ./preseed.cfg ./usr/bin/localechooser ./usr/local/sbin/tzsetup \
+    ./var/lib/dpkg/info/vantage-location.templates ./etc/gtk-2.0/gtkrc)
 expected=/work/iso-check/expected-preseed.cfg
 cp /work/source/installer/preseed.cfg "$expected"
 if [ "$profile" = qa ]; then
     cat /work/source/installer/qa-preseed.cfg >> "$expected"
 fi
 cmp "$expected" /work/iso-check/installer-initrd/preseed.cfg
+grep -q 'db_input critical vantage-installer/country' /work/iso-check/installer-initrd/usr/bin/localechooser
+cmp /work/source/installer/location.templates /work/iso-check/installer-initrd/var/lib/dpkg/info/vantage-location.templates
+cmp /work/source/installer/installer-time-zone.sh /work/iso-check/installer-initrd/usr/local/sbin/tzsetup
+grep -q 'DejaVu Sans 11' /work/iso-check/installer-initrd/etc/gtk-2.0/gtkrc
 xorriso -osirrox on -indev "$iso" -extract /live /work/iso-check/live
 find /work/iso-check/live -name '*.squashfs' -print | grep -q .
 squash=$(find /work/iso-check/live -name '*.squashfs' -print -quit)
