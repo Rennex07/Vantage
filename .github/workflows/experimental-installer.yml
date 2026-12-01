@@ -1,0 +1,47 @@
+name: Experimental installer
+on:
+  push:
+    branches: [experimental]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: experimental-installer-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check scripts
+        run: |
+          for script in installer/build-package.sh installer/prepare-live.sh installer/test-prepare-live.sh installer/*.hook.chroot; do sh -n "$script"; done
+          bash -n installer/ci-build.sh
+          sh -n installer/qa-guest.sh
+          python3 -B installer/test-qa-vbox.py -v
+          sh installer/test-prepare-live.sh
+      - name: Build in isolated Debian 13 environment
+        run: |
+          mkdir -p "$RUNNER_TEMP/vantage-output"
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/source:ro" \
+            -v "$RUNNER_TEMP/vantage-output:/output" \
+            debian:13 bash /source/installer/ci-build.sh
+      - name: Upload package, ISO and verification records
+        uses: actions/upload-artifact@v4
+        with:
+          name: vantage-experimental-amd64
+          path: ${{ runner.temp }}/vantage-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: experimental-build-logs
+          path: ${{ runner.temp }}/vantage-output/*.log
+          if-no-files-found: ignore

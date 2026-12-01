@@ -1,0 +1,54 @@
+name: QA installer
+on:
+  push:
+    branches: [experimental]
+    paths:
+      - 'installer/**'
+      - '.github/workflows/qa-installer.yml'
+      - 'src/**'
+      - 'session/**'
+      - 'assets/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qa-installer-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check scripts
+        run: |
+          bash -n installer/ci-build.sh
+          sh -n installer/qa-guest.sh
+          sh installer/test-prepare-live.sh
+          python3 -B installer/test-qa-vbox.py -v
+      - name: Build QA-only ISO
+        run: |
+          mkdir -p "$RUNNER_TEMP/vantage-qa-output"
+          docker run --rm --privileged \
+            -v "$GITHUB_WORKSPACE:/source:ro" \
+            -v "$RUNNER_TEMP/vantage-qa-output:/output" \
+            debian:13 bash /source/installer/ci-build.sh --qa
+      - name: Upload QA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vantage-qa-amd64
+          path: ${{ runner.temp }}/vantage-qa-output/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Upload QA failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-build-logs
+          path: ${{ runner.temp }}/vantage-qa-output/*.log
+          if-no-files-found: ignore

@@ -1,0 +1,8 @@
+installer/*.sh text eol=lf
+installer/*.hook.chroot text eol=lf
+installer/*.hook.binary text eol=lf
+installer/*.templates text eol=lf
+installer/*.inc text eol=lf
+installer/*.cfg text eol=lf
+installer/*.conf text eol=lf
+installer/*.chroot text eol=lf
