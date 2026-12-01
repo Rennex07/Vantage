@@ -314,20 +314,33 @@ fn color_grid(mode: Mode, error: &gtk::Label) -> gtk::FlowBox {
         entry.set_child(Some(&card));
         grid.append(&entry);
     }
+    // Persist selection on mouse and keyboard selection changes, rather than
+    // relying solely on GTK's distinct activation signal.
     let error = error.clone();
-    grid.connect_child_activated(move |grid, child| {
+    let updating = std::cell::Cell::new(false);
+    grid.connect_selected_children_changed(move |grid| {
+        if updating.get() {
+            return;
+        }
+        let Some(child) = grid.selected_children().first().cloned() else {
+            return;
+        };
         let mut value = preferences::appearance();
         if value.theme.mode != mode {
             return;
         }
         let previous = value.theme;
         value.theme = theme_for_index(child.index() as usize);
-        if save(value, &error) {
-            grid.select_child(child);
-        } else {
+        if previous.key() == value.theme.key() {
+            return;
+        }
+        if !save(value, &error) {
+            updating.set(true);
             select_color(grid, previous);
+            updating.set(false);
         }
     });
+    grid.connect_child_activated(|grid, child| grid.select_child(child));
     grid
 }
 
