@@ -538,6 +538,55 @@ fn source_footprint(
     Rectangle::new((x, y).into(), (w, h).into())
 }
 
+fn blur_pass(
+    renderer: &mut GlesRenderer,
+    shader: &GlesTexProgram,
+    source: &GlesTexture,
+    destination: &mut GlesTexture,
+    direction: (f32, f32),
+) -> Result<(), GlesError> {
+    let dimensions = destination.size();
+    let region = Rectangle::from_size((dimensions.w, dimensions.h).into());
+    blur_pass_region(renderer, shader, source, destination, direction, region)
+}
+
+fn blur_pass_region(
+    renderer: &mut GlesRenderer,
+    shader: &GlesTexProgram,
+    source: &GlesTexture,
+    destination: &mut GlesTexture,
+    direction: (f32, f32),
+    region: Rectangle<i32, Physical>,
+) -> Result<(), GlesError> {
+    let dimensions = destination.size();
+    let size = (dimensions.w, dimensions.h).into();
+    let bounds = Rectangle::from_size(size);
+    let mut target = renderer.bind(destination)?;
+    let mut frame = renderer.render(&mut target, size, SURFACE_TRANSFORM)?;
+    frame.render_texture_from_to(
+        source,
+        Rectangle::from_size(source.size().to_f64()),
+        bounds,
+        &[region],
+        &[],
+        Transform::Normal,
+        1.0,
+        Some(shader),
+        &[
+            Uniform::new("direction", direction),
+            Uniform::new(
+                "texel",
+                (
+                    1.0_f32 / source.size().w as f32,
+                    1.0_f32 / source.size().h as f32,
+                ),
+            ),
+        ],
+    )?;
+    let _ = frame.finish()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod region_tests {
     use super::*;
@@ -589,53 +638,4 @@ mod region_tests {
             Rectangle::from_size(low)
         );
     }
-}
-
-fn blur_pass(
-    renderer: &mut GlesRenderer,
-    shader: &GlesTexProgram,
-    source: &GlesTexture,
-    destination: &mut GlesTexture,
-    direction: (f32, f32),
-) -> Result<(), GlesError> {
-    let dimensions = destination.size();
-    let region = Rectangle::from_size((dimensions.w, dimensions.h).into());
-    blur_pass_region(renderer, shader, source, destination, direction, region)
-}
-
-fn blur_pass_region(
-    renderer: &mut GlesRenderer,
-    shader: &GlesTexProgram,
-    source: &GlesTexture,
-    destination: &mut GlesTexture,
-    direction: (f32, f32),
-    region: Rectangle<i32, Physical>,
-) -> Result<(), GlesError> {
-    let dimensions = destination.size();
-    let size = (dimensions.w, dimensions.h).into();
-    let bounds = Rectangle::from_size(size);
-    let mut target = renderer.bind(destination)?;
-    let mut frame = renderer.render(&mut target, size, SURFACE_TRANSFORM)?;
-    frame.render_texture_from_to(
-        source,
-        Rectangle::from_size(source.size().to_f64()),
-        bounds,
-        &[region],
-        &[],
-        Transform::Normal,
-        1.0,
-        Some(shader),
-        &[
-            Uniform::new("direction", direction),
-            Uniform::new(
-                "texel",
-                (
-                    1.0_f32 / source.size().w as f32,
-                    1.0_f32 / source.size().h as f32,
-                ),
-            ),
-        ],
-    )?;
-    let _ = frame.finish()?;
-    Ok(())
 }

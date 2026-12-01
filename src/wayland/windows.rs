@@ -402,11 +402,11 @@ impl State {
             }
         } else if row == menu.windows.len() {
             self.focus_dock_window(&menu.target);
-        } else if row == menu.windows.len() + 1 {
-            if let Err(error) = open(menu.target, Instant::now()) {
-                eprintln!("Could not open new window: {error}");
-                self.show_notice("Application".into(), "The app could not be started.");
-            }
+        } else if row == menu.windows.len() + 1
+            && let Err(error) = open(menu.target, Instant::now())
+        {
+            eprintln!("Could not open new window: {error}");
+            self.show_notice("Application".into(), "The app could not be started.");
         }
         self.redraw = true;
     }

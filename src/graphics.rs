@@ -57,22 +57,6 @@ pub fn configure_client(command: &mut std::process::Command) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn automatic_profile_handles_virtual_and_software_renderers() {
-        assert!(!Profile::Auto.safe("vmwgfx", "SVGA3D"));
-        assert!(Profile::Auto.safe("vmwgfx", "unknown GLES renderer"));
-        assert!(Profile::Auto.safe("vmwgfx", "llvmpipe"));
-        assert!(Profile::Auto.safe("virtio_gpu", "Mesa LLVMpipe"));
-        assert!(!Profile::Auto.safe("i915", "Mesa Intel"));
-        assert!(!Profile::Full.safe("vmwgfx", "llvmpipe"));
-        assert!(Profile::Safe.safe("i915", "Mesa Intel"));
-    }
-}
-
 fn status_path(socket: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
     let name = socket.to_str()?;
     if !name.starts_with("wayland-")
@@ -130,4 +114,20 @@ impl Drop for EffectsStatus {
 pub fn effects_status() -> Option<String> {
     let path = status_path(&std::env::var_os("WAYLAND_DISPLAY")?)?;
     std::fs::read_to_string(path).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_profile_handles_virtual_and_software_renderers() {
+        assert!(!Profile::Auto.safe("vmwgfx", "SVGA3D"));
+        assert!(Profile::Auto.safe("vmwgfx", "unknown GLES renderer"));
+        assert!(Profile::Auto.safe("vmwgfx", "llvmpipe"));
+        assert!(Profile::Auto.safe("virtio_gpu", "Mesa LLVMpipe"));
+        assert!(!Profile::Auto.safe("i915", "Mesa Intel"));
+        assert!(!Profile::Full.safe("vmwgfx", "llvmpipe"));
+        assert!(Profile::Safe.safe("i915", "Mesa Intel"));
+    }
 }

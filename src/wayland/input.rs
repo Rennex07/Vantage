@@ -270,10 +270,10 @@ impl State {
                     || self.dock_menu.is_some()
                     || self.dragged_window.is_some()
                     || self.resizing_window.is_some();
-                if let Some(open) = self.overview_pinch.end(cancel) {
-                    if open != self.overview.open {
-                        self.set_overview(open);
-                    }
+                if let Some(open) = self.overview_pinch.end(cancel)
+                    && open != self.overview.open
+                {
+                    self.set_overview(open);
                 }
             }
             InputEvent::GestureSwipeBegin { event } => {
@@ -774,15 +774,15 @@ impl State {
     }
 
     pub(super) fn close_tray_menu(&mut self) {
-        if let Some(request_id) = self.tray_request.take() {
-            if let Some(controls) = &self.controls {
-                controls.send(crate::system_controls::Action::TrayMenu(
-                    crate::system_controls::TrayMenuAction::Close {
-                        request_id,
-                        timestamp: 0,
-                    },
-                ));
-            }
+        if let Some(request_id) = self.tray_request.take()
+            && let Some(controls) = &self.controls
+        {
+            controls.send(crate::system_controls::Action::TrayMenu(
+                crate::system_controls::TrayMenuAction::Close {
+                    request_id,
+                    timestamp: 0,
+                },
+            ));
         }
         self.tray_path.clear();
         self.tray_page = 0;

@@ -247,6 +247,26 @@ fn capture_closing_window(
     Ok(texture)
 }
 
+type DockMenuTexture = (
+    Vec<String>,
+    crate::palette::Theme,
+    Size<i32, Physical>,
+    Option<usize>,
+    GlesTexture,
+);
+
+pub struct DrawGeometry {
+    pub size: Size<i32, Physical>,
+    pub transform: Transform,
+    pub scale: f64,
+}
+
+pub struct NativeDamage {
+    pub age: u8,
+    pub cursor_only: bool,
+    pub animating: bool,
+}
+
 pub struct Scene {
     wallpaper: Wallpaper,
     retained: Option<RetainedScene>,
@@ -268,13 +288,7 @@ pub struct Scene {
     notice: Option<(String, &'static str, GlesTexture)>,
     notification_panel: Option<(u64, usize, crate::palette::Theme, GlesTexture)>,
     notification_banner: Option<(u64, crate::palette::Theme, GlesTexture)>,
-    dock_menu_texture: Option<(
-        Vec<String>,
-        crate::palette::Theme,
-        Size<i32, Physical>,
-        Option<usize>,
-        GlesTexture,
-    )>,
+    dock_menu_texture: Option<DockMenuTexture>,
     label_theme: crate::palette::Theme,
     previous_bar: Option<(Size<i32, Physical>, GlesTexture)>,
     overview_labels: std::collections::HashMap<String, GlesTexture>,
@@ -484,10 +498,18 @@ impl Scene {
         target: &mut GlesTarget<'_>,
         size: Size<i32, Physical>,
         scale: f64,
-        age: u8,
-        cursor_only: bool,
-        animating: bool,
+        damage: NativeDamage,
     ) -> Result<SyncPoint, Box<dyn Error>> {
+        let NativeDamage {
+            age,
+            cursor_only,
+            animating,
+        } = damage;
+        let geometry = DrawGeometry {
+            size,
+            transform: Transform::Normal,
+            scale,
+        };
         // Experimental until compared against reference frames on the test VM.
         // The compositor owns the visible cursor; never retain private lock frames.
         let eligible = std::env::var_os("VANTAGE_PARTIAL_RENDER").is_some_and(|value| value == "1")
@@ -496,15 +518,7 @@ impl Scene {
             && self.cursor.is_some();
         if !eligible {
             self.invalidate_retained();
-            return self.draw(
-                state,
-                renderer,
-                target,
-                size,
-                Transform::Normal,
-                scale,
-                true,
-            );
+            return self.draw(state, renderer, target, geometry, true);
         }
         let bounds = Rectangle::from_size(size);
         let mut retained = match self.retained.take() {
@@ -520,15 +534,7 @@ impl Scene {
                 },
                 Err(error) => {
                     eprintln!("Partial rendering unavailable: {error}");
-                    return self.draw(
-                        state,
-                        renderer,
-                        target,
-                        size,
-                        Transform::Normal,
-                        scale,
-                        true,
-                    );
+                    return self.draw(state, renderer, target, geometry, true);
                 }
             },
         };
@@ -536,15 +542,7 @@ impl Scene {
         if !reuse {
             retained.damage.previous.clear();
             let mut offscreen = renderer.bind(&mut retained.base)?;
-            let _ = self.draw(
-                state,
-                renderer,
-                &mut offscreen,
-                size,
-                Transform::Normal,
-                scale,
-                false,
-            )?;
+            let _ = self.draw(state, renderer, &mut offscreen, geometry, false)?;
         }
         let pointer = state.pointer_location().to_i32_round();
         let current = (!matches!(state.cursor(), CursorImageStatus::Hidden))
@@ -577,11 +575,14 @@ impl Scene {
         state: &mut State,
         renderer: &mut GlesRenderer,
         target: &mut GlesTarget<'_>,
-        size: Size<i32, Physical>,
-        transform: Transform,
-        scale: f64,
+        geometry: DrawGeometry,
         include_cursor: bool,
     ) -> Result<SyncPoint, Box<dyn Error>> {
+        let DrawGeometry {
+            size,
+            transform,
+            scale,
+        } = geometry;
         let now = Instant::now();
         let wallpaper = self.wallpaper.texture(
             renderer,
