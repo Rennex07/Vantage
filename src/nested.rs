@@ -62,7 +62,6 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut next_frame: Option<Instant> = None;
     let mut effects_status = crate::graphics::EffectsStatus::new(&server.socket);
     while !state.closed {
-        effects_status.publish(scene.effects_status());
         let now = Instant::now();
         if next_frame.is_some_and(|deadline| now >= deadline) {
             state.redraw = true;
@@ -98,6 +97,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 let submit_start = metrics.start();
                 backend.submit(Some(&[Rectangle::from_size(size)]))?;
+                effects_status.publish(scene.effects_status(), state.appearance);
                 metrics.submitted(start, draw_start, submit_start);
                 state.frame_presented(Instant::now(), false, None);
                 next_frame = scene

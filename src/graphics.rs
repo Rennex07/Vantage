@@ -72,7 +72,7 @@ fn status_path(socket: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
 
 pub struct EffectsStatus {
     path: Option<std::path::PathBuf>,
-    last: Option<&'static str>,
+    last: Option<(&'static str, crate::preferences::Effects)>,
 }
 impl EffectsStatus {
     pub fn new(socket: &std::ffi::OsStr) -> Self {
@@ -82,8 +82,10 @@ impl EffectsStatus {
         }
         Self { path, last: None }
     }
-    pub fn publish(&mut self, value: &'static str) {
-        if self.last == Some(value) {
+    pub fn publish(&mut self, value: &'static str, appearance: crate::preferences::Appearance) {
+        let effective = effective_effects(value, appearance);
+        let report = (value, effective);
+        if self.last == Some(report) {
             return;
         }
         if let Some(path) = &self.path {
@@ -93,15 +95,16 @@ impl EffectsStatus {
                     path.parent()
                         .ok_or_else(|| std::io::Error::other("No runtime directory"))?,
                 )?;
-                file.write_all(value.as_bytes())?;
+                writeln!(file, "{value}\n{}", effects_key(effective))?;
                 file.persist(path)?;
                 Ok(())
             })();
             if let Err(error) = result {
                 eprintln!("Cannot publish effects status: {error}");
+                return;
             }
         }
-        self.last = Some(value);
+        self.last = Some(report);
     }
 }
 impl Drop for EffectsStatus {
@@ -111,14 +114,60 @@ impl Drop for EffectsStatus {
         }
     }
 }
-pub fn effects_status() -> Option<String> {
+fn effective_effects(
+    capability: &str,
+    appearance: crate::preferences::Appearance,
+) -> crate::preferences::Effects {
+    if capability != "available" || appearance.reduce_transparency {
+        crate::preferences::Effects::Reduced
+    } else {
+        appearance.effects
+    }
+}
+
+fn effects_key(effects: crate::preferences::Effects) -> &'static str {
+    use crate::preferences::Effects;
+    match effects {
+        Effects::Full => "full",
+        Effects::Balanced => "balanced",
+        Effects::Reduced => "reduced",
+    }
+}
+
+pub fn effects_status() -> Option<(String, crate::preferences::Effects)> {
+    use crate::preferences::Effects;
     let path = status_path(&std::env::var_os("WAYLAND_DISPLAY")?)?;
-    std::fs::read_to_string(path).ok()
+    let value = std::fs::read_to_string(path).ok()?;
+    let (capability, effective) = value.trim().split_once('\n')?;
+    let effects = match effective {
+        "full" => Effects::Full,
+        "balanced" => Effects::Balanced,
+        "reduced" => Effects::Reduced,
+        _ => return None,
+    };
+    Some((capability.into(), effects))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_effects_respect_renderer_and_accessibility() {
+        use crate::preferences::{Appearance, Effects};
+        let mut appearance = Appearance {
+            effects: Effects::Full,
+            ..Appearance::default()
+        };
+        assert_eq!(effective_effects("available", appearance), Effects::Full);
+        assert_eq!(effective_effects("failed", appearance), Effects::Reduced);
+        assert_eq!(
+            effective_effects("unavailable", appearance),
+            Effects::Reduced
+        );
+        appearance.reduce_transparency = true;
+        assert_eq!(effective_effects("available", appearance), Effects::Reduced);
+    }
 
     #[test]
     fn automatic_profile_handles_virtual_and_software_renderers() {

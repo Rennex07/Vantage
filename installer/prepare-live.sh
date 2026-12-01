@@ -36,9 +36,12 @@ fi
 cp -- "$deb" config/packages.chroot/
 cp -- "$repo/vantage.list.chroot" config/package-lists/
 cp -- "$repo/50-vantage.conf" config/includes.chroot/etc/lightdm/lightdm.conf.d/
+install -D -m 644 "$repo/vantage-greeter.conf" config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf
+install -D -m 644 "$repo/../assets/contours.png" config/includes.chroot/usr/share/vantage/greeter-background.png
 cp -- "$repo/0900-enable-timesync.hook.chroot" config/hooks/live/
 chmod 755 config/hooks/live/0900-enable-timesync.hook.chroot
 install -m 755 "$repo/1000-vantage-installer.hook.binary" config/hooks/live/
 cp -- "$repo/localechooser-country.inc" "$repo/location.templates" "$repo/installer-path.sh" \
-    "$repo/installer-time-zone.sh" config/installer-assets/
+    "$repo/installer-time-zone.sh" "$repo/vantage-banner.png" \
+    "$repo/vantage-banner-dark.png" config/installer-assets/
 echo "Prepared live-build configuration. Build only inside a disposable Debian 13 build VM."

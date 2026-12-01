@@ -53,7 +53,8 @@ xorriso -osirrox on -indev "$iso" -extract /install/gtk/initrd.gz /work/iso-chec
 mkdir -p /work/iso-check/installer-initrd
 (cd /work/iso-check/installer-initrd && gzip -dc ../installer-initrd.gz | cpio -id --quiet \
     preseed.cfg usr/bin/localechooser usr/local/sbin/tzsetup \
-    var/lib/dpkg/info/vantage-location.templates etc/gtk-2.0/gtkrc)
+    var/lib/dpkg/info/vantage-location.templates etc/gtk-2.0/gtkrc \
+    usr/share/graphics/logo_debian.png usr/share/graphics/logo_debian_dark.png)
 expected=/work/iso-check/expected-preseed.cfg
 cp /work/source/installer/preseed.cfg "$expected"
 if [ "$profile" = qa ]; then
@@ -64,6 +65,8 @@ grep -q 'db_input critical vantage-installer/country' /work/iso-check/installer-
 cmp /work/source/installer/location.templates /work/iso-check/installer-initrd/var/lib/dpkg/info/vantage-location.templates
 cmp /work/source/installer/installer-time-zone.sh /work/iso-check/installer-initrd/usr/local/sbin/tzsetup
 grep -q 'DejaVu Sans 11' /work/iso-check/installer-initrd/etc/gtk-2.0/gtkrc
+cmp /work/source/installer/vantage-banner.png /work/iso-check/installer-initrd/usr/share/graphics/logo_debian.png
+cmp /work/source/installer/vantage-banner-dark.png /work/iso-check/installer-initrd/usr/share/graphics/logo_debian_dark.png
 xorriso -osirrox on -indev "$iso" -extract /live /work/iso-check/live
 find /work/iso-check/live -name '*.squashfs' -print | grep -q .
 squash=$(find /work/iso-check/live -name '*.squashfs' -print -quit)
@@ -72,6 +75,10 @@ grep -Eq '/usr/bin/vantage$' /output/live-files.log
 grep -Eq '/usr/bin/vantage-console$' /output/live-files.log
 grep -Eq '/usr/share/wayland-sessions/vantage.desktop$' /output/live-files.log
 grep -Eq '/etc/pam.d/vantage-lock$' /output/live-files.log
+unsquashfs -cat "$squash" etc/lightdm/lightdm-gtk-greeter.conf > /work/iso-check/greeter.conf
+cmp /work/source/installer/vantage-greeter.conf /work/iso-check/greeter.conf
+unsquashfs -cat "$squash" usr/share/vantage/greeter-background.png > /work/iso-check/greeter-background.png
+cmp /work/source/assets/contours.png /work/iso-check/greeter-background.png
 if [ "$profile" = qa ]; then
     grep -Eq '/usr/local/lib/vantage-qa/check-guest$' /output/live-files.log
     grep -Eq '/usr/local/lib/vantage-qa/PROFILE$' /output/live-files.log

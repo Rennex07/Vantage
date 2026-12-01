@@ -492,10 +492,12 @@ fn append_display_modes(page: &gtk::Box) {
     revert.set_sensitive(false);
     let notice =
         label("Changes last only for this session. Unconfirmed previews revert after 15 seconds.");
+    let displayed_modes = Rc::new(RefCell::new(modes));
+    let selected_modes = displayed_modes.clone();
     let selected = choices.clone();
     let feedback = notice.clone();
     apply.connect_clicked(move |_| {
-        if let Some(mode) = modes.get(selected.selected() as usize)
+        if let Some(mode) = selected_modes.borrow().get(selected.selected() as usize)
             && let Err(error) =
                 control::request(&format!("preview {} {} {}", mode[0], mode[1], mode[2]))
         {
@@ -520,13 +522,16 @@ fn append_display_modes(page: &gtk::Box) {
         keep.downgrade(),
         revert.downgrade(),
         notice.downgrade(),
+        choices.downgrade(),
     );
+    let mut previous_current = control::key(&status["current"]);
     glib::timeout_add_local(Duration::from_millis(250), move || {
-        let (Some(apply), Some(keep), Some(revert), Some(notice)) = (
+        let (Some(apply), Some(keep), Some(revert), Some(notice), Some(choices)) = (
             refs.0.upgrade(),
             refs.1.upgrade(),
             refs.2.upgrade(),
             refs.3.upgrade(),
+            refs.4.upgrade(),
         ) else {
             return glib::ControlFlow::Break;
         };
@@ -535,7 +540,43 @@ fn append_display_modes(page: &gtk::Box) {
         }
         if let Some(status) = control::status() {
             let preview = status["preview"].as_bool().unwrap_or(false);
-            apply.set_sensitive(!preview);
+            let current = control::key(&status["current"]);
+            let next_modes: Vec<_> = status["modes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(control::key)
+                .collect();
+            let changed = *displayed_modes.borrow() != next_modes;
+            if changed {
+                let names: Vec<_> = next_modes
+                    .iter()
+                    .map(|mode| {
+                        format!(
+                            "{} x {} @ {:.2} Hz",
+                            mode[0],
+                            mode[1],
+                            f64::from(mode[2]) / 1000.0
+                        )
+                    })
+                    .collect();
+                let names: Vec<_> = names.iter().map(String::as_str).collect();
+                choices.set_model(Some(&gtk::StringList::new(&names)));
+                displayed_modes.replace(next_modes);
+            }
+            if changed || current != previous_current {
+                let index = current.and_then(|mode| {
+                    displayed_modes
+                        .borrow()
+                        .iter()
+                        .position(|entry| *entry == mode)
+                });
+                choices
+                    .set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
+                previous_current = current;
+            }
+            choices.set_sensitive(!preview && !displayed_modes.borrow().is_empty());
+            apply.set_sensitive(!preview && choices.selected() != gtk::INVALID_LIST_POSITION);
             keep.set_sensitive(preview);
             revert.set_sensitive(preview);
             if let Some(message) = status["notice"].as_str()
@@ -547,6 +588,7 @@ fn append_display_modes(page: &gtk::Box) {
             apply.set_sensitive(false);
             keep.set_sensitive(false);
             revert.set_sensitive(false);
+            choices.set_sensitive(false);
             notice.set_label("Native display control is unavailable.");
         }
         glib::ControlFlow::Continue

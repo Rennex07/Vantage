@@ -12,6 +12,12 @@ sed -i 's/gfxmode=800x600/gfxmode=1024x768,800x600,auto/' boot/grub/config.cfg
 grep -A5 '^label installstart$' isolinux/install.cfg | grep -q 'append vga=788'
 sed -i '/^label installstart$/,/^$/s/append vga=788/append vga=791/' isolinux/install.cfg
 
+# Brand the regular entry without changing installer arguments or rescue modes.
+grep -q "menuentry 'Start installer'" boot/grub/install_start.cfg
+sed -i "s/menuentry 'Start installer'/menuentry 'Install Vantage'/" boot/grub/install_start.cfg
+grep -q 'menu label Start \^installer' isolinux/install.cfg
+sed -i 's/menu label Start \^installer/menu label ^Install Vantage/' isolinux/install.cfg
+
 for archive in install/initrd.gz install/gtk/initrd.gz; do
     mkdir "$work/initrd"
     gzip -dc "$archive" > "$work/initrd.cpio"
@@ -45,6 +51,16 @@ for archive in install/initrd.gz install/gtk/initrd.gz; do
         install -D -m 755 "$assets/installer-time-zone.sh" usr/local/sbin/tzsetup
         if [ -f etc/gtk-2.0/gtkrc ]; then
             sed -i '/^gtk-font-name[[:space:]]*=/s/DejaVu Sans 9/DejaVu Sans 11/' etc/gtk-2.0/gtkrc
+            # These regular files are the targets of the installer banner links.
+            test -f usr/share/graphics/logo_debian.png
+            test -f usr/share/graphics/logo_debian_dark.png
+            install -m 644 "$assets/vantage-banner.png" usr/share/graphics/logo_debian.png
+            install -m 644 "$assets/vantage-banner-dark.png" usr/share/graphics/logo_debian_dark.png
+            # Keep the existing accessible GTK engine, change its dated beige palette.
+            theme=usr/share/themes/Clearlooks/gtk-2.0/gtkrc
+            test -f "$theme"
+            sed -i -e 's/#ede9e3/#edf0f5/g' -e 's/#f9f7f3/#f6f8fb/g' \
+                -e 's/#f6f4f1/#f8f9fb/g' -e 's/#275e7e/#365b83/g' "$theme"
         fi
         find . -print0 | cpio --null -o -H newc --quiet > "$work/initrd.cpio"
     )

@@ -60,7 +60,7 @@ pub(super) fn page() -> gtk::Box {
         let error = error.clone();
         move |control| {
             let mut value = preferences::appearance();
-            if crate::graphics::effects_status().as_deref() != Some("available")
+            if !crate::graphics::effects_status().is_some_and(|(status, _)| status == "available")
                 || value.reduce_transparency
                 || !control.is_sensitive()
             {
@@ -86,7 +86,7 @@ pub(super) fn page() -> gtk::Box {
     let update = |effects: &gtk::DropDown, availability: &gtk::Label| {
         let current = preferences::appearance();
         let status = crate::graphics::effects_status();
-        let reason = match status.as_deref() {
+        let reason = match status.as_ref().map(|(capability, _)| capability.as_str()) {
             Some("available") if current.reduce_transparency => {
                 Some("Solid surfaces: Reduce transparency is enabled in Accessibility.")
             }
@@ -110,10 +110,14 @@ pub(super) fn page() -> gtk::Box {
             effects.set_sensitive(false);
             effects.set_selected(selected);
         }
-        if availability.label().as_str() != reason.unwrap_or("") {
-            availability.set_label(reason.unwrap_or(""));
+        let pending = status
+            .as_ref()
+            .is_some_and(|(_, effective)| *effective != current.effects);
+        let message = reason.or_else(|| pending.then_some("Applying effects to the compositor..."));
+        if availability.label().as_str() != message.unwrap_or("") {
+            availability.set_label(message.unwrap_or(""));
         }
-        availability.set_visible(reason.is_some());
+        availability.set_visible(message.is_some());
         effects.set_sensitive(reason.is_none());
     };
     update(&effects, &availability);

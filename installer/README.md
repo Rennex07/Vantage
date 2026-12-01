@@ -43,12 +43,15 @@ package and rollback path are validated.
 ## Installation experience
 
 Use the ISO in a separate disposable VM with an empty virtual disk. Boot the
-graphical installation option, select language and country, keyboard, time
+Install Vantage option, select language and country, keyboard, time
 zone, account and storage layout through Debian Installer. Read the target and
 partitioning confirmation before approving; do not attach any personal disks
 or use a physical machine for initial tests.
 
-The graphical installer uses larger text and prefers 1024×768. Choose your
+The graphical installer uses Vantage-branded banners, an updated palette, larger
+text and prefers 1024 x 768. It remains Debian Installer, not a replacement
+frontend. The image also configures LightDM with the Vantage wallpaper and a
+dark GTK greeter. Choose your
 country from the full list. The time-zone page shows the country's default and
 any regional choices. Sign in once through LightDM to open Vantage. The desktop
 can still be locked during the session.

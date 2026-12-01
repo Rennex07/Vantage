@@ -24,7 +24,9 @@ cmp "$root/installer/vantage.list.chroot" "$tmp/build/config/package-lists/vanta
 cmp "$root/installer/50-vantage.conf" "$tmp/build/config/includes.chroot/etc/lightdm/lightdm.conf.d/50-vantage.conf"
 test -f "$tmp/build/config/hooks/live/0900-enable-timesync.hook.chroot"
 test -x "$tmp/build/config/hooks/live/1000-vantage-installer.hook.binary"
-for asset in localechooser-country.inc location.templates installer-path.sh installer-time-zone.sh; do
+cmp "$root/installer/vantage-greeter.conf" "$tmp/build/config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf"
+cmp "$root/assets/contours.png" "$tmp/build/config/includes.chroot/usr/share/vantage/greeter-background.png"
+for asset in localechooser-country.inc location.templates installer-path.sh installer-time-zone.sh vantage-banner.png vantage-banner-dark.png; do
     cmp "$root/installer/$asset" "$tmp/build/config/installer-assets/$asset"
 done
 grep -qx -- '--debian-installer' "$tmp/build/lb-arguments"

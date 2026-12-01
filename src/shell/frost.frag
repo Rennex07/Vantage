@@ -35,6 +35,9 @@ void main() {
     float luminance = dot(blurred, vec3(0.2126, 0.7152, 0.0722));
     vec3 material = mix(blurred, vec3(luminance), 0.75);
     float transmission = mix(0.36 / (1.0 + 6.0 * luminance * luminance), 0.22, daylight);
+    // Full exposes more of the backdrop; Balanced uses a quieter material
+    // in addition to its lower-resolution blur buffer.
+    transmission *= mix(0.70, 1.0, full_quality);
     vec3 color = mix(surface_color, material, transmission);
     vec3 edge_color = mix(vec3(1.0), vec3(0.28), daylight);
     float edge_strength = mix(0.10, 0.14, full_quality);

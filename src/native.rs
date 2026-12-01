@@ -194,6 +194,8 @@ pub fn run() -> Result<()> {
         display_control,
         mode_preview: None,
         mode_preview_presented: false,
+        automatic_preview: false,
+        last_mode_probe: Instant::now(),
         x11,
         error: None,
     };
@@ -217,6 +219,12 @@ pub fn run() -> Result<()> {
                         && native.kms.scanout.current_mode() == native.kms.mode
                     {
                         native.mode_preview_presented = true;
+                        if native.automatic_preview {
+                            native.mode_preview = None;
+                            native.mode_preview_presented = false;
+                            native.automatic_preview = false;
+                            native.publish_display("Virtual display size updated.");
+                        }
                     }
                     let now = Instant::now();
                     let monotonic_now: std::time::Duration =
@@ -299,7 +307,6 @@ pub fn run() -> Result<()> {
     println!("WAYLAND_DISPLAY={}", server.socket.to_string_lossy());
     let mut effects_status = crate::graphics::EffectsStatus::new(&server.socket);
     while !native.state.closed {
-        effects_status.publish(native.kms.scene.effects_status());
         if let Some(error) = native.error.take() {
             return Err(error);
         }
@@ -328,7 +335,11 @@ pub fn run() -> Result<()> {
                 cursor_only,
                 animating,
             ) {
-                Ok(()) => native.pending_flip = true,
+                Ok(()) => {
+                    native.pending_flip = true;
+                    effects_status
+                        .publish(native.kms.scene.effects_status(), native.state.appearance);
+                }
                 Err(error) if native.mode_preview.is_some() => {
                     eprintln!("Preview frame failed: {error}");
                     native.revert_display("Preview failed; restored previous mode.")?;
@@ -353,6 +364,8 @@ struct Native {
     display_control: Option<display_control::Server>,
     mode_preview: Option<(DrmMode, Instant)>,
     mode_preview_presented: bool,
+    automatic_preview: bool,
+    last_mode_probe: Instant,
     x11: Option<crate::desktop::x11::X11>,
     error: Option<Box<dyn Error>>,
 }
@@ -399,15 +412,72 @@ impl Native {
             self.change_display(mode)?;
             self.mode_preview = None;
             self.mode_preview_presented = false;
+            self.automatic_preview = false;
             self.publish_display(notice);
         }
         Ok(())
     }
+    fn refresh_display_modes(&mut self) {
+        let connector = match self.kms.drm.get_connector(self.kms.connector, true) {
+            Ok(connector) if connector.state() == connector::State::Connected => connector,
+            _ => return,
+        };
+        let mut modes = connector.modes().to_vec();
+        if modes.is_empty() {
+            return;
+        }
+        let preferred = modes
+            .iter()
+            .filter(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .copied()
+            .max_by_key(|mode| mode_priority((*mode).into(), true));
+        modes.sort_by_key(|mode| Reverse(mode_key(*mode)));
+        modes.dedup_by_key(|mode| mode_key(*mode));
+        let preferred_changed = preferred != self.kms.preferred_mode;
+        self.kms.preferred_mode = preferred;
+        let changed = self.kms.modes != modes;
+        self.kms.modes = modes;
+        // Virtual display hosts can change the preferred mode when their
+        // window is resized. Do not override a fixed startup size or a
+        // manually selected mode merely because the list was refreshed.
+        if preferred_changed
+            && self.kms.follow_host_mode
+            && let Some(mode) = preferred
+            && mode != self.kms.mode
+        {
+            let previous = self.kms.mode;
+            match self.change_display(mode) {
+                Ok(()) => {
+                    self.mode_preview = Some((
+                        previous,
+                        Instant::now() + Duration::from_secs(display_control::PREVIEW_SECONDS),
+                    ));
+                    self.mode_preview_presented = false;
+                    self.automatic_preview = true;
+                    self.publish_display("Applying virtual display size.");
+                }
+                Err(error) => {
+                    eprintln!("Virtual display resize rejected: {error}");
+                    self.publish_display("Virtual display resize rejected.");
+                }
+            }
+        } else if changed {
+            self.publish_display("Available display modes updated.");
+        }
+    }
+
     fn update_display(&mut self) -> Result<()> {
         if !self.session.is_active() || self.pending_flip {
             return Ok(());
         }
         let private = self.state.notifications_private(Instant::now());
+        if !private
+            && self.mode_preview.is_none()
+            && self.last_mode_probe.elapsed() >= Duration::from_secs(1)
+        {
+            self.last_mode_probe = Instant::now();
+            self.refresh_display_modes();
+        }
         if self
             .mode_preview
             .is_some_and(|(_, deadline)| Instant::now() >= deadline || private)
@@ -511,6 +581,9 @@ struct Kms {
     drm: DrmDevice,
     mode: DrmMode,
     modes: Vec<DrmMode>,
+    connector: connector::Handle,
+    preferred_mode: Option<DrmMode>,
+    follow_host_mode: bool,
     name: String,
     dimensions: (i32, i32),
     renderer_name: String,
@@ -596,6 +669,14 @@ impl Kms {
                             renderer,
                             drm,
                             mode,
+                            connector: connector.handle(),
+                            preferred_mode: connector
+                                .modes()
+                                .iter()
+                                .filter(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+                                .copied()
+                                .max_by_key(|mode| mode_priority((*mode).into(), true)),
+                            follow_host_mode: driver == "vmwgfx" && requested_size.is_none(),
                             modes: {
                                 let mut modes = connector.modes().to_vec();
                                 modes.sort_by_key(|mode| Reverse(mode_key(*mode)));
