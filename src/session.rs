@@ -1556,20 +1556,20 @@ fn overview_controls_texture(
 // Match the footprint of a conventional 100%-scale Windows-style arrow.
 // Shell chrome scaling is not the output's pointer scale.
 fn cursor_dimensions() -> (i32, i32) {
-    (20, 29)
+    (14, 20)
 }
 
-// Paint at the actual pointer resolution, not a scaled shell texture.
-// A black stroke behind an opaque white fill gives a stable outline even
-// against white windows, without theme-dependent tinting or downsampling.
+// Original vector artwork, with a compact footprint based on the host
+// Windows standard arrow (12 x 18 visible pixels at the measured scale).
+// Render at native resolution and retain the top-left pointer hotspot.
 fn paint_cursor(ctx: &vte4::gtk::cairo::Context) -> Result<(), vte4::gtk::cairo::Error> {
     ctx.move_to(1.0, 1.0);
-    ctx.line_to(1.0, 22.0);
-    ctx.line_to(6.5, 17.0);
-    ctx.line_to(11.0, 27.5);
-    ctx.line_to(14.8, 25.7);
-    ctx.line_to(10.3, 15.9);
-    ctx.line_to(18.7, 15.9);
+    ctx.line_to(1.0, 15.0);
+    ctx.line_to(4.7, 11.5);
+    ctx.line_to(8.0, 18.6);
+    ctx.line_to(10.1, 17.4);
+    ctx.line_to(7.1, 11.0);
+    ctx.line_to(12.3, 11.0);
     ctx.close_path();
     ctx.set_line_width(2.0);
     ctx.set_line_join(vte4::gtk::cairo::LineJoin::Round);
@@ -1611,7 +1611,7 @@ mod cursor_damage_tests {
             assert_eq!(at(3, 7), 0xffff_ffff);
             assert_eq!(at(0, 7), 0xff00_0000);
             assert_eq!(
-                at(19, 0),
+                at(13, 0),
                 if background == 0.0 {
                     0xff00_0000
                 } else {
