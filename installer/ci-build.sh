@@ -52,8 +52,8 @@ mkdir -p /work/iso-check
 xorriso -osirrox on -indev "$iso" -extract /install/gtk/initrd.gz /work/iso-check/installer-initrd.gz
 mkdir -p /work/iso-check/installer-initrd
 (cd /work/iso-check/installer-initrd && gzip -dc ../installer-initrd.gz | cpio -id --quiet \
-    ./preseed.cfg ./usr/bin/localechooser ./usr/local/sbin/tzsetup \
-    ./var/lib/dpkg/info/vantage-location.templates ./etc/gtk-2.0/gtkrc)
+    preseed.cfg usr/bin/localechooser usr/local/sbin/tzsetup \
+    var/lib/dpkg/info/vantage-location.templates etc/gtk-2.0/gtkrc)
 expected=/work/iso-check/expected-preseed.cfg
 cp /work/source/installer/preseed.cfg "$expected"
 if [ "$profile" = qa ]; then
