@@ -1,5 +1,6 @@
 use std::{
-    cmp::Reverse, error::Error, ffi::CStr, io, os::unix::net::UnixStream, path::Path, time::Instant,
+    cmp::Reverse, error::Error, ffi::CStr, io, os::unix::net::UnixStream, path::Path,
+    process::Command, time::Instant,
 };
 
 use signal_hook::{
@@ -49,6 +50,14 @@ use crate::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Scanout = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>;
+
+fn lightdm_authenticated() -> bool {
+    // LightDM records automatic sign-ins as lightdm-autologin instead.
+    Command::new("/usr/bin/loginctl")
+        .args(["show-session", "self", "--property=Service", "--value"])
+        .output()
+        .is_ok_and(|output| output.status.success() && output.stdout == b"lightdm\n")
+}
 
 pub fn run() -> Result<()> {
     let requested_size = match std::env::var("VANTAGE_DISPLAY_SIZE") {
@@ -106,7 +115,9 @@ pub fn run() -> Result<()> {
     )?;
     state.advertise_dmabuf(&kms.renderer);
     state.native_session = true;
-    state.start_boot_locker()?;
+    if !lightdm_authenticated() {
+        state.start_boot_locker()?;
+    }
     state.controls = Some(crate::system_controls::Controls::start());
     match crate::notification_bus::Service::start(state.notifications.clone()) {
         Ok(service) => {
