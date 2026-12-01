@@ -80,11 +80,6 @@ pub(super) fn page() -> gtk::Box {
     effects_heading.set_mnemonic_widget(Some(&effects));
     visual_effects.append(&effects_heading);
     visual_effects.append(&effects);
-    let description = label(
-        "Full: detailed frost. Balanced: lower-resolution blur and simpler reflections. Reduced: solid surfaces.",
-    );
-    description.add_css_class("dim-label");
-    visual_effects.append(&description);
     let availability = label("");
     availability.add_css_class("dim-label");
     visual_effects.append(&availability);
