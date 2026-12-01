@@ -25,6 +25,7 @@ use crate::{
         launch::Target,
         status::{self, Action, Panel, SliderKind},
     },
+    system_controls::{Action as SystemAction, KeyboardBacklight},
 };
 
 use super::State;
@@ -35,6 +36,32 @@ const BUTTON_RIGHT: u32 = 0x111;
 #[derive(Clone, Copy)]
 pub enum Shortcut {
     SwitchVt(i32),
+}
+
+fn laptop_hotkey(symbol: u32) -> Option<SystemAction> {
+    match symbol {
+        keysyms::KEY_XF86AudioLowerVolume => Some(SystemAction::Volume(-5)),
+        keysyms::KEY_XF86AudioRaiseVolume => Some(SystemAction::Volume(5)),
+        keysyms::KEY_XF86AudioMute => Some(SystemAction::Mute),
+        keysyms::KEY_XF86AudioMicMute => Some(SystemAction::MicMute),
+        keysyms::KEY_XF86MonBrightnessDown => Some(SystemAction::Backlight(-5)),
+        keysyms::KEY_XF86MonBrightnessUp => Some(SystemAction::Backlight(5)),
+        keysyms::KEY_XF86KbdBrightnessDown => {
+            Some(SystemAction::KeyboardBacklight(KeyboardBacklight::Down))
+        }
+        keysyms::KEY_XF86KbdBrightnessUp => {
+            Some(SystemAction::KeyboardBacklight(KeyboardBacklight::Up))
+        }
+        keysyms::KEY_XF86KbdLightOnOff => {
+            Some(SystemAction::KeyboardBacklight(KeyboardBacklight::Cycle))
+        }
+        keysyms::KEY_XF86AudioPrev => Some(SystemAction::Previous),
+        keysyms::KEY_XF86AudioPlay => Some(SystemAction::PlayPause),
+        keysyms::KEY_XF86AudioPause => Some(SystemAction::Pause),
+        keysyms::KEY_XF86AudioStop => Some(SystemAction::Stop),
+        keysyms::KEY_XF86AudioNext => Some(SystemAction::Next),
+        _ => None,
+    }
 }
 
 impl State {
@@ -329,6 +356,24 @@ impl State {
                         }
                         if state == KeyState::Pressed {
                             let symbol = key.modified_sym().raw();
+                            if data.native_session
+                                && let Some(action) = laptop_hotkey(symbol)
+                            {
+                                let new_press = data.intercepted_keys.insert(code.raw());
+                                if new_press
+                                    || matches!(
+                                        action,
+                                        SystemAction::Volume(_)
+                                            | SystemAction::Backlight(_)
+                                            | SystemAction::KeyboardBacklight(
+                                                KeyboardBacklight::Down | KeyboardBacklight::Up
+                                            )
+                                    )
+                                {
+                                    data.apply_status_action(Action::System(action), &open_tool);
+                                }
+                                return FilterResult::Intercept(None);
+                            }
                             let overview_shortcut = modifiers.logo
                                 && !modifiers.ctrl
                                 && !modifiers.alt
@@ -1021,3 +1066,34 @@ impl SeatHandler for State {
 }
 
 delegate_seat!(State);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn laptop_hotkeys_follow_the_reported_function() {
+        for (symbol, action) in [
+            (keysyms::KEY_XF86AudioLowerVolume, SystemAction::Volume(-5)),
+            (keysyms::KEY_XF86AudioRaiseVolume, SystemAction::Volume(5)),
+            (keysyms::KEY_XF86AudioMute, SystemAction::Mute),
+            (keysyms::KEY_XF86AudioMicMute, SystemAction::MicMute),
+            (
+                keysyms::KEY_XF86MonBrightnessDown,
+                SystemAction::Backlight(-5),
+            ),
+            (keysyms::KEY_XF86MonBrightnessUp, SystemAction::Backlight(5)),
+            (
+                keysyms::KEY_XF86KbdLightOnOff,
+                SystemAction::KeyboardBacklight(KeyboardBacklight::Cycle),
+            ),
+            (keysyms::KEY_XF86AudioPlay, SystemAction::PlayPause),
+            (keysyms::KEY_XF86AudioPause, SystemAction::Pause),
+        ] {
+            assert_eq!(laptop_hotkey(symbol), Some(action));
+        }
+        for symbol in keysyms::KEY_F1..=keysyms::KEY_F12 {
+            assert_eq!(laptop_hotkey(symbol), None);
+        }
+    }
+}
