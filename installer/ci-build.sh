@@ -75,6 +75,15 @@ grep -Eq '/usr/bin/vantage$' /output/live-files.log
 grep -Eq '/usr/bin/vantage-console$' /output/live-files.log
 grep -Eq '/usr/share/wayland-sessions/vantage.desktop$' /output/live-files.log
 grep -Eq '/etc/pam.d/vantage-lock$' /output/live-files.log
+grep -Eq '^-rwxr-xr-x .*/usr/lib/vantage/vantage-greeter$' /output/live-files.log
+unsquashfs -cat "$squash" etc/lightdm/lightdm.conf.d/50-vantage.conf > /work/iso-check/lightdm-seat.conf
+cmp /work/source/installer/50-vantage.conf /work/iso-check/lightdm-seat.conf
+unsquashfs -cat "$squash" usr/share/xgreeters/vantage-greeter.desktop > /work/iso-check/vantage-greeter.desktop
+cmp /work/source/session/greeter/vantage-greeter.desktop /work/iso-check/vantage-greeter.desktop
+unsquashfs -cat "$squash" usr/share/vantage/greeter.css > /work/iso-check/greeter.css
+cmp /work/source/session/greeter/greeter.css /work/iso-check/greeter.css
+unsquashfs -cat "$squash" usr/share/vantage/greeter-wordmark.png > /work/iso-check/greeter-wordmark.png
+cmp /work/source/session/plymouth/vantage/wordmark.png /work/iso-check/greeter-wordmark.png
 unsquashfs -cat "$squash" etc/lightdm/lightdm-gtk-greeter.conf > /work/iso-check/greeter.conf
 cmp /work/source/installer/vantage-greeter.conf /work/iso-check/greeter.conf
 unsquashfs -cat "$squash" usr/share/vantage/greeter-background.png > /work/iso-check/greeter-background.png

@@ -50,6 +50,16 @@ Debian's LightDM. A normal LightDM sign-in opens the Vantage desktop directly.
 Use Vantage's lock command to secure an active desktop. Remove the old
 Vantage preview entry from your previous desktop's autostart if you used it.
 
+The Vantage installer selects the Vantage greeter in LightDM. To recover the
+graphical sign-in if the greeter fails, press **Ctrl+Alt+F2** to open a text
+console and sign in as an administrator. Add this override in
+`/etc/lightdm/lightdm.conf.d/90-greeter-recovery.conf` and reboot.
+
+```ini
+[Seat:*]
+greeter-session=lightdm-gtk-greeter
+```
+
 Open **Quick settings** from the top-right controls. Open **Settings** there or
 from the app launcher for a window with a searchable category sidebar. Use
 **Date & Time** to change the system time zone. **Appearance** offers six Light and seven Dark palettes with matching wallpaper and glass, as well as effects, solid

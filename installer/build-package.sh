@@ -17,8 +17,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 pkg="$tmp/package"
-install -Dm755 target/release/vantage "$pkg/usr/bin/vantage"
-install -Dm755 target/release/vantage-console "$pkg/usr/bin/vantage-console"
+target=${CARGO_TARGET_DIR:-target}
+install -Dm755 "$target/release/vantage" "$pkg/usr/bin/vantage"
+install -Dm755 "$target/release/vantage-console" "$pkg/usr/bin/vantage-console"
+install -Dm755 session/greeter/vantage-greeter "$pkg/usr/lib/vantage/vantage-greeter"
+install -Dm644 session/greeter/vantage-greeter.desktop "$pkg/usr/share/xgreeters/vantage-greeter.desktop"
+install -Dm644 session/greeter/greeter.css "$pkg/usr/share/vantage/greeter.css"
+install -Dm644 assets/contours.png "$pkg/usr/share/vantage/greeter-background.png"
+install -Dm644 session/plymouth/vantage/wordmark.png "$pkg/usr/share/vantage/greeter-wordmark.png"
 install -Dm644 session/pam/vantage-lock "$pkg/etc/pam.d/vantage-lock"
 install -Dm644 LICENSE "$pkg/usr/share/doc/vantage/copyright"
 install -Dm644 README.md "$pkg/usr/share/doc/vantage/README.md"
@@ -47,13 +53,14 @@ Architecture: amd64
 Section: x11
 Priority: optional
 Maintainer: Vantage contributors
-Depends: $deps, dbus-daemon, fonts-jetbrains-mono, fonts-roboto, thunar, network-manager, blueman, pavucontrol, pulseaudio-utils, pipewire-pulse, wireplumber, lxpolkit, libgl1-mesa-dri, libegl-mesa0, libpam-modules, tzdata
+Depends: $deps, dbus-daemon, fonts-jetbrains-mono, fonts-roboto, thunar, network-manager, blueman, pavucontrol, pulseaudio-utils, pipewire-pulse, wireplumber, lxpolkit, libgl1-mesa-dri, libegl-mesa0, libpam-modules, tzdata, python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-lightdm-1
 Recommends: lightdm, lightdm-gtk-greeter
 Description: Vantage Wayland desktop for Debian 13
  Experimental compositor, shell, Settings and Console.
 CONTROL
 printf '%s\n' /etc/pam.d/vantage-lock > "$pkg/DEBIAN/conffiles"
 desktop-file-validate "$pkg/usr/share/wayland-sessions/vantage.desktop"
+desktop-file-validate "$pkg/usr/share/xgreeters/vantage-greeter.desktop"
 artifact="$out/vantage_${version}_amd64.deb"
 dpkg-deb --root-owner-group --build "$pkg" "$artifact"
 printf '%s\n' "$artifact"

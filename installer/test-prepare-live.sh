@@ -22,10 +22,10 @@ cmp "$root/installer/preseed.cfg" "$tmp/build/config/includes.installer/preseed.
 if grep -qx -- "--debian-installer-preseedfile" "$tmp/build/lb-arguments"; then exit 1; fi
 cmp "$root/installer/vantage.list.chroot" "$tmp/build/config/package-lists/vantage.list.chroot"
 cmp "$root/installer/50-vantage.conf" "$tmp/build/config/includes.chroot/etc/lightdm/lightdm.conf.d/50-vantage.conf"
+grep -qx 'greeter-session=vantage-greeter' "$tmp/build/config/includes.chroot/etc/lightdm/lightdm.conf.d/50-vantage.conf"
 test -f "$tmp/build/config/hooks/live/0900-enable-timesync.hook.chroot"
 test -x "$tmp/build/config/hooks/live/1000-vantage-installer.hook.binary"
 cmp "$root/installer/vantage-greeter.conf" "$tmp/build/config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf"
-cmp "$root/assets/contours.png" "$tmp/build/config/includes.chroot/usr/share/vantage/greeter-background.png"
 for asset in localechooser-country.inc location.templates installer-path.sh installer-time-zone.sh vantage-banner.png vantage-banner-dark.png; do
     cmp "$root/installer/$asset" "$tmp/build/config/installer-assets/$asset"
 done

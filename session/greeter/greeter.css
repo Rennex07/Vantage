@@ -1,0 +1,85 @@
+#vantage-greeter {
+    font-family: Roboto, sans-serif;
+    font-size: 12pt;
+    color: #f5f7ff;
+    background: #101624;
+}
+
+#vantage-greeter.large-text {
+    font-size: 15pt;
+}
+
+.sign-in-card {
+    padding: 23px;
+    border: 1px solid rgba(201, 219, 250, 0.40);
+    border-radius: 24px;
+    background: linear-gradient(160deg, rgba(47, 59, 84, 0.97), rgba(19, 27, 44, 0.98) 76%);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.46);
+    color: #f5f7ff;
+}
+
+.heading {
+    font-size: 20pt;
+    font-weight: 700;
+}
+
+.field-label, .clock {
+    color: #dfe8f7;
+    font-weight: 500;
+}
+
+.account-name {
+    color: #c6d9f8;
+    font-weight: 500;
+}
+
+.message {
+    color: #ffe2ae;
+}
+
+#vantage-greeter entry,
+#vantage-greeter button:not(.sign-in) {
+    min-height: 32px;
+    padding: 3px 11px;
+    color: #f5f7ff;
+    background: #111a2b;
+    border: 1px solid #8797b1;
+    border-radius: 9px;
+    box-shadow: none;
+    text-shadow: none;
+}
+
+#vantage-greeter button.sign-in {
+    min-height: 36px;
+    font-weight: 700;
+    color: #101d31;
+    background: #a5c8ff;
+    border: 1px solid #c8ddff;
+    border-radius: 9px;
+    box-shadow: none;
+    text-shadow: none;
+}
+
+#vantage-greeter button.sign-in:hover {
+    background: #c0d9ff;
+}
+
+#vantage-greeter button:not(.sign-in):hover {
+    background: #283a57;
+}
+
+#vantage-greeter button:disabled,
+#vantage-greeter entry:disabled {
+    opacity: 0.60;
+}
+
+#vantage-greeter button:focus,
+#vantage-greeter entry:focus {
+    outline: 2px solid #d4e7ff;
+    outline-offset: 2px;
+}
+
+.footer {
+    padding: 12px 22px;
+    background: rgba(12, 19, 32, 0.82);
+}

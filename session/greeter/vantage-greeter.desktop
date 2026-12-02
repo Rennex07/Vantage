@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Vantage Greeter
+Comment=Sign in to the Vantage desktop
+Exec=/usr/bin/env GDK_BACKEND=x11 /usr/lib/vantage/vantage-greeter
+TryExec=/usr/lib/vantage/vantage-greeter

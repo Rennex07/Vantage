@@ -6,3 +6,4 @@ installer/*.inc text eol=lf
 installer/*.cfg text eol=lf
 installer/*.conf text eol=lf
 installer/*.chroot text eol=lf
+session/greeter/* text eol=lf

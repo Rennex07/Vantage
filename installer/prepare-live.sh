@@ -37,7 +37,6 @@ cp -- "$deb" config/packages.chroot/
 cp -- "$repo/vantage.list.chroot" config/package-lists/
 cp -- "$repo/50-vantage.conf" config/includes.chroot/etc/lightdm/lightdm.conf.d/
 install -D -m 644 "$repo/vantage-greeter.conf" config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf
-install -D -m 644 "$repo/../assets/contours.png" config/includes.chroot/usr/share/vantage/greeter-background.png
 cp -- "$repo/0900-enable-timesync.hook.chroot" config/hooks/live/
 chmod 755 config/hooks/live/0900-enable-timesync.hook.chroot
 install -m 755 "$repo/1000-vantage-installer.hook.binary" config/hooks/live/
