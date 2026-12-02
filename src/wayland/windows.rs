@@ -869,10 +869,13 @@ impl State {
             let windows = space.elements().cloned().collect::<Vec<_>>();
             for window in windows {
                 if geometry::has_maximized_geometry(&window) {
-                    continue;
+                    // Mapping the other windows raises each one. Restack
+                    // these in the same order without moving their geometry.
+                    space.raise_element(&window, false);
+                } else {
+                    let location = centered_location(&window, output.size);
+                    space.map_element(window, location, false);
                 }
-                let location = centered_location(&window, output.size);
-                space.map_element(window, location, false);
             }
         }
         self.refresh_maximized_windows();

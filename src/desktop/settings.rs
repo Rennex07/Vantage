@@ -409,10 +409,12 @@ fn display_page(window: &gtk::ApplicationWindow) -> gtk::Box {
     let details = label("");
     details.add_css_class("dim-label");
     let monitors = WidgetExt::display(window).monitors();
+    watch_monitor_details(&monitors, &details, 0, monitors.n_items());
     update_monitor_details(&monitors, &details);
     let details_ref = details.downgrade();
-    monitors.connect_items_changed(move |monitors, _, _, _| {
+    monitors.connect_items_changed(move |monitors, position, _, added| {
         if let Some(details) = details_ref.upgrade() {
+            watch_monitor_details(monitors, &details, position, added);
             update_monitor_details(monitors, &details);
         }
     });
@@ -595,6 +597,23 @@ fn append_display_modes(page: &gtk::Box) {
     });
 }
 
+fn watch_monitor_details(monitors: &gio::ListModel, label: &gtk::Label, start: u32, count: u32) {
+    for index in start..start + count {
+        if let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() {
+            let monitors = monitors.downgrade();
+            let label = label.downgrade();
+            let update = move |_: &gdk::Monitor| {
+                if let (Some(monitors), Some(label)) = (monitors.upgrade(), label.upgrade()) {
+                    update_monitor_details(&monitors, &label);
+                }
+            };
+            monitor.connect_geometry_notify(update.clone());
+            monitor.connect_refresh_rate_notify(update.clone());
+            monitor.connect_scale_factor_notify(update);
+        }
+    }
+}
+
 fn update_monitor_details(monitors: &gio::ListModel, label: &gtk::Label) {
     let details = monitors
         .iter::<gdk::Monitor>()
@@ -612,7 +631,9 @@ fn update_monitor_details(monitors: &gio::ListModel, label: &gtk::Label) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    label.set_label(&details);
+    if label.label().as_str() != details {
+        label.set_label(&details);
+    }
 }
 
 struct Sink {
