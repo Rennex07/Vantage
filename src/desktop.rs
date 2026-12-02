@@ -401,8 +401,10 @@ fn app_name(app: &gio::AppInfo) -> glib::GString {
 fn install_style(window: &gtk::ApplicationWindow) {
     let display = WidgetExt::display(window);
     let style = gtk::CssProvider::new();
+    window.add_css_class("vantage-backdrop");
     let mut current = preferences::appearance();
-    apply_style(&style, current);
+    let mut glass = use_backdrop(current);
+    apply_style(&style, current, glass);
     gtk::style_context_add_provider_for_display(
         &display,
         &style,
@@ -413,14 +415,39 @@ fn install_style(window: &gtk::ApplicationWindow) {
         gtk::style_context_remove_provider_for_display(&cleanup_display, &cleanup_style)
     });
     crate::console::watch_appearance(window, move |next| {
-        if current != next {
+        let next_glass = use_backdrop(next);
+        if current != next || glass != next_glass {
             current = next;
-            apply_style(&style, current);
+            glass = next_glass;
+            apply_style(&style, current, glass);
         }
     });
 }
 
-fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance) {
+fn use_backdrop(appearance: preferences::Appearance) -> bool {
+    let status = crate::graphics::effects_status();
+    backdrop_is_visible(
+        appearance,
+        status
+            .as_ref()
+            .map(|(capability, effects)| (capability.as_str(), *effects)),
+    )
+}
+
+fn backdrop_is_visible(
+    appearance: preferences::Appearance,
+    status: Option<(&str, preferences::Effects)>,
+) -> bool {
+    use preferences::Effects;
+    !appearance.reduce_transparency
+        && appearance.effects != Effects::Reduced
+        && matches!(
+            status,
+            Some(("available", Effects::Full | Effects::Balanced))
+        )
+}
+
+fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, glass: bool) {
     use crate::palette::hex;
     configure_gtk_appearance(appearance);
     let colors = appearance.theme.colors();
@@ -434,15 +461,22 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance) {
     let accent = hex(colors.accent);
     let warning = hex(colors.warning);
     let duration = if appearance.reduce_motion { 0 } else { 120 };
-    let tint =
-        if appearance.reduce_transparency || appearance.effects == preferences::Effects::Reduced {
-            1.0
-        } else {
-            0.90
-        };
+    // The compositor already tints the blurred backdrop. A second nearly
+    // opaque fill here hides the material, even when the blur pass succeeds.
+    let backdrop = if glass {
+        format!(
+            "window.vantage-backdrop:not(.fullscreen) {{ background: transparent; }}
+             window.vantage-backdrop:not(.fullscreen) .settings-navigation,
+             window.vantage-backdrop:not(.fullscreen) .boxed-list {{
+                 background: alpha({surface}, 0.43);
+             }}"
+        )
+    } else {
+        String::new()
+    };
     style.load_from_string(&format!(
         "{chrome}
-         window {{ background: alpha({base}, {tint}); color: {text}; }}
+         window {{ background: {base}; color: {text}; }}
          .title-1, .title-2 {{ font-weight: 700; }}
          popover contents, dropdown listview, .boxed-list {{ background: {surface}; color: {text}; }}
          button, entry, searchentry {{
@@ -494,6 +528,56 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance) {
          .vantage-settings scale trough {{ background: {raised}; }}
          .vantage-settings scale highlight, .vantage-settings scale slider {{ background: {accent}; }}
          .dim-label {{ color: {muted}; opacity: 1; }}
-         .error {{ color: {warning}; }}"
+         .error {{ color: {warning}; }}
+         {backdrop}"
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        backdrop_is_visible,
+        preferences::{Appearance, Effects},
+    };
+
+    #[test]
+    fn keep_client_background_solid_until_backdrop_is_available() {
+        let mut appearance = Appearance {
+            effects: Effects::Full,
+            ..Appearance::default()
+        };
+        assert!(!backdrop_is_visible(appearance, None));
+        assert!(!backdrop_is_visible(
+            appearance,
+            Some(("failed", Effects::Reduced))
+        ));
+        assert!(!backdrop_is_visible(
+            appearance,
+            Some(("unavailable", Effects::Reduced))
+        ));
+        assert!(!backdrop_is_visible(
+            appearance,
+            Some(("available", Effects::Reduced))
+        ));
+        assert!(backdrop_is_visible(
+            appearance,
+            Some(("available", Effects::Full))
+        ));
+        assert!(backdrop_is_visible(
+            appearance,
+            Some(("available", Effects::Balanced))
+        ));
+
+        appearance.reduce_transparency = true;
+        assert!(!backdrop_is_visible(
+            appearance,
+            Some(("available", Effects::Full))
+        ));
+        appearance.reduce_transparency = false;
+        appearance.effects = Effects::Reduced;
+        assert!(!backdrop_is_visible(
+            appearance,
+            Some(("available", Effects::Full))
+        ));
+    }
 }
