@@ -53,7 +53,7 @@ Architecture: amd64
 Section: x11
 Priority: optional
 Maintainer: Vantage contributors
-Depends: $deps, dbus-daemon, fonts-jetbrains-mono, fonts-roboto, thunar, network-manager, blueman, pavucontrol, pulseaudio-utils, pipewire-pulse, wireplumber, lxpolkit, libgl1-mesa-dri, libegl-mesa0, libpam-modules, tzdata, python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-lightdm-1
+Depends: $deps, dbus-daemon, at-spi2-core, fonts-jetbrains-mono, fonts-roboto, thunar, network-manager, blueman, pavucontrol, pulseaudio-utils, pipewire-pulse, wireplumber, lxpolkit, libgl1-mesa-dri, libegl-mesa0, libpam-modules, tzdata, python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-lightdm-1
 Recommends: lightdm, lightdm-gtk-greeter
 Description: Vantage Wayland desktop for Debian 13
  Experimental compositor, shell, Settings and Console.
