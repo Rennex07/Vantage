@@ -354,6 +354,7 @@ class Greeter:
         if content.get_children():
             popover = Gtk.Popover.new(self.power)
             popover.add(content)
+            content.show_all()
             self.power.set_popover(popover)
 
     def confirm_power(self, button, action):
@@ -390,6 +391,7 @@ if __name__ == "__main__":
         gi.require_version("LightDM", "1")
         from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, LightDM, Pango
 
+        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
         greeter = Greeter()
     except Exception as error:
         print(f"Could not initialize the Vantage greeter: {type(error).__name__}", file=sys.stderr)

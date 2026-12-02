@@ -16,7 +16,7 @@ apt-get install -y --no-install-recommends \
     libseat-dev libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 libgtk-4-dev \
     libvte-2.91-gtk4-dev live-build debootstrap xorriso squashfs-tools \
     isolinux syslinux-common grub-pc-bin grub-efi-amd64-bin dosfstools mtools \
-    rsync cpio file gpg debian-archive-keyring
+    rsync cpio file gpg debian-archive-keyring xvfb xauth python3-gi gir1.2-gtk-3.0
 useradd -m builder
 mkdir -p /work/source /work/packages
 cp -a /source/. /work/source/
@@ -27,6 +27,7 @@ runuser -u builder -- bash -c '
     curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
     export PATH="$HOME/.cargo/bin:$PATH"
     rustc -V
+    xvfb-run -a env NO_AT_BRIDGE=1 python3 -B installer/test-greeter.py
     cargo test --release --locked
     sh installer/build-package.sh /work/packages
 '
