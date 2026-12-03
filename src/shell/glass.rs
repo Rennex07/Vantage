@@ -183,6 +183,10 @@ impl Glass {
         self.backdrops.clear();
     }
 
+    pub fn invalidate_lock_blur(&mut self) {
+        self.lock = None;
+    }
+
     pub fn lock_blur(
         &mut self,
         renderer: &mut GlesRenderer,

@@ -25,6 +25,62 @@ pub enum Aod {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WallpaperChoice {
+    #[default]
+    Palette,
+    Contours,
+    Opal,
+}
+
+impl WallpaperChoice {
+    pub const ALL: [Self; 3] = [Self::Palette, Self::Contours, Self::Opal];
+    pub const LABELS: [&str; 3] = ["Match color palette", "Contours", "Opal"];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Palette => "palette",
+            Self::Contours => "contours",
+            Self::Opal => "opal",
+        }
+    }
+
+    fn parse(value: Option<&str>) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|choice| Some(choice.key()) == value)
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LockClock {
+    #[default]
+    Contours,
+    Classic,
+    Compact,
+}
+
+impl LockClock {
+    pub const ALL: [Self; 3] = [Self::Contours, Self::Classic, Self::Compact];
+    pub const LABELS: [&str; 3] = ["Contours", "Classic", "Compact"];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Contours => "contours",
+            Self::Classic => "classic",
+            Self::Compact => "compact",
+        }
+    }
+
+    pub fn scale(self) -> f64 {
+        match self {
+            Self::Contours | Self::Classic => 1.0,
+            Self::Compact => 0.75,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TextSize {
     #[default]
     Default,
@@ -49,6 +105,9 @@ pub struct Appearance {
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub text_size: TextSize,
+    pub desktop_wallpaper: WallpaperChoice,
+    pub lock_wallpaper: WallpaperChoice,
+    pub lock_clock: LockClock,
     pub aod: Aod,
     pub aod_pixel_shift: bool,
     pub clock_12_hour: bool,
@@ -64,6 +123,9 @@ impl Default for Appearance {
             reduce_transparency: false,
             reduce_motion: false,
             text_size: TextSize::Default,
+            desktop_wallpaper: WallpaperChoice::Palette,
+            lock_wallpaper: WallpaperChoice::Palette,
+            lock_clock: LockClock::Contours,
             aod: Aod::default(),
             aod_pixel_shift: true,
             clock_12_hour: false,
@@ -263,6 +325,61 @@ pub fn complete_first_run() -> io::Result<()> {
     write_atomic(&path, |file| writeln!(file, "1"))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AppearancePreset {
+    pub theme: Theme,
+    pub desktop: WallpaperChoice,
+    pub lock: WallpaperChoice,
+    pub clock: LockClock,
+}
+
+impl From<Appearance> for AppearancePreset {
+    fn from(appearance: Appearance) -> Self {
+        Self {
+            theme: appearance.theme,
+            desktop: appearance.desktop_wallpaper,
+            lock: appearance.lock_wallpaper,
+            clock: appearance.lock_clock,
+        }
+    }
+}
+
+impl AppearancePreset {
+    pub fn apply(self, appearance: &mut Appearance) {
+        appearance.theme = self.theme;
+        appearance.desktop_wallpaper = self.desktop;
+        appearance.lock_wallpaper = self.lock;
+        appearance.lock_clock = self.clock;
+    }
+}
+
+pub fn personal_preset() -> Option<AppearancePreset> {
+    let bytes = fs::read(path("personal-preset.json")?).ok()?;
+    parse_personal_preset(&bytes)
+}
+
+fn parse_personal_preset(bytes: &[u8]) -> Option<AppearancePreset> {
+    let settings = parse_appearance_settings(bytes)?;
+    Some(appearance_from_settings(&settings).into())
+}
+
+pub fn save_personal_preset(preset: AppearancePreset) -> io::Result<()> {
+    let path = path("personal-preset.json").ok_or_else(missing_config)?;
+    save_personal_preset_at(&path, preset)
+}
+
+fn save_personal_preset_at(path: &Path, preset: AppearancePreset) -> io::Result<()> {
+    let settings = json!({
+        "version": 1,
+        "mode": preset.theme.mode.key(),
+        "palette": preset.theme.key(),
+        "desktop_wallpaper": preset.desktop.key(),
+        "lock_wallpaper": preset.lock.key(),
+        "lock_clock": preset.clock.key(),
+    });
+    write_atomic(path, |file| writeln!(file, "{settings}"))
+}
+
 pub fn appearance() -> Appearance {
     path("appearance.json")
         .and_then(|file| fs::read(file).ok())
@@ -331,6 +448,9 @@ fn set_appearance_at(path: &Path, appearance: Appearance) -> io::Result<()> {
         "reduce_transparency": appearance.reduce_transparency,
         "reduce_motion": appearance.reduce_motion,
         "text_size": appearance.text_size.percent(),
+        "desktop_wallpaper": appearance.desktop_wallpaper.key(),
+        "lock_wallpaper": appearance.lock_wallpaper.key(),
+        "lock_clock": appearance.lock_clock.key(),
         "aod_pixel_shift": appearance.aod_pixel_shift,
         "clock_12_hour": appearance.clock_12_hour,
         "clock_seconds": appearance.clock_seconds,
@@ -374,8 +494,12 @@ fn parse_appearance(bytes: &[u8]) -> Appearance {
     let Some(settings) = parse_appearance_settings(bytes) else {
         return Appearance::default();
     };
+    appearance_from_settings(&settings)
+}
+
+fn appearance_from_settings(settings: &Value) -> Appearance {
     Appearance {
-        theme: theme_for_mode(&settings, appearance_mode(&settings)),
+        theme: theme_for_mode(settings, appearance_mode(settings)),
         effects: match settings["effects"].as_str() {
             Some("full") => Effects::Full,
             Some("reduced") => Effects::Reduced,
@@ -390,6 +514,12 @@ fn parse_appearance(bytes: &[u8]) -> Appearance {
             Some(150) => TextSize::ExtraLarge,
             _ => TextSize::Default,
         },
+        desktop_wallpaper: WallpaperChoice::parse(settings["desktop_wallpaper"].as_str()),
+        lock_wallpaper: WallpaperChoice::parse(settings["lock_wallpaper"].as_str()),
+        lock_clock: LockClock::ALL
+            .into_iter()
+            .find(|clock| Some(clock.key()) == settings["lock_clock"].as_str())
+            .unwrap_or_default(),
         aod_pixel_shift: settings["aod_pixel_shift"].as_bool().unwrap_or(true),
         clock_12_hour: settings["clock_12_hour"].as_bool().unwrap_or(false),
         clock_seconds: settings["clock_seconds"].as_bool().unwrap_or(false),
@@ -586,5 +716,48 @@ mod tests {
             br#"{"version":1,"mode":"light","palette":false,"dark_palette":"teal","light_palette":"mist"}"#,
         );
         assert_eq!(current.theme, Theme::from_key(Mode::Light, "mist"));
+    }
+
+    #[test]
+    fn wallpaper_choices_are_independent_of_each_other_and_color_mode() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("appearance.json");
+        let mut current = parse_appearance(
+            br#"{"version":1,"desktop_wallpaper":"unrecognized","lock_wallpaper":"contours","lock_clock":"compact"}"#,
+        );
+        assert_eq!(current.desktop_wallpaper, WallpaperChoice::Palette);
+        assert_eq!(current.lock_wallpaper, WallpaperChoice::Contours);
+        assert_eq!(current.lock_clock, LockClock::Compact);
+        current.desktop_wallpaper = WallpaperChoice::Opal;
+        current.theme = Theme::light(0);
+        set_appearance_at(&path, current)?;
+        assert_eq!(parse_appearance(&fs::read(path)?), current);
+        Ok(())
+    }
+
+    #[test]
+    fn personal_preset_round_trips_and_preserves_accessibility() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("personal-preset.json");
+        let preset = AppearancePreset {
+            theme: Theme::light(3),
+            desktop: WallpaperChoice::Opal,
+            lock: WallpaperChoice::Contours,
+            clock: LockClock::Compact,
+        };
+        save_personal_preset_at(&path, preset)?;
+        let restored = parse_personal_preset(&fs::read(path)?).unwrap();
+        assert_eq!(restored, preset);
+        let mut appearance = Appearance {
+            reduce_motion: true,
+            text_size: TextSize::ExtraLarge,
+            ..Appearance::default()
+        };
+        restored.apply(&mut appearance);
+        assert_eq!(AppearancePreset::from(appearance), preset);
+        assert!(appearance.reduce_motion);
+        assert_eq!(appearance.text_size, TextSize::ExtraLarge);
+        assert!(parse_personal_preset(br#"{"version":2}"#).is_none());
+        Ok(())
     }
 }

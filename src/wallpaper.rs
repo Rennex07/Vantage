@@ -16,6 +16,7 @@ use smithay::{
 
 use crate::{
     palette::{Color, Mode, Theme, mix},
+    preferences::WallpaperChoice,
     shell::timeline::{Ease, Transition},
 };
 
@@ -85,6 +86,14 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
+    pub fn override_texture(&self, choice: WallpaperChoice) -> Option<GlesTexture> {
+        match choice {
+            WallpaperChoice::Palette => None,
+            WallpaperChoice::Contours => Some(self.contours.clone()),
+            WallpaperChoice::Opal => Some(self.opal.clone()),
+        }
+    }
+
     pub fn new(renderer: &mut GlesRenderer) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             contours: load(renderer, Mode::Dark)?,
@@ -240,6 +249,14 @@ pub fn art(mode: Mode) -> &'static [u8] {
         Mode::Dark => include_bytes!("../assets/contours.png"),
         Mode::Light => include_bytes!("../assets/opal.png"),
     }
+}
+
+pub fn art_for(choice: WallpaperChoice, palette_mode: Mode) -> &'static [u8] {
+    art(match choice {
+        WallpaperChoice::Palette => palette_mode,
+        WallpaperChoice::Contours => Mode::Dark,
+        WallpaperChoice::Opal => Mode::Light,
+    })
 }
 
 fn load(

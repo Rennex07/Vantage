@@ -39,7 +39,7 @@ use smithay::{
 
 use crate::{
     palette::Mode as ColorMode,
-    preferences::{Aod, Effects},
+    preferences::{Aod, Effects, WallpaperChoice},
     shell::{
         dock::{Dock, DockFrame},
         glass::{FrostedWindow, Glass, GlassStyle},
@@ -278,6 +278,7 @@ pub struct NativeDamage {
 
 pub struct Scene {
     wallpaper: Wallpaper,
+    wallpaper_choices: (WallpaperChoice, WallpaperChoice),
     retained: Option<RetainedScene>,
     close_snapshot: Option<CloseSnapshot>,
     closing: Option<ClosingWindow>,
@@ -321,6 +322,7 @@ impl Scene {
     ) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             wallpaper: Wallpaper::new(renderer)?,
+            wallpaper_choices: Default::default(),
             retained: None,
             close_snapshot: None,
             closing: None,
@@ -594,17 +596,39 @@ impl Scene {
             scale,
         } = geometry;
         let now = Instant::now();
-        let wallpaper = self.wallpaper.texture(
+        let palette_wallpaper = self.wallpaper.texture(
             renderer,
             size,
             state.appearance.theme,
             now,
             state.appearance.reduce_motion,
         )?;
+        let appearance = state.appearance;
+        let choices = (appearance.desktop_wallpaper, appearance.lock_wallpaper);
+        if self.wallpaper_choices != choices {
+            self.wallpaper_choices = choices;
+            if let Some(glass) = &mut self.glass {
+                glass.invalidate_backdrop();
+                glass.invalidate_lock_blur();
+            }
+        }
+        let wallpaper = self
+            .wallpaper
+            .override_texture(choices.0)
+            .unwrap_or_else(|| palette_wallpaper.clone());
+        let lock_art = self
+            .wallpaper
+            .override_texture(choices.1)
+            .unwrap_or(palette_wallpaper);
         let bounds = Rectangle::from_size(size);
         let cursor_size = cursor_dimensions();
         let light = state.appearance.theme.mode == ColorMode::Light;
-        let lock_wallpaper = if light { 0.56 } else { 0.94 };
+        let lock_art_light = match choices.1 {
+            WallpaperChoice::Palette => light,
+            WallpaperChoice::Opal => true,
+            WallpaperChoice::Contours => false,
+        };
+        let lock_wallpaper = if lock_art_light { 0.56 } else { 0.94 };
         let unlocking = state.unlock_amount(now);
         let sign_bounds = crate::shell::lockscreen::sign_bounds(size.w, size.h);
         let solid_lock =
@@ -616,7 +640,7 @@ impl Scene {
                 glass
                     .lock_blur(
                         renderer,
-                        &wallpaper,
+                        &lock_art,
                         size,
                         state.appearance.theme,
                         self.wallpaper.animating(now),
@@ -642,7 +666,7 @@ impl Scene {
             self.notification_banner = None;
             let ambient = match state.appearance.aod {
                 Aod::Wallpaper => {
-                    if light {
+                    if lock_art_light {
                         0.26
                     } else {
                         0.40
@@ -653,7 +677,13 @@ impl Scene {
             };
             let clock = self
                 .lockscreen
-                .clock(renderer, size, &state.status, state.lock_raster_shift())?
+                .clock(
+                    renderer,
+                    size,
+                    &state.status,
+                    state.appearance.lock_clock,
+                    state.lock_raster_shift(),
+                )?
                 .clone();
             let clock_alpha = reveal * (1.0 - sign);
             let hint_alpha = clock_alpha * (1.0 - dim);
@@ -683,7 +713,7 @@ impl Scene {
                 None
             };
             let mut frame = renderer.render(target, size, transform)?;
-            wallpaper::draw(&mut frame, &wallpaper, bounds, 1.0)?;
+            wallpaper::draw(&mut frame, &lock_art, bounds, 1.0)?;
             if let Some(blur) = lock_blur.as_ref() {
                 wallpaper::draw(&mut frame, blur, bounds, sign_alpha)?;
             }
@@ -1380,7 +1410,7 @@ impl Scene {
             let shade = unlocking * (1.0 - lock_wallpaper * 0.8);
             wallpaper::draw(
                 &mut frame,
-                lock_blur.as_ref().unwrap_or(&wallpaper),
+                lock_blur.as_ref().unwrap_or(&lock_art),
                 bounds,
                 (unlocking - shade) / (1.0 - shade),
             )?;

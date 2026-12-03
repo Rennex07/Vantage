@@ -69,8 +69,13 @@ Adjust volume and brightness there, open network or audio output details,
 and turn Do Not Disturb or Battery saver on and off. Use **Super+Space** to
 search installed apps and jump to Settings categories such as Sound or Display.
 Use arrow keys to select a result, **Enter** to open it, and **Esc** to close search.
-Open **Settings** for the complete set of categories. Use
-**Date & Time** to change the system time zone. **Appearance** offers six Light and seven Dark palettes with matching wallpaper and glass, as well as effects, solid
+Use **Settings → Appearance → Presets** to preview Contours or Opal, apply the matching
+wallpaper and palette, and undo the last preset in that Settings window.
+Save a personal preset to reuse your palette, wallpapers, and lock clock.
+Use **Wallpaper** on the same page to choose the desktop and lock artwork
+independently. Wallpaper mode on the always-on display uses the lock artwork.
+Choose a clock face in **Settings → Lock Screen** for the lock and ambient views.
+Use **Date & Time** to change the system time zone. **Appearance** offers six Light and seven Dark palettes with matching wallpaper and glass, as well as effects, solid
 surfaces, and reduced motion under **Accessibility**. Appearance changes apply to the shell, Settings,
 app search, and Console as they run. Files uses the palette at launch.
 **Sound** adjusts volume, mute, and the default output
