@@ -44,7 +44,9 @@ pub struct Center {
     revision: u64,
     private: bool,
     quiet: bool,
+    unread: bool,
     muted_apps: HashSet<String>,
+    hidden_previews: HashSet<String>,
     banner: Option<(u32, Instant)>,
     events: Vec<Event>,
 }
@@ -88,6 +90,7 @@ impl Center {
             open: true,
             deadline: timeout.map(|duration| now + duration),
         };
+        self.unread = true;
         if let Some(index) = replacement {
             self.entries[index] = entry;
         } else {
@@ -230,6 +233,36 @@ impl Center {
 
     pub fn quiet(&self) -> bool {
         self.quiet
+    }
+
+    pub fn unread(&self) -> bool {
+        self.unread && !self.private && !self.entries.is_empty()
+    }
+
+    pub fn mark_read(&mut self) {
+        self.unread = false;
+    }
+
+    pub fn preview_hidden(&self, app: &str) -> bool {
+        self.hidden_previews.contains(app)
+    }
+
+    pub fn toggle_preview(&mut self, id: u32) {
+        if self.private {
+            return;
+        }
+        if let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id && !entry.app.is_empty())
+        {
+            if !self.hidden_previews.remove(&entry.app)
+                && self.hidden_previews.len() < HISTORY_LIMIT
+            {
+                self.hidden_previews.insert(entry.app.clone());
+            }
+            self.changed();
+        }
     }
 
     // Client-supplied display labels are not authenticated identities.

@@ -1,0 +1,430 @@
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
+
+use vte4::gtk::{self, gio, glib, prelude::*};
+
+struct Note {
+    path: PathBuf,
+    title: String,
+}
+
+fn title(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map_or_else(
+            || "Untitled note".into(),
+            |line| line.chars().take(100).collect(),
+        )
+}
+
+fn load_notes(dir: &Path) -> io::Result<Vec<Note>> {
+    let mut notes = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !entry.file_type()?.is_file()
+            || !name
+                .to_str()
+                .is_some_and(|name| name.starts_with("note-") && name.ends_with(".txt"))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let title = fs::read_to_string(&path)
+            .map_or_else(|_| "Unreadable note".into(), |text| title(&text));
+        notes.push((entry.metadata()?.modified()?, Note { path, title }));
+    }
+    notes.sort_unstable_by(|(a_time, a), (b_time, b)| (b_time, &b.path).cmp(&(a_time, &a.path)));
+    Ok(notes.into_iter().map(|(_, note)| note).collect())
+}
+
+fn write_note(path: &Path, text: &str) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing note directory"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(text.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+pub(super) fn run() -> glib::ExitCode {
+    let app = gtk::Application::new(Some("org.vantage.Notes"), gio::ApplicationFlags::empty());
+    app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            window.present();
+        } else {
+            show(app);
+        }
+    });
+    app.run_with_args(&["vantage-notes"])
+}
+
+struct Notebook {
+    dir: PathBuf,
+    _lock: Option<fs::File>,
+    notes: RefCell<Vec<Note>>,
+    active: Cell<Option<usize>>,
+    loading: Cell<bool>,
+    dirty: Cell<bool>,
+    save_timer: RefCell<Option<glib::SourceId>>,
+    list: gtk::ListBox,
+    editor: gtk::TextView,
+    status: gtk::Label,
+    export: gtk::Button,
+}
+
+impl Notebook {
+    fn append_row(&self, title: &str) -> gtk::ListBoxRow {
+        let label = gtk::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(8)
+            .margin_bottom(8)
+            .build();
+        let row = gtk::ListBoxRow::new();
+        row.set_child(Some(&label));
+        self.list.append(&row);
+        row
+    }
+
+    fn message(&self, text: &str, error: bool) {
+        self.status.set_label(text);
+        if error {
+            self.status.add_css_class("error");
+        } else {
+            self.status.remove_css_class("error");
+        }
+        self.status.set_visible(!text.is_empty());
+    }
+
+    fn open(&self, index: usize) -> io::Result<()> {
+        if self.active.get() == Some(index) {
+            return Ok(());
+        }
+        self.save()?;
+        let text = fs::read_to_string(&self.notes.borrow()[index].path)?;
+        self.loading.set(true);
+        self.active.set(Some(index));
+        self.editor.buffer().set_text(&text);
+        self.loading.set(false);
+        self.editor.set_editable(true);
+        self.export.set_sensitive(true);
+        self.message("", false);
+        Ok(())
+    }
+
+    fn create(&self) -> io::Result<()> {
+        self.save()?;
+        let (_, path) = tempfile::Builder::new()
+            .prefix("note-")
+            .suffix(".txt")
+            .tempfile_in(&self.dir)?
+            .keep()?;
+        let index = self.notes.borrow().len();
+        self.notes.borrow_mut().push(Note {
+            path,
+            title: title(""),
+        });
+        let row = self.append_row("Untitled note");
+        self.open(index)?;
+        self.list.select_row(Some(&row));
+        self.editor.grab_focus();
+        Ok(())
+    }
+
+    fn text(&self) -> glib::GString {
+        let buffer = self.editor.buffer();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), true)
+    }
+
+    fn save(&self) -> io::Result<()> {
+        if let Some(timer) = self.save_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        let Some(index) = self.active.get().filter(|_| self.dirty.get()) else {
+            return Ok(());
+        };
+        let text = self.text();
+        let new_title = title(&text);
+        {
+            let mut notes = self.notes.borrow_mut();
+            let note = &mut notes[index];
+            write_note(&note.path, &text)?;
+            note.title.clone_from(&new_title);
+        }
+        if let Some(row) = self.list.row_at_index(index as i32) {
+            if let Some(label) = row.child().and_downcast::<gtk::Label>() {
+                label.set_label(&new_title);
+            }
+            row.changed();
+        }
+        self.dirty.set(false);
+        self.message("Saved", false);
+        Ok(())
+    }
+
+    fn schedule_save(self: &Rc<Self>) {
+        if self.loading.get() || self.active.get().is_none() {
+            return;
+        }
+        self.dirty.set(true);
+        self.message("Saving…", false);
+        if let Some(previous) = self.save_timer.borrow_mut().take() {
+            previous.remove();
+        }
+        let book = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            if let Some(book) = book.upgrade() {
+                book.save_timer.borrow_mut().take();
+                if let Err(error) = book.save() {
+                    book.message(&format!("Could not save this note. {error}"), true);
+                }
+            }
+        });
+        self.save_timer.replace(Some(timer));
+    }
+}
+
+fn show(app: &gtk::Application) {
+    let new_note = gtk::Button::with_label("New note");
+    let export = gtk::Button::with_label("Export text");
+    export.set_sensitive(false);
+    let heading = gtk::HeaderBar::new();
+    heading.pack_start(&new_note);
+    heading.pack_end(&export);
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Search notes")
+        .build();
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    let empty = gtk::Label::new(Some("No matching notes"));
+    empty.add_css_class("dim-label");
+    list.set_placeholder(Some(&empty));
+    let note_scroll = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&list)
+        .build();
+    let navigation = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    navigation.set_width_request(200);
+    navigation.add_css_class("settings-navigation");
+    navigation.append(&search);
+    navigation.append(&note_scroll);
+    let editor = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .editable(false)
+        .left_margin(18)
+        .right_margin(18)
+        .top_margin(18)
+        .bottom_margin(18)
+        .build();
+    editor.update_property(&[gtk::accessible::Property::Label("Note text")]);
+    let paper = gtk::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&editor)
+        .build();
+    let status = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .margin_start(16)
+        .margin_end(16)
+        .margin_bottom(8)
+        .visible(false)
+        .build();
+    let writing = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    writing.append(&paper);
+    writing.append(&status);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    body.append(&navigation);
+    body.append(&writing);
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title("Notes")
+        .titlebar(&heading)
+        .default_width(740)
+        .default_height(535)
+        .child(&body)
+        .build();
+    super::install_style(&window, false);
+    let dir = glib::user_data_dir().join("vantage").join("notes");
+    let notes = (|| -> io::Result<_> {
+        fs::create_dir_all(&dir)?;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("notebook.lock"))?;
+        lock.try_lock().map_err(io::Error::from)?;
+        Ok((lock, load_notes(&dir)?))
+    })();
+    let (lock, notes) = match notes {
+        Ok((lock, notes)) => (Some(lock), Ok(notes)),
+        Err(error) => (None, Err(error)),
+    };
+    let book = Rc::new(Notebook {
+        dir,
+        _lock: lock,
+        notes: RefCell::new(Vec::new()),
+        active: Cell::new(None),
+        loading: Cell::new(false),
+        dirty: Cell::new(false),
+        save_timer: RefCell::new(None),
+        list,
+        editor,
+        status,
+        export,
+    });
+    match notes {
+        Ok(notes) => {
+            for note in &notes {
+                book.append_row(&note.title);
+            }
+            book.notes.replace(notes);
+        }
+        Err(error) => {
+            book.message(&format!("Could not open your notes. {error}"), true);
+            new_note.set_sensitive(false);
+        }
+    }
+    book.list.connect_row_selected({
+        let book = Rc::downgrade(&book);
+        move |list, row| {
+            let Some(book) = book.upgrade() else { return };
+            if let Some(row) = row
+                && let Err(error) = book.open(row.index() as usize)
+            {
+                book.message(&format!("Could not switch notes. {error}"), true);
+                if let Some(index) = book.active.get() {
+                    list.select_row(list.row_at_index(index as i32).as_ref());
+                }
+            }
+        }
+    });
+    book.list.set_filter_func({
+        let search = search.downgrade();
+        move |row| {
+            let query = search
+                .upgrade()
+                .map_or_else(String::new, |search| search.text().to_lowercase());
+            row.child()
+                .and_downcast::<gtk::Label>()
+                .is_some_and(|label| label.label().to_lowercase().contains(query.trim()))
+        }
+    });
+    search.connect_changed({
+        let list = book.list.downgrade();
+        move |_| {
+            if let Some(list) = list.upgrade() {
+                list.invalidate_filter();
+            }
+        }
+    });
+    new_note.connect_clicked({
+        let book = Rc::downgrade(&book);
+        let search = search.downgrade();
+        move |_| {
+            let Some(book) = book.upgrade() else { return };
+            if let Some(search) = search.upgrade() {
+                search.set_text("");
+            }
+            if let Err(error) = book.create() {
+                book.message(&format!("Could not create a note. {error}"), true);
+            }
+        }
+    });
+    let create = gio::SimpleAction::new("new-note", None);
+    create.connect_activate({
+        let new_note = new_note.downgrade();
+        move |_, _| {
+            if let Some(button) = new_note.upgrade().filter(|button| button.is_sensitive()) {
+                button.emit_clicked();
+            }
+        }
+    });
+    window.add_action(&create);
+    app.set_accels_for_action("win.new-note", &["<Control>n"]);
+    book.editor.buffer().connect_changed({
+        let book = Rc::downgrade(&book);
+        move |_| {
+            if let Some(book) = book.upgrade() {
+                book.schedule_save();
+            }
+        }
+    });
+    book.export.connect_clicked({
+        let window = window.downgrade();
+        let book = Rc::downgrade(&book);
+        move |_| {
+            let (Some(window), Some(book)) = (window.upgrade(), book.upgrade()) else {
+                return;
+            };
+            let text = book.text();
+            let dialog = gtk::FileDialog::builder()
+                .title("Export note as text")
+                .initial_name("Note.txt")
+                .build();
+            let book = Rc::downgrade(&book);
+            dialog.save(Some(&window), gio::Cancellable::NONE, move |result| {
+                let Some(book) = book.upgrade() else { return };
+                match result {
+                    Ok(file) => {
+                        let result = file.replace_contents(
+                            text.as_bytes(),
+                            None,
+                            false,
+                            gio::FileCreateFlags::PRIVATE,
+                            gio::Cancellable::NONE,
+                        );
+                        match result {
+                            Ok(_) => book.message("Exported", false),
+                            Err(error) => {
+                                book.message(&format!("Could not export this note. {error}"), true)
+                            }
+                        }
+                    }
+                    Err(error) if !error.matches(gtk::DialogError::Dismissed) => {
+                        book.message(&format!("Could not open the export dialog. {error}"), true);
+                    }
+                    Err(_) => (),
+                }
+            });
+        }
+    });
+    book.list.select_row(book.list.row_at_index(0).as_ref());
+    window.connect_close_request(move |_| match book.save() {
+        Ok(()) => glib::Propagation::Proceed,
+        Err(error) => {
+            book.message(&format!("Could not save this note. {error}"), true);
+            glib::Propagation::Stop
+        }
+    });
+    window.present();
+}
+
+#[cfg(test)]
+#[test]
+fn notes_keep_their_text_and_title_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note-example.txt");
+    let text = "\nA note about Contours\n\nKeep these lines.\n";
+    write_note(&path, text).unwrap();
+    let notes = load_notes(dir.path()).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].title, "A note about Contours");
+    assert_eq!(fs::read_to_string(&notes[0].path).unwrap(), text);
+}

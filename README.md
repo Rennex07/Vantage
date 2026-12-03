@@ -38,9 +38,10 @@ On Debian 13, install the desktop utilities alongside the build dependencies abo
 
 ```sh
 sudo apt install network-manager blueman pavucontrol pulseaudio-utils \
-    pipewire-pulse wireplumber lxpolkit
+    pipewire-pulse wireplumber lxpolkit power-profiles-daemon
 sudo install -Dm755 target/release/vantage /usr/local/bin/vantage
 sudo install -Dm755 target/release/vantage-console /usr/local/bin/vantage-console
+sudo install -Dm644 session/org.vantage.Notes.desktop /usr/local/share/applications/org.vantage.Notes.desktop
 sudo install -Dm644 session/vantage.desktop /usr/share/wayland-sessions/vantage.desktop
 sudo install -Dm644 session/pam/vantage-lock /etc/pam.d/vantage-lock
 ```
@@ -60,8 +61,12 @@ console and sign in as an administrator. Add this override in
 greeter-session=lightdm-gtk-greeter
 ```
 
-Open **Quick settings** from the top-right controls. Open **Settings** there or
-from the app launcher for a window with a searchable category sidebar. Use
+Open **Control Center** from the top-right controls or with **Super+C**.
+Adjust volume and brightness there, open network or audio output details,
+and turn Do Not Disturb or Battery saver on and off. Use **Super+Space** to
+search installed apps and jump to Settings categories such as Sound or Display.
+Use arrow keys to select a result, **Enter** to open it, and **Esc** to close search.
+Open **Settings** for the complete set of categories. Use
 **Date & Time** to change the system time zone. **Appearance** offers six Light and seven Dark palettes with matching wallpaper and glass, as well as effects, solid
 surfaces, and reduced motion under **Accessibility**. Appearance changes apply to the shell, Settings,
 app search, and Console as they run. Files uses the palette at launch.
@@ -76,7 +81,7 @@ microphone mute, display brightness, keyboard backlight, and playback when Linux
 exposes the corresponding keys and devices. Use the laptop's Fn or Fn Lock mode
 to select the printed shortcut functions.
 
-Open **Quick settings → Power** to lock or shut down. **F9** and **Super+L**
+Open **Control Center → Power** to lock or shut down. **F9** and **Super+L**
 also lock the session. Native startup requires a local password and the installed Vantage PAM configuration, and starts at the authenticated lock screen. After 30 seconds on startup (three seconds after a normal lock or ambient wake), the wallpaper dims. While the always-on display is active, press a key or
 left double-click to wake it to the lock screen. The wake key is
 consumed. Enter the password after the field appears. Vantage verifies the password with Debian PAM. Set a Debian
@@ -158,10 +163,16 @@ when space permits. Use **Applications** to pin and unpin apps. Minimize and
 restore use a reversible shrink/fade transition unless reduced motion,
 fullscreen, or another incompatible transition requires an immediate change.
 In the native session, open **Alerts** or press **Super+N** to review
-notifications grouped by app label. Mute suppresses banners for that label
-without deleting history; Unmute all clears these session-only preferences.
-Do Not Disturb hides banners, and the notification center is private while
-locked. App labels are client-supplied, not authenticated identities.
+notifications grouped by app label. A dot beside Alerts marks unread messages.
+Use **Tab** to move through panel controls. On touchpads that provide
+three-finger swipes, hover over the panel and swipe horizontally to change views.
+Use **Mute** to suppress banners and **Hide text** to hide notification text
+for that app during this session. Do Not Disturb hides banners, and Alerts
+stays private while locked. App labels are supplied by notification clients.
+
+Open **Notes** from search to create, find, and export offline notes. Notes
+autosaves text to the current user's data directory. **Export text** saves a
+copy you can open in a text editor.
 
 Use **Ctrl+Alt+Esc** to open the logout confirmation, or **Ctrl+Alt+F1–F12**
 to switch virtual terminals. Console starts in your home directory and supports

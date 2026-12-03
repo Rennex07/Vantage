@@ -13,7 +13,6 @@ use crate::shell::{
     workspaces::WORKSPACE_COUNT,
 };
 
-const TRANSITION: Duration = Duration::from_millis(215);
 const CONTROLS_HEIGHT: i32 = 116;
 pub const CONTROL_SIZE: (i32, i32) = (402, 98);
 
@@ -149,7 +148,7 @@ impl State {
         let duration = if self.appearance.reduce_motion {
             Duration::ZERO
         } else {
-            TRANSITION
+            vantage::ui_motion::OVERVIEW
         };
         self.overview
             .motion

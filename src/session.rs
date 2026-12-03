@@ -131,7 +131,16 @@ impl Server {
 struct PanelMotion {
     visible: Panel,
     motion: Animation,
+    switch: Animation,
 }
+
+type AlertAppearance = (
+    crate::palette::Theme,
+    bool,
+    Option<status::Action>,
+    Option<status::Action>,
+);
+type AlertTexture = (u64, usize, AlertAppearance, GlesTexture);
 
 impl PanelMotion {
     fn amount(&mut self, target: Panel, now: Instant, reduce_motion: bool) -> f64 {
@@ -141,7 +150,7 @@ impl PanelMotion {
         let duration = if reduce_motion {
             Duration::ZERO
         } else {
-            Duration::from_millis(180)
+            status::SWITCH_DURATION
         };
         self.motion
             .retarget(f64::from(target.open()), now, duration, Ease::Out);
@@ -286,7 +295,7 @@ pub struct Scene {
     cursor: Option<GlesTexture>,
     launch_card: GlesPixelProgram,
     notice: Option<(String, &'static str, GlesTexture)>,
-    notification_panel: Option<(u64, usize, crate::palette::Theme, GlesTexture)>,
+    notification_panel: Option<AlertTexture>,
     notification_banner: Option<(u64, crate::palette::Theme, GlesTexture)>,
     dock_menu_texture: Option<DockMenuTexture>,
     label_theme: crate::palette::Theme,
@@ -368,6 +377,7 @@ impl Scene {
                 || state.shell_is_animating()
                 || state.overview_animating()
                 || self.panel_motion.motion.is_animating()
+                || self.panel_motion.switch.is_animating()
                 || self.fullscreen_motion.is_animating()
                 || self.wallpaper.animating(now)
                 || state.unlock_amount(now) > 0.0
@@ -748,7 +758,7 @@ impl Scene {
         let chrome_duration = if state.appearance.reduce_motion {
             Duration::ZERO
         } else {
-            Duration::from_millis(180)
+            vantage::ui_motion::NAVIGATION
         };
         self.fullscreen_motion
             .retarget(f64::from(fullscreen), now, chrome_duration, Ease::Out);
@@ -759,27 +769,42 @@ impl Scene {
         state.update_overview(now, (size.w, size.h).into(), top.size.h);
         let overview = state.overview_amount(now);
         state.notification_hits = Default::default();
-        state
-            .notifications
-            .borrow_mut()
-            .set_private(unlocking > 0.0);
+        {
+            let mut center = state.notifications.borrow_mut();
+            center.set_private(unlocking > 0.0);
+            if unlocking == 0.0 && state.status_panel == Panel::Notifications {
+                center.mark_read();
+            }
+        }
+        let prior_panel = self.panel_motion.visible;
         let panel_amount =
             self.panel_motion
                 .amount(state.status_panel, now, state.appearance.reduce_motion);
-        let mut panel_bounds = if self.panel_motion.visible == Panel::Notifications {
-            let center = state.notifications.borrow();
-            let page = state.notification_page.min(center.pages() - 1);
-            status::panel_bounds_for_size(
-                size,
-                top,
-                notification_ui::panel_size(
-                    center.visible(page).next().is_none(),
-                    center.any_muted(),
-                ),
-            )
+        let swipe = state
+            .panel_swipe
+            .as_ref()
+            .filter(|_| state.status_panel.is_center());
+        let switch = swipe.map_or(
+            f64::from(self.panel_motion.visible == Panel::Notifications),
+            status::Swipe::mix,
+        );
+        let settle = state.panel_settle.take();
+        let duration = if state.appearance.reduce_motion
+            || !prior_panel.is_center()
+            || !self.panel_motion.visible.is_center()
+            || swipe.is_some()
+        {
+            Duration::ZERO
         } else {
-            status::panel_bounds(size, top, self.panel_motion.visible)
+            settle.unwrap_or(status::SWITCH_DURATION)
         };
+        self.panel_motion
+            .switch
+            .retarget(switch, now, duration, Ease::Smooth);
+        self.panel_motion.switch.finish_frame(now);
+        let mix = self.panel_motion.switch.value(now);
+        state.panel_mix = mix;
+        let mut panel_bounds = status::panel_bounds(size, top, self.panel_motion.visible);
         panel_bounds.loc.y -= ((1.0 - panel_amount) * 8.0).round() as i32;
         state.status_hits = Some((
             if fullscreen {
@@ -793,7 +818,8 @@ impl Scene {
         let solid = state.appearance.reduce_transparency
             || state.appearance.effects == Effects::Reduced
             || self.glass_failed
-            || self.glass.is_none();
+            || self.glass.is_none()
+            || fullscreen;
         let mut status_view = status::View {
             theme: state.appearance.theme,
             solid,
@@ -801,15 +827,21 @@ impl Scene {
             controls: state.control_snapshot.clone(),
             brightness: state.display_brightness,
             slider_preview: state.status_slider,
+            slider_pending: state
+                .pending_sliders
+                .map(|pending| pending.map(|(value, _)| value)),
             tray_request: state.tray_request,
             tray_path: state.tray_path.clone(),
             tray_page: state.tray_page,
             panel: state.status_panel,
             workspace: state.workspaces.active,
             hovered: state.status_hovered,
+            focused: state.status_focus,
             overview: state.overview_open(),
             native: state.native_session,
             notifications: state.notifications_available && unlocking == 0.0,
+            unread: state.notifications.borrow().unread(),
+            quiet: state.notifications.borrow().quiet(),
             error: state.status_error,
         };
         let theme = state.appearance.theme;
@@ -853,11 +885,7 @@ impl Scene {
         } else {
             None
         };
-        if panel_amount > 0.0
-            && !solid
-            && !fullscreen
-            && self.panel_motion.visible != Panel::Notifications
-        {
+        if panel_amount > 0.0 && !solid {
             windows.glass.insert(
                 0,
                 FrostedWindow {
@@ -911,46 +939,76 @@ impl Scene {
                     .clone(),
             )
         };
-        let (panel, banner) = {
+        let (panel, alerts, banner) = {
             let center = state.notifications.borrow();
             let revision = center.revision();
-            let panel = if panel_amount <= 0.0 {
-                None
-            } else if self.panel_motion.visible == Panel::Notifications {
-                if unlocking > 0.0 {
-                    None
-                } else {
-                    let pages = center.pages();
-                    let page = state.notification_page.min(pages - 1);
-                    state.notification_page = page;
-                    state.notification_hits.rows = center
-                        .visible(page)
-                        .map(|entry| (entry.id, entry.actions.len(), !entry.app.is_empty()))
-                        .collect();
-                    state.notification_hits.any_muted = center.any_muted();
-                    state.notification_hits.revision = revision;
-                    state.notification_hits.page = page;
-                    state.notification_hits.pages = pages;
+            let center_panel = self.panel_motion.visible.is_center();
+            let alerts = if unlocking == 0.0
+                && panel_amount > 0.0
+                && center_panel
+                && (mix > 0.0 || state.status_panel == Panel::Notifications)
+            {
+                let pages = center.pages();
+                let page = state.notification_page.min(pages - 1);
+                state.notification_page = page;
+                state.notification_hits.rows = center
+                    .visible(page)
+                    .map(|entry| {
+                        let actions = if center.preview_hidden(&entry.app) {
+                            0
+                        } else {
+                            entry.actions.len()
+                        };
+                        (entry.id, actions, !entry.app.is_empty())
+                    })
+                    .collect();
+                state.notification_hits.any_muted = center.any_muted();
+                state.notification_hits.revision = revision;
+                state.notification_hits.page = page;
+                state.notification_hits.pages = pages;
+                if mix > 0.0 {
+                    let focus = state.status_panel == Panel::Notifications;
+                    let appearance = (
+                        theme,
+                        status_view.solid,
+                        state.status_focus.filter(|_| focus),
+                        state.status_hovered.filter(|_| focus),
+                    );
                     if self.notification_panel.as_ref().is_none_or(
-                        |(old, old_page, old_theme, _)| {
-                            (*old, *old_page, *old_theme) != (revision, page, theme)
+                        |(old, old_page, old_appearance, _)| {
+                            (*old, *old_page, *old_appearance) != (revision, page, appearance)
                         },
                     ) {
                         self.notification_panel = Some((
                             revision,
                             page,
-                            theme,
-                            notification_ui::panel(renderer, theme, &center, page)?,
+                            appearance,
+                            notification_ui::panel(renderer, appearance, &center, page)?,
                         ));
                     }
                     self.notification_panel
                         .as_ref()
                         .map(|(_, _, _, texture)| texture.clone())
+                } else {
+                    None
                 }
             } else {
+                None
+            };
+            let panel = if panel_amount > 0.0 && (!center_panel || mix < 1.0) {
                 let mut panel_view = status_view.clone();
-                panel_view.panel = self.panel_motion.visible;
+                panel_view.panel = if center_panel {
+                    Panel::Settings
+                } else {
+                    self.panel_motion.visible
+                };
+                if center_panel && state.status_panel != Panel::Settings {
+                    panel_view.focused = None;
+                    panel_view.hovered = None;
+                }
                 Some(self.status.panel(renderer, &panel_view)?.clone())
+            } else {
+                None
             };
             let banner = if panel_amount == 0.0
                 && !fullscreen
@@ -966,7 +1024,12 @@ impl Scene {
                     self.notification_banner = Some((
                         revision,
                         theme,
-                        notification_ui::banner(renderer, theme, entry)?,
+                        notification_ui::banner(
+                            renderer,
+                            theme,
+                            entry,
+                            center.preview_hidden(&entry.app),
+                        )?,
                     ));
                 }
                 self.notification_banner
@@ -976,7 +1039,7 @@ impl Scene {
                 self.notification_banner = None;
                 None
             };
-            (panel, banner)
+            (panel, alerts, banner)
         };
         let pointer = state.pointer_location().to_i32_round();
         if fullscreen || unlocking > 0.0 || overview > 0.0 {
@@ -1224,12 +1287,25 @@ impl Scene {
             }
         }
         if let Some(panel) = panel {
+            let mut position = panel_bounds;
+            position.loc.x -= (mix * 20.0).round() as i32;
             draw_texture_with_opacity(
                 &mut frame,
                 &panel,
+                position,
                 panel_bounds,
-                bounds,
-                panel_amount as f32,
+                (panel_amount * (1.0 - mix)) as f32,
+            )?;
+        }
+        if let Some(alerts) = alerts {
+            let mut position = panel_bounds;
+            position.loc.x += ((1.0 - mix) * 20.0).round() as i32;
+            draw_texture_with_opacity(
+                &mut frame,
+                &alerts,
+                position,
+                panel_bounds,
+                (panel_amount * mix) as f32,
             )?;
         }
         if let Some(banner) = banner {

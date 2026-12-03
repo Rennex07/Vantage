@@ -77,8 +77,13 @@ pub struct State {
     pub notice: Option<(String, &'static str, Instant)>,
     pub status_panel: Panel,
     pub status_hovered: Option<Action>,
+    pub status_focus: Option<Action>,
+    pub panel_swipe: Option<status::Swipe>,
+    pub panel_mix: f64,
+    pub panel_settle: Option<Duration>,
     status_pressed: Option<Action>,
     pub status_slider: Option<(status::SliderKind, u8)>,
+    pub pending_sliders: [Option<(u8, Instant)>; 2],
     pub tray_request: Option<u64>,
     tray_sequence: u64,
     pub tray_path: Vec<i32>,
@@ -188,8 +193,13 @@ impl State {
             notice: None,
             status_panel: Panel::Closed,
             status_hovered: None,
+            status_focus: None,
+            panel_swipe: None,
+            panel_mix: 0.0,
+            panel_settle: None,
             status_pressed: None,
             status_slider: None,
+            pending_sliders: [None; 2],
             tray_request: None,
             tray_sequence: 0,
             tray_path: Vec::new(),
@@ -418,7 +428,16 @@ impl State {
                     let next = self.tray_page.checked_add_signed(isize::from(delta))?;
                     (next * status::TRAY_PAGE_SIZE < entries.len()).then_some(action)
                 }
-                Action::Notifications if !self.notifications_available => None,
+                Action::Notifications | Action::NotificationQuiet
+                    if !self.notifications_available =>
+                {
+                    None
+                }
+                Action::System(crate::system_controls::Action::BatterySaver)
+                    if self.control_snapshot.battery_saver.is_none() =>
+                {
+                    None
+                }
                 other => Some(other),
             }
         })
@@ -440,7 +459,6 @@ impl State {
             && self.control_snapshot != snapshot
         {
             self.control_snapshot = snapshot;
-            self.status_pressed = None;
             if let Some(request) = self.tray_request {
                 if matches!(&self.control_snapshot.tray_menu,Some(crate::system_controls::TrayMenuState::Unavailable {request_id}) if *request_id == request)
                 {
@@ -466,6 +484,28 @@ impl State {
         }
         let timeout = crate::preferences::idle_lock_minutes();
         let now = Instant::now();
+        for (kind, current, failed) in [
+            (
+                status::SliderKind::Brightness,
+                self.control_snapshot.backlight,
+                self.control_snapshot.backlight_error,
+            ),
+            (
+                status::SliderKind::Volume,
+                self.control_snapshot.volume,
+                self.control_snapshot.volume_error,
+            ),
+        ] {
+            let pending = &mut self.pending_sliders[kind.index()];
+            if pending.is_some_and(|(value, sent)| {
+                let elapsed = now.saturating_duration_since(sent);
+                elapsed >= Duration::from_secs(2)
+                    || (elapsed >= Duration::from_millis(150) && (failed || current == Some(value)))
+            }) {
+                *pending = None;
+                self.redraw |= self.status_panel.has_sliders();
+            }
+        }
         if timeout != self.idle_lock_minutes {
             self.idle_lock_minutes = timeout;
             self.last_activity = now;
@@ -543,6 +583,7 @@ impl State {
         }
         self.dock_menu = None;
         self.status_slider = None;
+        self.panel_swipe = None;
         self.output.set_preferred(mode);
         self.output
             .change_current_state(Some(mode), None, None, None);

@@ -34,6 +34,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return desktop::launch_pinned(id.to_str().ok_or("Invalid desktop entry ID")?);
     }
+    if backend.as_deref() == Some(std::ffi::OsStr::new("--settings-page")) {
+        let id = arguments.next().ok_or("Missing Settings page")?;
+        if arguments.next().is_some() {
+            return Err("Expected one Settings page".into());
+        }
+        let page = id
+            .to_str()
+            .and_then(desktop::settings_page)
+            .ok_or("Unknown Settings page")?;
+        std::process::exit(i32::from(desktop::run_settings(page).get()));
+    }
     if arguments.next().is_some() {
         return Err("Usage: vantage [--nested | --tty]".into());
     }
@@ -60,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::process::exit(i32::from(desktop::run_settings("bluetooth").get()))
         }
         Some("--apps") => std::process::exit(i32::from(desktop::run_launcher().get())),
+        Some("--notes") => std::process::exit(i32::from(desktop::run_notes().get())),
         Some("--settings") => {
             std::process::exit(i32::from(desktop::run_settings("appearance").get()))
         }

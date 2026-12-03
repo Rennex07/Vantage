@@ -246,6 +246,8 @@ impl State {
             self.toggle_overview();
         }
         self.status_panel = Panel::Closed;
+        self.status_focus = None;
+        self.panel_swipe = None;
         self.close_tray_menu();
         self.dock_pressed = None;
         self.status_slider = None;

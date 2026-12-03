@@ -161,6 +161,7 @@ impl State {
             self.redraw |= self.dock_pressed.take().is_some();
             self.status_pressed = None;
             self.status_slider = None;
+            self.redraw |= self.panel_swipe.take().is_some();
             if self.status_panel == Panel::TrayMenu {
                 self.status_panel = Panel::Closed;
                 self.close_tray_menu();
@@ -305,6 +306,28 @@ impl State {
             }
             InputEvent::GestureSwipeBegin { event } => {
                 self.overview_pinch.cancel();
+                self.panel_swipe = None;
+                if event.fingers() == 3
+                    && self.host_focused
+                    && !pointer.is_grabbed()
+                    && self.status_panel.is_center()
+                    && self.notifications_available
+                    && !self.appearance.reduce_motion
+                    && self.status_slider.is_none()
+                    && let Some((_, popup)) = self.status_hits
+                    && popup
+                        .to_f64()
+                        .to_logical(1.0)
+                        .contains(self.pointer_location())
+                {
+                    self.panel_swipe = Some(status::Swipe::new(
+                        self.panel_mix,
+                        popup.size.w,
+                        Instant::now(),
+                    ));
+                    self.workspace_swipe.cancel();
+                    return;
+                }
                 self.workspace_swipe.begin(
                     event.fingers(),
                     self.host_focused
@@ -317,10 +340,30 @@ impl State {
                 );
             }
             InputEvent::GestureSwipeUpdate { event } => {
-                self.workspace_swipe
-                    .update(event.delta_x(), event.delta_y());
+                if let Some(swipe) = &mut self.panel_swipe {
+                    swipe.update(event.delta_x(), event.delta_y(), Instant::now());
+                    self.redraw = true;
+                } else {
+                    self.workspace_swipe
+                        .update(event.delta_x(), event.delta_y());
+                }
             }
             InputEvent::GestureSwipeEnd { event } => {
+                if let Some(swipe) = self.panel_swipe.take() {
+                    let (next, duration) = swipe.end(
+                        self.status_panel,
+                        event.cancelled() || !self.host_focused,
+                        Instant::now(),
+                    );
+                    if next != self.status_panel {
+                        self.status_panel = next;
+                        self.notification_page = 0;
+                        self.status_focus = None;
+                    }
+                    self.panel_settle = Some(duration);
+                    self.redraw = true;
+                    return;
+                }
                 let cancel = event.cancelled()
                     || !self.host_focused
                     || pointer.is_grabbed()
@@ -414,6 +457,15 @@ impl State {
                                 && symbol == keysyms::KEY_n
                             {
                                 data.apply_status_action(Action::Notifications, &open_tool);
+                                data.focus_status();
+                                true
+                            } else if modifiers.logo
+                                && !modifiers.ctrl
+                                && !modifiers.alt
+                                && symbol == keysyms::KEY_c
+                            {
+                                data.apply_status_action(Action::Toggle, &open_tool);
+                                data.focus_status();
                                 true
                             } else if modifiers.logo
                                 && !modifiers.ctrl
@@ -421,6 +473,12 @@ impl State {
                                 && matches!(symbol, keysyms::KEY_s | keysyms::KEY_space)
                             {
                                 data.apply_status_action(Action::Launch(Tool::Apps), &open_tool);
+                                true
+                            } else if !modifiers.logo
+                                && !modifiers.ctrl
+                                && !modifiers.alt
+                                && data.status_key(symbol, modifiers.shift, &open_tool)
+                            {
                                 true
                             } else if data.overview.open && !(modifiers.ctrl && modifiers.alt) {
                                 match symbol {
@@ -470,6 +528,8 @@ impl State {
                             && key.modified_sym().raw() == keysyms::KEY_Escape
                         {
                             data.status_panel = Panel::Closed;
+                            data.status_focus = None;
+                            data.panel_swipe = None;
                             data.redraw = true;
                             data.intercepted_keys.insert(code.raw());
                             return FilterResult::Intercept(None);
@@ -600,7 +660,7 @@ impl State {
                     if event.state() == ButtonState::Released
                         && let Some((kind, _)) = self.status_slider.take()
                     {
-                        if self.status_panel == Panel::Controls
+                        if self.status_panel.has_sliders()
                             && let Some((_, popup)) = self.status_hits
                         {
                             let value = status::slider_value(
@@ -659,6 +719,9 @@ impl State {
                         }
                     }
                     if event.state() == ButtonState::Pressed && !pointer.is_grabbed() {
+                        if self.status_focus.take().is_some() {
+                            self.redraw = true;
+                        }
                         if let Some(action) = self.status_action_at(location) {
                             if let Action::Slider(kind) = action {
                                 if (kind != SliderKind::Volume
@@ -873,10 +936,9 @@ impl State {
     fn apply_slider(&mut self, kind: SliderKind, value: u8) {
         use crate::system_controls::Action as Sys;
         let command = match kind {
-            SliderKind::Brightness if self.control_snapshot.backlight.is_some() => Sys::Backlight(
-                (i16::from(value) - i16::from(self.control_snapshot.backlight.unwrap_or(value)))
-                    as i8,
-            ),
+            SliderKind::Brightness if self.control_snapshot.backlight.is_some() => {
+                Sys::SetBacklight(value)
+            }
             SliderKind::Brightness => {
                 if crate::preferences::set_brightness(value).is_ok() {
                     self.display_brightness = value;
@@ -886,26 +948,149 @@ impl State {
                 return;
             }
             SliderKind::Volume => {
-                let Some(current) = self.control_snapshot.volume else {
+                if self.control_snapshot.volume.is_none() {
                     return;
-                };
-                Sys::Volume((i16::from(value) - i16::from(current)) as i8)
+                }
+                Sys::SetVolume(value)
             }
         };
-        if matches!(command, Sys::Backlight(0) | Sys::Volume(0)) {
-            return;
-        }
-        if !self
+        if self
             .controls
             .as_ref()
             .is_some_and(|controls| controls.send(command))
         {
+            self.pending_sliders[kind.index()] = Some((value, Instant::now()));
+        } else {
             self.show_notice("System controls".into(), "Control unavailable or busy.");
         }
     }
 
+    fn status_actions(&self) -> Vec<Action> {
+        match self.status_panel {
+            Panel::Settings => status::control_rows(self.native_session)
+                .filter(|&action| {
+                    status::control_action_available(
+                        action,
+                        self.native_session,
+                        self.notifications_available,
+                    ) && (action != Action::Slider(SliderKind::Volume)
+                        || self.control_snapshot.volume.is_some())
+                        && (action != Action::System(SystemAction::BatterySaver)
+                            || self.control_snapshot.battery_saver.is_some())
+                })
+                .chain(
+                    self.notifications_available
+                        .then_some(Action::Notifications),
+                )
+                .collect(),
+            Panel::Notifications => self.notification_hits.actions().collect(),
+            Panel::Power => vec![Action::Lock, Action::Shutdown, Action::Cancel],
+            Panel::Shutdown => vec![Action::Shutdown, Action::Cancel],
+            Panel::Logout => vec![Action::Logout, Action::Cancel],
+            Panel::Controls => {
+                let mut actions = vec![Action::Slider(SliderKind::Brightness)];
+                if self.control_snapshot.volume.is_some() {
+                    actions.extend([
+                        Action::Slider(SliderKind::Volume),
+                        Action::System(SystemAction::Mute),
+                    ]);
+                }
+                if self.control_snapshot.player.is_some() {
+                    actions.extend([
+                        Action::System(SystemAction::Previous),
+                        Action::System(SystemAction::PlayPause),
+                        Action::System(SystemAction::Next),
+                    ]);
+                }
+                actions.extend([Action::Tray, Action::QuickBack]);
+                actions
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn focus_status(&mut self) {
+        self.status_focus = if self.status_panel == Panel::Notifications {
+            Some(Action::NotificationQuiet)
+        } else {
+            self.status_actions().first().copied()
+        };
+        self.redraw = true;
+    }
+
+    fn status_key(
+        &mut self,
+        key: u32,
+        shift: bool,
+        open: impl FnOnce(Tool) -> io::Result<()>,
+    ) -> bool {
+        if !self.status_panel.open() {
+            return false;
+        }
+        match key {
+            keysyms::KEY_Left | keysyms::KEY_Right => {
+                if let Some(Action::Slider(kind)) = self.status_focus {
+                    let hardware = self.control_snapshot.backlight;
+                    let (current, minimum) = match kind {
+                        SliderKind::Volume => (self.control_snapshot.volume, 0),
+                        SliderKind::Brightness => (
+                            Some(hardware.unwrap_or(self.display_brightness)),
+                            if hardware.is_some() { 5 } else { 35 },
+                        ),
+                    };
+                    if let Some(value) = self.pending_sliders[kind.index()]
+                        .map(|(value, _)| value)
+                        .or(current)
+                    {
+                        let step = if key == keysyms::KEY_Left { -5 } else { 5 };
+                        self.apply_slider(
+                            kind,
+                            value.saturating_add_signed(step).clamp(minimum, 100),
+                        );
+                        self.redraw = true;
+                    }
+                    return true;
+                }
+                return false;
+            }
+            keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab | keysyms::KEY_Up | keysyms::KEY_Down => {
+                let actions = self.status_actions();
+                let backwards = key == keysyms::KEY_Up
+                    || key == keysyms::KEY_ISO_Left_Tab
+                    || (shift && key == keysyms::KEY_Tab);
+                let index = actions
+                    .iter()
+                    .position(|&action| Some(action) == self.status_focus);
+                self.status_focus = if backwards {
+                    index
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| actions.get(i))
+                        .or(actions.last())
+                } else {
+                    index.and_then(|i| actions.get(i + 1)).or(actions.first())
+                }
+                .copied();
+                self.redraw = true;
+                return !actions.is_empty();
+            }
+            keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_space => {
+                if let Some(action) = self.status_focus {
+                    let before = self.status_panel;
+                    self.apply_status_action(action, open);
+                    if self.status_panel != before {
+                        self.focus_status();
+                    }
+                    return true;
+                }
+            }
+            _ => (),
+        }
+        false
+    }
+
     fn apply_status_action(&mut self, action: Action, open: impl FnOnce(Tool) -> io::Result<()>) {
         self.status_error = None;
+        let previous_panel = self.status_panel;
         match action {
             Action::Notifications
                 if self.notifications_available && !self.notifications_private(Instant::now()) =>
@@ -935,6 +1120,12 @@ impl State {
                     center.toggle_app(id);
                 }
             }
+            Action::NotificationPreview(id, revision) => {
+                let mut center = self.notifications.borrow_mut();
+                if center.revision() == revision {
+                    center.toggle_preview(id);
+                }
+            }
             Action::NotificationUnmuteAll => self.notifications.borrow_mut().unmute_all(),
             Action::NotificationInvoke(id, index, revision) => {
                 let mut center = self.notifications.borrow_mut();
@@ -944,6 +1135,7 @@ impl State {
             }
             Action::Notifications => (),
             Action::Controls => self.status_panel = Panel::Controls,
+            Action::ControlsFromAlerts => self.status_panel = Panel::Settings,
             Action::Tray => self.status_panel = Panel::Tray,
             Action::QuickBack => self.status_panel = Panel::Settings,
             Action::Slider(_) => (),
@@ -993,7 +1185,10 @@ impl State {
                 }
             }
             Action::Toggle => {
-                self.status_panel = if self.status_panel.open() {
+                if self.overview.open {
+                    self.toggle_overview();
+                }
+                self.status_panel = if self.status_panel == Panel::Settings {
                     Panel::Closed
                 } else {
                     Panel::Settings
@@ -1038,6 +1233,11 @@ impl State {
                     Panel::Power
                 };
             }
+        }
+        if self.status_panel != previous_panel {
+            self.status_focus = None;
+            self.status_slider = None;
+            self.panel_swipe = None;
         }
         self.redraw = true;
     }

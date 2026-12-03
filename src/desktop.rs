@@ -1,8 +1,10 @@
 use std::{
+    cell::{Cell, RefCell},
     env,
     ffi::OsStr,
     io,
     process::{Child, Command},
+    rc::Rc,
     thread,
 };
 
@@ -13,6 +15,7 @@ use crate::{
     preferences::{self, DockPin, SETTINGS_APP_ID},
 };
 
+mod notes;
 mod settings;
 pub mod x11;
 
@@ -136,6 +139,143 @@ pub fn run_settings(page: &'static str) -> glib::ExitCode {
     app.run_with_args(&["vantage-settings"])
 }
 
+pub fn run_notes() -> glib::ExitCode {
+    notes::run()
+}
+
+pub fn settings_page(id: &str) -> Option<&'static str> {
+    settings::page_id(id)
+}
+
+struct LauncherEntry {
+    id: Option<String>,
+    app: Option<gio::AppInfo>,
+    page: Option<&'static str>,
+    title: String,
+    terms: String,
+    icon: Option<gio::Icon>,
+}
+
+fn launcher_entries() -> Vec<LauncherEntry> {
+    let executable = env::current_exe().ok();
+    let mut apps: Vec<_> = gio::AppInfo::all()
+        .into_iter()
+        .filter(|app| {
+            app.should_show() && !app.id().is_some_and(|id| id == "vantage-current.desktop")
+        })
+        .map(|app| (app.id().map(|id| id.to_string()), app))
+        .collect();
+    if let Some(executable) = &executable
+        && let Ok(app) = gio::AppInfo::create_from_commandline(
+            format!(
+                "{} --settings",
+                glib::shell_quote(executable).to_string_lossy()
+            ),
+            Some("Settings"),
+            gio::AppInfoCreateFlags::NONE,
+        )
+    {
+        apps.push((Some(SETTINGS_APP_ID.to_owned()), app));
+    }
+    let mut entries: Vec<_> = apps
+        .into_iter()
+        .map(|(id, app)| {
+            let title = app_name(&app).to_string();
+            let terms = format!(
+                "{} {}",
+                app.display_name(),
+                id.as_deref().unwrap_or_default()
+            );
+            let icon = if id.as_deref() == Some(SETTINGS_APP_ID) {
+                Some(gio::ThemedIcon::new("emblem-system-symbolic").upcast())
+            } else {
+                app.icon()
+            };
+            LauncherEntry {
+                id,
+                app: Some(app),
+                page: None,
+                title,
+                terms: terms.to_lowercase(),
+                icon,
+            }
+        })
+        .collect();
+    entries.extend(
+        settings::PAGES
+            .iter()
+            .map(|&(id, title, icon, terms)| LauncherEntry {
+                id: None,
+                app: None,
+                page: Some(id),
+                title: title.into(),
+                terms: format!("settings {terms}"),
+                icon: Some(gio::ThemedIcon::new(icon).upcast()),
+            }),
+    );
+    for pin in preferences::dock_pins() {
+        if !entries
+            .iter()
+            .any(|entry| entry.id.as_deref() == Some(&pin.id))
+        {
+            entries.push(LauncherEntry {
+                title: pin.id.trim_end_matches(".desktop").into(),
+                terms: pin.id.to_lowercase(),
+                id: Some(pin.id),
+                app: None,
+                page: None,
+                icon: None,
+            });
+        }
+    }
+    entries
+}
+
+fn search_rank(title: &str, terms: &str, query: &str) -> Option<u8> {
+    let title = title.to_lowercase();
+    if query.is_empty() || title == query {
+        Some(0)
+    } else if title.starts_with(query) {
+        Some(1)
+    } else if query.split_whitespace().all(|word| title.contains(word)) {
+        Some(2)
+    } else if query
+        .split_whitespace()
+        .all(|word| title.contains(word) || terms.contains(word))
+    {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn launcher_search_ranks_titles_above_settings_keywords() {
+    assert_eq!(
+        search_rank("Sound", "settings audio output", "sound"),
+        Some(0)
+    );
+    assert_eq!(
+        search_rank("Sound", "settings audio output", "sou"),
+        Some(1)
+    );
+    assert_eq!(
+        search_rank("Sound", "settings audio output", "audio output"),
+        Some(3)
+    );
+    assert_eq!(
+        search_rank("Sound", "settings audio output", "ethernet"),
+        None
+    );
+    assert_eq!(settings_page("sound"), Some("sound"));
+    assert_eq!(settings_page("missing"), None);
+}
+
+fn launcher_index(row: &gtk::ListBoxRow) -> usize {
+    row.widget_name().parse().expect("launcher row index")
+}
+
 fn show_launcher(app: &gtk::Application) {
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search apps and settings")
@@ -171,56 +311,183 @@ fn show_launcher(app: &gtk::Application) {
         .default_height(460)
         .child(&body)
         .build();
-    install_style(&window);
+    install_style(&window, true);
 
-    let mut apps: Vec<_> = gio::AppInfo::all()
-        .into_iter()
-        .filter(|app| {
-            app.should_show() && !app.id().is_some_and(|id| id == "vantage-current.desktop")
-        })
-        .map(|app| (app.id().map(|id| id.to_string()), Some(app)))
-        .collect();
-    if let Ok(executable) = env::current_exe()
-        && let Ok(settings) = gio::AppInfo::create_from_commandline(
-            format!(
-                "{} --settings",
-                glib::shell_quote(executable).to_string_lossy()
-            ),
-            Some("Settings"),
-            gio::AppInfoCreateFlags::NONE,
-        )
-    {
-        apps.push((Some(SETTINGS_APP_ID.into()), Some(settings)));
-    }
-    let pins = preferences::dock_pins();
-    for pin in &pins {
-        if !apps.iter().any(|(id, _)| id.as_deref() == Some(&pin.id)) {
-            apps.push((Some(pin.id.clone()), None));
+    let entries = Rc::new(RefCell::new(Vec::<LauncherEntry>::new()));
+    let query = Rc::new(RefCell::new(String::new()));
+    list.set_filter_func({
+        let entries = entries.clone();
+        let query = query.clone();
+        move |row| {
+            let entries = entries.borrow();
+            let entry = &entries[launcher_index(row)];
+            search_rank(&entry.title, &entry.terms, &query.borrow()).is_some()
         }
-    }
-    let title_for = |(id, app): &(Option<String>, Option<gio::AppInfo>)| {
-        app.as_ref().map_or_else(
-            || {
-                id.as_deref()
-                    .unwrap_or_default()
-                    .trim_end_matches(".desktop")
-                    .into()
-            },
-            app_name,
-        )
+    });
+    list.set_sort_func({
+        let entries = entries.clone();
+        let query = query.clone();
+        move |left, right| {
+            let entries = entries.borrow();
+            let key = |row: &gtk::ListBoxRow| {
+                let entry = &entries[launcher_index(row)];
+                let query = query.borrow();
+                (
+                    search_rank(&entry.title, &entry.terms, &query).unwrap_or(u8::MAX),
+                    query.is_empty() && entry.page.is_some(),
+                    entry.title.to_lowercase(),
+                    entry.page.is_some(),
+                )
+            };
+            key(left).cmp(&key(right)).into()
+        }
+    });
+    let select_first = |list: &gtk::ListBox| {
+        let first = (0..)
+            .map_while(|index| list.row_at_index(index))
+            .find(gtk::ListBoxRow::is_child_visible);
+        list.select_row(first.as_ref());
     };
-    apps.sort_by_cached_key(|entry| title_for(entry).to_lowercase());
-    let theme = gtk::IconTheme::for_display(&WidgetExt::display(&window));
-    for entry in &apps {
-        let (id, app) = entry;
-        let name = title_for(entry);
-        let settings = id.as_deref() == Some(SETTINGS_APP_ID);
-        let app_icon = if settings {
-            Some(gio::ThemedIcon::new("emblem-system-symbolic").upcast())
-        } else {
-            app.as_ref().and_then(|app| app.icon())
+    let empty = gtk::Label::new(Some("No apps or settings match your search."));
+    list.set_placeholder(Some(&empty));
+    let refresh = {
+        let entries = entries.clone();
+        let list = list.downgrade();
+        let error = error.downgrade();
+        move || {
+            let (Some(list), Some(error)) = (list.upgrade(), error.upgrade()) else {
+                return;
+            };
+            while let Some(row) = list.row_at_index(0) {
+                list.remove(&row);
+            }
+            entries.replace(launcher_entries());
+            populate_launcher(&list, &error, &entries.borrow());
+            select_first(&list);
+        }
+    };
+    refresh();
+    let monitor = gio::AppInfoMonitor::get();
+    let handler = Cell::new(Some(monitor.connect_changed(move |_| refresh())));
+    window.connect_destroy(move |_| {
+        if let Some(handler) = handler.take() {
+            monitor.disconnect(handler);
+        }
+    });
+    let search_list = list.downgrade();
+    let search_scroll = scroll.downgrade();
+    search.connect_changed(move |search| {
+        if let Some(list) = search_list.upgrade() {
+            query.replace(search.text().trim().to_lowercase());
+            list.invalidate_filter();
+            list.invalidate_sort();
+            select_first(&list);
+            if let Some(scroll) = search_scroll.upgrade() {
+                scroll.vadjustment().set_value(0.0);
+            }
+        }
+    });
+    let search_list = list.downgrade();
+    search.connect_activate(move |_| {
+        if let Some(list) = search_list.upgrade()
+            && let Some(row) = list.selected_row()
+        {
+            list.emit_by_name::<()>("row-activated", &[&row]);
+        }
+    });
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let keyboard_list = list.downgrade();
+    let keyboard_scroll = scroll.downgrade();
+    let launcher = window.downgrade();
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        use gtk::gdk::{Key, ModifierType};
+        if modifiers.intersects(ModifierType::CONTROL_MASK | ModifierType::ALT_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        if key == Key::Escape {
+            if let Some(window) = launcher.upgrade() {
+                window.close();
+            }
+            return glib::Propagation::Stop;
+        }
+        let step = match key {
+            Key::Down => 1,
+            Key::Up => -1,
+            _ => return glib::Propagation::Proceed,
         };
-        let icon = app_icon.as_ref().map_or_else(
+        if let Some(list) = keyboard_list.upgrade() {
+            let index = list.selected_row().map_or(-1, |row| row.index());
+            let mut next = index + step;
+            while let Some(row) = list.row_at_index(next) {
+                if row.is_child_visible() {
+                    list.select_row(Some(&row));
+                    if let Some(scroll) = keyboard_scroll.upgrade()
+                        && let Some(bounds) = row.compute_bounds(&list)
+                    {
+                        scroll.vadjustment().clamp_page(
+                            f64::from(bounds.y()),
+                            f64::from(bounds.y() + bounds.height()),
+                        );
+                    }
+                    break;
+                }
+                next += step;
+            }
+        }
+        glib::Propagation::Stop
+    });
+    search.add_controller(keys);
+    let launcher = window.downgrade();
+    list.connect_row_activated(move |_, row| {
+        let Some(window) = launcher.upgrade() else {
+            return;
+        };
+        let entries = entries.borrow();
+        let entry = &entries[launcher_index(row)];
+        let result = if let Some(page) = entry.page {
+            spawn_launcher_app(&["--settings-page", page])
+        } else if let Some(app) = &entry.app {
+            if is_files(app) {
+                spawn_launcher_app(&["--files"])
+            } else {
+                let context = WidgetExt::display(&window).app_launch_context();
+                context.unsetenv("GDK_BACKEND");
+                app.launch(&[], Some(&context))
+                    .map_err(|failure| failure.to_string())
+            }
+        } else {
+            Err("This application is no longer available.".into())
+        };
+        match result {
+            Ok(()) => window.close(),
+            Err(failure) => {
+                error.set_label(&format!("Could not open {}. {failure}", entry.title));
+                error.set_visible(true);
+            }
+        }
+    });
+    window.present();
+    search.grab_focus();
+}
+
+fn spawn_launcher_app(args: &[&str]) -> Result<(), String> {
+    env::current_exe()
+        .and_then(|program| Command::new(program).args(args).spawn())
+        .map(|mut child| {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+        })
+        .map_err(|failure| failure.to_string())
+}
+
+fn populate_launcher(list: &gtk::ListBox, error: &gtk::Label, entries: &[LauncherEntry]) {
+    let pins = preferences::dock_pins();
+    let theme = gtk::IconTheme::for_display(&WidgetExt::display(list));
+    for (index, entry) in entries.iter().enumerate() {
+        let name = entry.title.clone();
+        let icon = entry.icon.as_ref().map_or_else(
             || gtk::Image::from_icon_name("application-x-executable"),
             gtk::Image::from_gicon,
         );
@@ -238,10 +505,19 @@ fn show_launcher(app: &gtk::Application) {
         row.set_margin_bottom(8);
         row.append(&icon);
         row.append(&title);
-        if let Some(id) = id.as_deref().filter(|id| preferences::valid_dock_id(id)) {
+        if entry.page.is_some() {
+            let detail = gtk::Label::new(Some("Settings"));
+            detail.add_css_class("dim-label");
+            row.append(&detail);
+        }
+        if let Some(id) = entry
+            .id
+            .as_deref()
+            .filter(|id| preferences::valid_dock_id(id))
+        {
             let pin = DockPin {
                 id: id.to_owned(),
-                icon: app_icon.as_ref().and_then(|icon| {
+                icon: entry.icon.as_ref().and_then(|icon| {
                     theme
                         .lookup_by_gicon(
                             icon,
@@ -267,7 +543,7 @@ fn show_launcher(app: &gtk::Application) {
             };
             set_label(&button, pins.iter().any(|entry| entry.id == id));
             let error = error.clone();
-            let installed = app.is_some();
+            let installed = entry.app.is_some();
             button.connect_clicked(move |button| {
                 let pinned = button.label().as_deref() == Some("Unpin");
                 if !pinned && !installed {
@@ -288,92 +564,11 @@ fn show_launcher(app: &gtk::Application) {
             });
             row.append(&button);
         }
-        list.append(&row);
+        let item = gtk::ListBoxRow::new();
+        item.set_widget_name(&index.to_string());
+        item.set_child(Some(&row));
+        list.append(&item);
     }
-    let search_for_filter = search.downgrade();
-    let names: Vec<_> = apps
-        .iter()
-        .map(|entry| {
-            let (id, app) = entry;
-            let name = title_for(entry);
-            app.as_ref().map_or_else(
-                || name.to_lowercase(),
-                |app| {
-                    format!(
-                        "{name} {} {}",
-                        app.display_name(),
-                        id.as_deref().unwrap_or_default()
-                    )
-                    .to_lowercase()
-                },
-            )
-        })
-        .collect();
-    list.set_filter_func(move |row| {
-        search_for_filter.upgrade().is_some_and(|search| {
-            names[row.index() as usize].contains(&search.text().trim().to_lowercase())
-        })
-    });
-    let search_list = list.downgrade();
-    search.connect_search_changed(move |_| {
-        if let Some(list) = search_list.upgrade() {
-            list.invalidate_filter();
-            let first = (0..)
-                .map_while(|index| list.row_at_index(index))
-                .find(|row| row.is_child_visible());
-            list.select_row(first.as_ref());
-        }
-    });
-    let search_list = list.downgrade();
-    search.connect_activate(move |_| {
-        if let Some(list) = search_list.upgrade()
-            && let Some(row) = list.selected_row()
-        {
-            list.emit_by_name::<()>("row-activated", &[&row]);
-        }
-    });
-    let launcher = window.downgrade();
-    search.connect_stop_search(move |_| {
-        if let Some(window) = launcher.upgrade() {
-            window.close();
-        }
-    });
-    let launcher = window.downgrade();
-    list.connect_row_activated(move |_, row| {
-        let Some(window) = launcher.upgrade() else {
-            return;
-        };
-        let (_, Some(app)) = &apps[row.index() as usize] else {
-            error.set_label("This application is no longer available.");
-            error.set_visible(true);
-            return;
-        };
-        let context = WidgetExt::display(&window).app_launch_context();
-        context.unsetenv("GDK_BACKEND");
-        let result = if is_files(app) {
-            env::current_exe()
-                .and_then(|program| Command::new(program).arg("--files").spawn())
-                .map(|mut child| {
-                    thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                })
-                .map_err(|failure| failure.to_string())
-        } else {
-            app.launch(&[], Some(&context))
-                .map_err(|failure| failure.to_string())
-        };
-        match result {
-            Ok(()) => window.close(),
-            Err(failure) => {
-                error.set_label(&format!("Could not open {}. {failure}", app_name(app)));
-                error.set_visible(true);
-            }
-        }
-    });
-    list.select_row(list.row_at_index(0).as_ref());
-    window.present();
-    search.grab_focus();
 }
 
 pub fn launch_pinned(id: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -398,12 +593,14 @@ fn app_name(app: &gio::AppInfo) -> glib::GString {
     }
 }
 
-fn install_style(window: &gtk::ApplicationWindow) {
+fn install_style(window: &gtk::ApplicationWindow, allow_glass: bool) {
     let display = WidgetExt::display(window);
     let style = gtk::CssProvider::new();
-    window.add_css_class("vantage-backdrop");
+    if allow_glass {
+        window.add_css_class("vantage-backdrop");
+    }
     let mut current = preferences::appearance();
-    let mut glass = use_backdrop(current);
+    let mut glass = allow_glass && use_backdrop(current);
     apply_style(&style, current, glass);
     gtk::style_context_add_provider_for_display(
         &display,
@@ -415,7 +612,7 @@ fn install_style(window: &gtk::ApplicationWindow) {
         gtk::style_context_remove_provider_for_display(&cleanup_display, &cleanup_style)
     });
     crate::console::watch_appearance(window, move |next| {
-        let next_glass = use_backdrop(next);
+        let next_glass = allow_glass && use_backdrop(next);
         if current != next || glass != next_glass {
             current = next;
             glass = next_glass;
@@ -460,14 +657,19 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     let muted = hex(colors.muted);
     let accent = hex(colors.accent);
     let warning = hex(colors.warning);
-    let duration = if appearance.reduce_motion { 0 } else { 120 };
+    let duration = if appearance.reduce_motion {
+        0
+    } else {
+        vantage::ui_motion::CONTROL_FEEDBACK_MS
+    };
     // The compositor already tints the blurred backdrop. A second nearly
     // opaque fill here hides the material, even when the blur pass succeeds.
     let backdrop = if glass {
         format!(
             "window.vantage-backdrop:not(.fullscreen) {{ background: transparent; }}
              window.vantage-backdrop:not(.fullscreen) .settings-navigation,
-             window.vantage-backdrop:not(.fullscreen) .boxed-list {{
+             window.vantage-backdrop:not(.fullscreen) .boxed-list,
+             window.vantage-backdrop:not(.fullscreen) .settings-section {{
                  background: alpha({surface}, 0.43);
              }}"
         )
@@ -499,6 +701,10 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
          }}
          checkbutton:focus-visible check {{ outline: 2px solid {accent}; outline-offset: 2px; }}
          .settings-row {{ padding: 10px 12px; }}
+         .settings-section {{
+             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.14);
+             border-radius: 10px; padding: 14px;
+         }}
          .settings-navigation {{
              background: {surface}; padding: 12px; border-right: 1px solid alpha({text}, 0.16);
          }}

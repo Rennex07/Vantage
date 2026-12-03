@@ -284,7 +284,7 @@ impl State {
             .iter_mut()
             .find(|(other, _)| other == window)
         {
-            track.retarget(target, now, Duration::from_millis(180), Ease::Out);
+            track.retarget(target, now, vantage::ui_motion::NAVIGATION, Ease::Out);
         } else {
             if let Some(anchor) = self
                 .dock_target(window)
@@ -294,7 +294,7 @@ impl State {
             }
             let mut track = Animation::default();
             track.retarget(1.0 - target, now, Duration::ZERO, Ease::Out);
-            track.retarget(target, now, Duration::from_millis(180), Ease::Out);
+            track.retarget(target, now, vantage::ui_motion::NAVIGATION, Ease::Out);
             self.minimize_motion.push((window.clone(), track));
         }
     }

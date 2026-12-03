@@ -17,11 +17,74 @@ mod date_time;
 const SIDEBAR_BREAKPOINT: i32 = 820;
 const MAX_PAGE_WIDTH: i32 = 840;
 
+pub(super) const PAGES: [(&str, &str, &str, &str); 9] = [
+    (
+        "appearance",
+        "Appearance",
+        "preferences-desktop-theme-symbolic",
+        "theme colors wallpaper glass effects",
+    ),
+    (
+        "display",
+        "Display",
+        "video-display-symbolic",
+        "brightness resolution refresh screen",
+    ),
+    (
+        "sound",
+        "Sound",
+        "audio-volume-high-symbolic",
+        "audio output mixer volume mute",
+    ),
+    (
+        "network",
+        "Network",
+        "network-wireless-symbolic",
+        "wifi wi-fi ethernet internet",
+    ),
+    (
+        "bluetooth",
+        "Bluetooth",
+        "bluetooth-active-symbolic",
+        "devices pair wireless",
+    ),
+    (
+        "lock",
+        "Lock Screen",
+        "system-lock-screen-symbolic",
+        "aod always-on display clock wake oled burn-in pixel shift",
+    ),
+    (
+        "power",
+        "Power",
+        "battery-symbolic",
+        "battery charge idle auto lock backlight power",
+    ),
+    (
+        "accessibility",
+        "Accessibility",
+        "preferences-desktop-accessibility-symbolic",
+        "motion animation transparency contrast",
+    ),
+    (
+        "date-time",
+        "Date & Time",
+        "preferences-system-time-symbolic",
+        "clock timezone time zone region",
+    ),
+];
+
+pub(super) fn page_id(id: &str) -> Option<&'static str> {
+    PAGES.iter().find(|page| page.0 == id).map(|page| page.0)
+}
+
 pub(super) fn show(app: &gtk::Application, initial_page: &str) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_icon_theme_name(Some("Adwaita"));
     }
-    let pages = gtk::Stack::builder().transition_duration(180).build();
+    let pages = gtk::Stack::builder()
+        .transition_duration(vantage::ui_motion::NAVIGATION_MS)
+        .build();
     let title = gtk::Label::builder()
         .label("Vantage Settings")
         .css_classes(["title", "heading"])
@@ -33,8 +96,8 @@ pub(super) fn show(app: &gtk::Application, initial_page: &str) {
         .build();
     let category_menu = gtk::Popover::new();
     let menu_button = gtk::MenuButton::builder()
-        .icon_name("open-menu-symbolic")
-        .tooltip_text("Settings categories")
+        .label("Categories")
+        .tooltip_text("Back to Settings categories")
         .popover(&category_menu)
         .primary(true)
         .visible(false)
@@ -48,6 +111,7 @@ pub(super) fn show(app: &gtk::Application, initial_page: &str) {
     navigation.set_width_request(244);
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search settings")
+        .search_delay(0)
         .build();
     let categories = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
@@ -61,6 +125,19 @@ pub(super) fn show(app: &gtk::Application, initial_page: &str) {
         .build();
     navigation.append(&search);
     navigation.append(&category_scroll);
+    category_menu.connect_map({
+        let button = menu_button.downgrade();
+        let navigation = navigation.downgrade();
+        move |menu| {
+            if let (Some(button), Some(navigation)) = (button.upgrade(), navigation.upgrade()) {
+                let (_, width, _, _) = navigation.measure(gtk::Orientation::Horizontal, -1);
+                // The popover is centered on a button at the window's leading edge.
+                // Keep its full content inside the window, including the popover inset.
+                let offset = (width + 24 - button.width()).max(0) / 2;
+                menu.set_offset(offset, 0);
+            }
+        }
+    });
 
     let page_area = gtk::Overlay::builder().hexpand(true).build();
     page_area.add_overlay(&pages);
@@ -137,73 +214,20 @@ pub(super) fn show(app: &gtk::Application, initial_page: &str) {
             });
         }
     });
-    let entries = [
-        (
-            "appearance",
-            "Appearance",
-            "preferences-desktop-theme-symbolic",
-            "theme colors wallpaper glass effects",
-            appearance::page(),
-        ),
-        (
-            "display",
-            "Display",
-            "video-display-symbolic",
-            "brightness resolution refresh screen",
-            display_page(&window),
-        ),
-        (
-            "sound",
-            "Sound",
-            "audio-volume-high-symbolic",
-            "audio output mixer volume mute",
-            Sound::page(),
-        ),
-        (
-            "network",
-            "Network",
-            "network-wireless-symbolic",
-            "wifi wi-fi ethernet internet",
-            connectivity::page(false),
-        ),
-        (
-            "bluetooth",
-            "Bluetooth",
-            "bluetooth-active-symbolic",
-            "devices pair wireless",
-            connectivity::page(true),
-        ),
-        (
-            "lock",
-            "Lock Screen",
-            "system-lock-screen-symbolic",
-            "aod always-on display clock wake oled burn-in pixel shift",
-            appearance::lock_page(&window),
-        ),
-        (
-            "power",
-            "Power",
-            "battery-symbolic",
-            "battery charge idle auto lock backlight power",
-            power_page(),
-        ),
-        (
-            "accessibility",
-            "Accessibility",
-            "preferences-desktop-accessibility-symbolic",
-            "motion animation transparency contrast",
-            appearance::accessibility_page(),
-        ),
-        (
-            "date-time",
-            "Date & Time",
-            "preferences-system-time-symbolic",
-            "clock timezone time zone region",
-            date_time::page(),
-        ),
-    ];
     let mut keywords = Vec::new();
-    for (id, title, icon, terms, widget) in entries {
+    for (id, title, icon, terms) in PAGES {
+        let widget = match id {
+            "appearance" => appearance::page(),
+            "display" => display_page(&window),
+            "sound" => Sound::page(),
+            "network" => connectivity::page(false),
+            "bluetooth" => connectivity::page(true),
+            "lock" => appearance::lock_page(&window),
+            "power" => power_page(),
+            "accessibility" => appearance::accessibility_page(),
+            "date-time" => date_time::page(),
+            _ => unreachable!("settings catalog contains an unknown page"),
+        };
         let row = gtk::ListBoxRow::new();
         row.set_widget_name(id);
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -243,12 +267,51 @@ pub(super) fn show(app: &gtk::Application, initial_page: &str) {
     });
     categories.connect_row_activated({
         let category_menu = category_menu.downgrade();
+        let pages = pages.downgrade();
         move |_, _| {
             if let Some(menu) = category_menu.upgrade() {
                 menu.popdown();
             }
+            if let Some(pages) = pages.upgrade() {
+                pages.child_focus(gtk::DirectionType::TabForward);
+            }
         }
     });
+    search.connect_activate({
+        let categories = categories.downgrade();
+        move |_| {
+            if let Some(list) = categories.upgrade()
+                && let Some(row) = list.selected_row().filter(|row| row.is_child_visible())
+            {
+                list.emit_by_name::<()>("row-activated", &[&row]);
+            }
+        }
+    });
+    let shortcuts = gtk::ShortcutController::new();
+    shortcuts.set_scope(gtk::ShortcutScope::Managed);
+    shortcuts.add_shortcut(gtk::Shortcut::new(
+        Some(gtk::KeyvalTrigger::new(
+            gdk::Key::f,
+            gdk::ModifierType::CONTROL_MASK,
+        )),
+        Some(gtk::CallbackAction::new({
+            let search = search.downgrade();
+            let menu = category_menu.downgrade();
+            let menu_button = menu_button.downgrade();
+            move |_, _| {
+                if let (Some(search), Some(menu), Some(button)) =
+                    (search.upgrade(), menu.upgrade(), menu_button.upgrade())
+                {
+                    if button.get_visible() {
+                        menu.popup();
+                    }
+                    search.grab_focus();
+                }
+                glib::Propagation::Stop
+            }
+        })),
+    ));
+    window.add_controller(shortcuts);
     search.connect_search_changed({
         let categories = categories.clone();
         let pages = pages.clone();
@@ -274,7 +337,7 @@ pub(super) fn show(app: &gtk::Application, initial_page: &str) {
         .map_while(|i| categories.row_at_index(i))
         .find(|row| row.widget_name().as_str() == initial_page);
     categories.select_row(initial.as_ref());
-    super::install_style(&window);
+    super::install_style(&window, true);
     window.present();
 }
 
@@ -298,6 +361,16 @@ fn page(title: &str) -> gtk::Box {
     heading.add_css_class("title-1");
     page.append(&heading);
     page
+}
+
+fn section(parent: &gtk::Box, title: &str) -> gtk::Box {
+    let heading = label(title);
+    heading.add_css_class("title-4");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.add_css_class("settings-section");
+    content.append(&heading);
+    parent.append(&content);
+    content
 }
 
 fn label(text: &str) -> gtk::Label {
@@ -369,9 +442,7 @@ fn power_page() -> gtk::Box {
         }
         glib::ControlFlow::Continue
     });
-    let heading = label("Automatically lock after inactivity");
-    heading.add_css_class("title-2");
-    page.append(&heading);
+    let inactivity = section(&page, "Automatically lock after inactivity");
     let timeout = gtk::DropDown::from_strings(&[
         "Never",
         "1 minute",
@@ -398,9 +469,11 @@ fn power_page() -> gtk::Box {
             set_error(&issue, failure.as_deref());
         }
     });
-    page.append(&timeout);
-    page.append(&label("Native sessions only. Requires a working local password and Vantage PAM configuration. This locks the session; it does not suspend the computer or power off the display."));
-    page.append(&error);
+    inactivity.append(&timeout);
+    inactivity.append(&label(
+        "Requires a native Vantage session and a working local password.",
+    ));
+    inactivity.append(&error);
     page
 }
 
@@ -420,17 +493,15 @@ fn display_page(window: &gtk::ApplicationWindow) -> gtk::Box {
     });
     page.append(&details);
     append_display_modes(&page);
-    let brightness_label = label("Desktop brightness");
+    let brightness = section(&page, "Desktop brightness");
     let control = slider(35.0);
-    brightness_label.set_mnemonic_widget(Some(&control));
     control.update_property(&[gtk::accessible::Property::Label("Desktop brightness")]);
     control.set_value(f64::from(crate::preferences::brightness()));
-    let description =
-        label("Dims the desktop in software. Your monitor's backlight uses its own controls.");
+    let description = label("Dims the desktop in software.");
     description.add_css_class("dim-label");
     let error = error_label();
     let error_ref = error.clone();
-    control.connect_value_changed(move |control| {
+    let change = control.connect_value_changed(move |control| {
         let failure = crate::preferences::set_brightness(control.value().round() as u8).err();
         set_error(
             &error_ref,
@@ -439,10 +510,24 @@ fn display_page(window: &gtk::ApplicationWindow) -> gtk::Box {
                 .as_deref(),
         );
     });
-    page.append(&brightness_label);
-    page.append(&control);
-    page.append(&description);
-    page.append(&error);
+    let brightness_ref = control.downgrade();
+    glib::timeout_add_local(Duration::from_millis(350), move || {
+        let Some(control) = brightness_ref.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if control.is_mapped() {
+            let current = f64::from(crate::preferences::brightness());
+            if control.value() != current {
+                control.block_signal(&change);
+                control.set_value(current);
+                control.unblock_signal(&change);
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    brightness.append(&control);
+    brightness.append(&description);
+    brightness.append(&error);
     page
 }
 
@@ -484,8 +569,8 @@ fn append_display_modes(page: &gtk::Box) {
     {
         choices.set_selected(index as u32);
     }
-    page.append(&label("Resolution and refresh rate"));
-    page.append(&choices);
+    let resolution = section(page, "Resolution and refresh rate");
+    resolution.append(&choices);
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let apply = gtk::Button::with_label("Preview");
     let keep = gtk::Button::with_label("Keep");
@@ -494,31 +579,34 @@ fn append_display_modes(page: &gtk::Box) {
     revert.set_sensitive(false);
     let notice =
         label("Changes last only for this session. Unconfirmed previews revert after 15 seconds.");
+    let error = error_label();
     let displayed_modes = Rc::new(RefCell::new(modes));
     let selected_modes = displayed_modes.clone();
     let selected = choices.clone();
-    let feedback = notice.clone();
+    let feedback = error.clone();
     apply.connect_clicked(move |_| {
-        if let Some(mode) = selected_modes.borrow().get(selected.selected() as usize)
-            && let Err(error) =
-                control::request(&format!("preview {} {} {}", mode[0], mode[1], mode[2]))
-        {
-            feedback.set_label(&error.to_string());
+        if let Some(mode) = selected_modes.borrow().get(selected.selected() as usize) {
+            let failure = control::request(&format!("preview {} {} {}", mode[0], mode[1], mode[2]))
+                .err()
+                .map(|error| error.to_string());
+            set_error(&feedback, failure.as_deref());
         }
     });
     for (button, command) in [(&keep, "keep"), (&revert, "revert")] {
-        let feedback = notice.clone();
+        let feedback = error.clone();
         button.connect_clicked(move |_| {
-            if let Err(error) = control::request(command) {
-                feedback.set_label(&error.to_string());
-            }
+            let failure = control::request(command)
+                .err()
+                .map(|error| error.to_string());
+            set_error(&feedback, failure.as_deref());
         });
     }
     buttons.append(&apply);
     buttons.append(&keep);
     buttons.append(&revert);
-    page.append(&buttons);
-    page.append(&notice);
+    resolution.append(&buttons);
+    resolution.append(&notice);
+    resolution.append(&error);
     let refs = (
         apply.downgrade(),
         keep.downgrade(),
@@ -648,6 +736,7 @@ struct Sound {
     volume: gtk::Scale,
     mute: gtk::CheckButton,
     error: gtk::Label,
+    pending: gtk::Label,
     sinks: RefCell<Vec<Sink>>,
     updating: Cell<bool>,
     busy: Cell<bool>,
@@ -663,11 +752,15 @@ impl Sound {
         let refresh = gtk::Button::with_label("Refresh devices");
         refresh.add_css_class("refresh");
         let error = error_label();
+        let pending = label("");
+        pending.add_css_class("dim-label");
+        pending.set_visible(false);
         let panel = Rc::new(Self {
             outputs,
             volume,
             mute,
             error,
+            pending,
             sinks: RefCell::default(),
             updating: Cell::new(false),
             busy: Cell::new(false),
@@ -679,11 +772,12 @@ impl Sound {
         panel
             .volume
             .update_property(&[gtk::accessible::Property::Label("Volume")]);
-        page.append(&label("Output device"));
-        page.append(&panel.outputs);
-        page.append(&label("Volume"));
-        page.append(&panel.volume);
-        page.append(&panel.mute);
+        let output_group = section(&page, "Output device");
+        output_group.append(&panel.outputs);
+        output_group.append(&panel.pending);
+        let volume_group = section(&page, "Volume");
+        volume_group.append(&panel.volume);
+        volume_group.append(&panel.mute);
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         footer.append(&refresh);
         footer.append(&tool_button(
@@ -793,6 +887,8 @@ impl Sound {
             return;
         }
         self.enable_controls(false);
+        self.pending.set_label("Checking audio outputs…");
+        self.pending.set_visible(true);
         let panel = self.clone();
         glib::spawn_future_local(async move {
             panel.reload().await;
@@ -824,6 +920,7 @@ impl Sound {
         }
         self.updating.set(false);
         self.busy.set(false);
+        self.pending.set_visible(false);
     }
 
     fn run_change(self: &Rc<Self>, args: Vec<String>, reload: bool) {
@@ -832,6 +929,8 @@ impl Sound {
                 return;
             }
             self.enable_controls(false);
+            self.pending.set_label("Switching audio output…");
+            self.pending.set_visible(true);
         }
         let panel = self.clone();
         glib::spawn_future_local(async move {

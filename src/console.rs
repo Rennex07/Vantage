@@ -231,7 +231,11 @@ pub(super) fn app_chrome_css(colors: Palette, reduce_motion: bool) -> String {
         colors.accent,
     ]
     .map(hex);
-    let duration = if reduce_motion { 0 } else { 120 };
+    let duration = if reduce_motion {
+        0
+    } else {
+        vantage::ui_motion::CONTROL_FEEDBACK_MS
+    };
     format!(
         "window {{ font-family: Roboto, sans-serif; font-size: 12pt; }}
          headerbar, headerbar:backdrop {{

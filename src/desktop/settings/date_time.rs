@@ -2,7 +2,7 @@ use std::{cell::RefCell, ffi::OsStr, rc::Rc};
 
 use vte4::gtk::{self, gio, glib, prelude::*};
 
-use super::{error_label, label, set_error};
+use super::{error_label, label, section, set_error};
 
 pub(super) fn page() -> gtk::Box {
     let content = super::page("Date & Time");
@@ -25,21 +25,19 @@ pub(super) fn page() -> gtk::Box {
     apply.set_halign(gtk::Align::Start);
     apply.set_sensitive(false);
     let error = error_label();
-    content.append(&current);
-    content.append(&description);
-    content.append(&label("Time zone"));
-    content.append(&zones);
-    content.append(&apply);
-    content.append(&error);
-    let clock_heading = label("Clock appearance");
-    clock_heading.add_css_class("title-2");
-    content.append(&clock_heading);
+    let time_zone = section(&content, "Time zone");
+    time_zone.append(&current);
+    time_zone.append(&description);
+    time_zone.append(&zones);
+    time_zone.append(&apply);
+    time_zone.append(&error);
+    let clock = section(&content, "Clock appearance");
     let prefs = crate::preferences::appearance();
     let format = gtk::DropDown::from_strings(&["24-hour", "12-hour (AM/PM)"]);
     format.set_selected(u32::from(prefs.clock_12_hour));
     format.update_property(&[gtk::accessible::Property::Label("Clock format")]);
-    content.append(&label("Time format"));
-    content.append(&format);
+    clock.append(&label("Time format"));
+    clock.append(&format);
     let clock_error = error_label();
     format.connect_selected_notify({
         let error = clock_error.clone();
@@ -77,9 +75,9 @@ pub(super) fn page() -> gtk::Box {
                     .as_deref(),
             );
         });
-        content.append(&toggle);
+        clock.append(&toggle);
     }
-    content.append(&clock_error);
+    clock.append(&clock_error);
 
     let active = Rc::new(RefCell::new(String::new()));
     zones.connect_selected_item_notify({
@@ -106,6 +104,7 @@ pub(super) fn page() -> gtk::Box {
             set_error(&error, None);
             apply.set_sensitive(false);
             zones.set_sensitive(false);
+            current.set_label("Applying time zone…");
             let (zones, current, error, active) = (
                 zones.clone(),
                 current.clone(),
@@ -118,7 +117,10 @@ pub(super) fn page() -> gtk::Box {
                         current.set_label(&format!("Current time zone: {zone}"));
                         active.replace(zone.into());
                     }
-                    Err(reason) => set_error(&error, Some(&reason)),
+                    Err(reason) => {
+                        current.set_label(&format!("Current time zone: {}", active.borrow()));
+                        set_error(&error, Some(&reason));
+                    }
                 }
                 zones.set_sensitive(true);
                 apply.set_sensitive(

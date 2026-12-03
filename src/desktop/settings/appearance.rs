@@ -1,6 +1,6 @@
 use vte4::gtk::{self, gdk, glib, prelude::*};
 
-use super::{error_label, label, set_error};
+use super::{error_label, label, section, set_error};
 use crate::palette::{DARK_COLORS, LIGHT_COLORS, Mode, Theme};
 use crate::preferences::{self, Aod, Effects};
 
@@ -45,17 +45,12 @@ pub(super) fn page() -> gtk::Box {
             }
         }
     });
-    let colors = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    let color_heading = label("Color mode");
-    color_heading.add_css_class("title-4");
-    color_heading.set_mnemonic_widget(Some(&mode));
-    colors.append(&color_heading);
+    let colors = section(&content, "Color mode");
     colors.append(&mode);
     let palette_heading = label("Color palette");
     palette_heading.add_css_class("heading");
     colors.append(&palette_heading);
     colors.append(&palettes);
-    content.append(&colors);
     effects.connect_selected_notify({
         let error = error.clone();
         move |control| {
@@ -74,11 +69,7 @@ pub(super) fn page() -> gtk::Box {
             save(value, &error);
         }
     });
-    let visual_effects = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let effects_heading = label("Effects");
-    effects_heading.add_css_class("title-4");
-    effects_heading.set_mnemonic_widget(Some(&effects));
-    visual_effects.append(&effects_heading);
+    let visual_effects = section(&content, "Effects");
     visual_effects.append(&effects);
     let availability = label("");
     availability.add_css_class("dim-label");
@@ -130,7 +121,6 @@ pub(super) fn page() -> gtk::Box {
         update(&effects, &hint);
         glib::ControlFlow::Continue
     });
-    content.append(&visual_effects);
     content.append(&error);
     content
 }
@@ -147,21 +137,32 @@ pub(super) fn accessibility_page() -> gtk::Box {
         let error = error.clone();
         move |control| {
             let mut value = preferences::appearance();
-            value.reduce_transparency = control.is_active();
-            save(value, &error);
+            let previous = value.reduce_transparency;
+            if previous != control.is_active() {
+                value.reduce_transparency = control.is_active();
+                if !save(value, &error) {
+                    control.set_active(previous);
+                }
+            }
         }
     });
     motion.connect_toggled({
         let error = error.clone();
         move |control| {
             let mut value = preferences::appearance();
-            value.reduce_motion = control.is_active();
-            save(value, &error);
+            let previous = value.reduce_motion;
+            if previous != control.is_active() {
+                value.reduce_motion = control.is_active();
+                if !save(value, &error) {
+                    control.set_active(previous);
+                }
+            }
         }
     });
-    content.append(&transparency);
-    content.append(&motion);
-    content.append(&error);
+    let effects = section(&content, "Visual effects");
+    effects.append(&transparency);
+    effects.append(&motion);
+    effects.append(&error);
     content
 }
 
@@ -170,9 +171,7 @@ pub(super) fn lock_page(parent: &gtk::ApplicationWindow) -> gtk::Box {
     let content = super::page("Lock Screen");
     let error = error_label();
     let current = preferences::appearance();
-    let title = label("Always-on display");
-    title.add_css_class("title-2");
-    content.append(&title);
+    let ambient = section(&content, "Always-on display");
     let aod = gtk::DropDown::from_strings(&["Off", "Clock only", "Full-screen wallpaper"]);
     aod.update_property(&[gtk::accessible::Property::Label("Always-on display")]);
     aod.set_selected(match current.aod {
@@ -192,10 +191,10 @@ pub(super) fn lock_page(parent: &gtk::ApplicationWindow) -> gtk::Box {
             save(value, &error);
         }
     });
-    content.append(&aod);
+    ambient.append(&aod);
     let description = label("Choose what stays visible after the lock screen dims.");
     description.add_css_class("dim-label");
-    content.append(&description);
+    ambient.append(&description);
     let pixel_shift = gtk::CheckButton::with_label("OLED pixel shifting");
     pixel_shift.set_active(current.aod_pixel_shift);
     pixel_shift.set_sensitive(current.aod != Aod::Off);
@@ -217,13 +216,13 @@ pub(super) fn lock_page(parent: &gtk::ApplicationWindow) -> gtk::Box {
         let pixel_shift = pixel_shift.clone();
         move |control| pixel_shift.set_sensitive(control.selected() != 0)
     });
-    content.append(&pixel_shift);
+    ambient.append(&pixel_shift);
     let pixel_hint = label(
         "Alternates half the clock pixels and one quarter of the date pixels without moving the text. Helps distribute OLED wear but cannot prevent all burn-in.",
     );
     pixel_hint.set_wrap(true);
     pixel_hint.add_css_class("dim-label");
-    content.append(&pixel_hint);
+    ambient.append(&pixel_hint);
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     for (title, wallpaper) in [("Classic", false), ("Wallpaper", true)] {
         let button = gtk::Button::with_label(title);
@@ -237,8 +236,8 @@ pub(super) fn lock_page(parent: &gtk::ApplicationWindow) -> gtk::Box {
         });
         buttons.append(&button);
     }
-    content.append(&buttons);
-    content.append(&error);
+    ambient.append(&buttons);
+    ambient.append(&error);
     content
 }
 

@@ -11,30 +11,37 @@ use crate::{
     palette::{Palette, Theme},
 };
 
-use super::{status::Action, theme};
+use super::{
+    status::{self, Action},
+    theme,
+};
 
-pub const SIZE: (i32, i32) = (342, 360);
+pub const SIZE: (i32, i32) = (status::PANEL_WIDTH, status::CENTER_HEIGHT);
 pub const BANNER_SIZE: (i32, i32) = (342, 88);
-const EMPTY_HEIGHT: i32 = 146;
+type Rect = (f64, f64, f64, f64);
+const FIRST_ROW: f64 = 86.0;
+const ROW_HEIGHT: f64 = 79.0;
+const SWITCH: Rect = (224.0, 8.0, 106.0, 31.0);
+const QUIET: Rect = (12.0, 45.0, 194.0, 32.0);
+const CLEAR: Rect = (212.0, 45.0, 118.0, 32.0);
+const NEWER: Rect = (12.0, 412.0, 78.0, 30.0);
+const OLDER: Rect = (252.0, 412.0, 78.0, 30.0);
+const UNMUTE: Rect = (100.0, 412.0, 142.0, 30.0);
 
-pub fn panel_size(empty: bool, any_muted: bool) -> (i32, i32) {
-    (
-        SIZE.0,
-        if empty && !any_muted {
-            EMPTY_HEIGHT
-        } else {
-            SIZE.1
-        },
-    )
+fn row_buttons(y: f64, actions: usize) -> [Rect; 5] {
+    [
+        (296.0, y + 4.0, 30.0, 29.0),
+        (232.0, y + 4.0, 60.0, 29.0),
+        (154.0, y + 4.0, 74.0, 29.0),
+        (
+            18.0,
+            y + 46.0,
+            if actions == 1 { 306.0 } else { 149.0 },
+            25.0,
+        ),
+        (175.0, y + 46.0, 149.0, 25.0),
+    ]
 }
-
-const FIRST_ROW: f64 = 61.0;
-const ROW_HEIGHT: f64 = 64.0;
-const QUIET: (f64, f64, f64, f64) = (138.0, 13.0, 116.0, 32.0);
-const CLEAR: (f64, f64, f64, f64) = (262.0, 13.0, 65.0, 32.0);
-const NEWER: (f64, f64, f64, f64) = (16.0, 322.0, 72.0, 26.0);
-const OLDER: (f64, f64, f64, f64) = (254.0, 322.0, 72.0, 26.0);
-const UNMUTE: (f64, f64, f64, f64) = (100.0, 322.0, 142.0, 26.0);
 
 #[derive(Default)]
 pub struct Hits {
@@ -61,154 +68,184 @@ impl Hits {
             return None;
         }
         let x = (point.x - f64::from(popup.loc.x)) * f64::from(SIZE.0) / f64::from(popup.size.w);
-        let height = panel_size(self.rows.is_empty(), self.any_muted).1;
-        let y = (point.y - f64::from(popup.loc.y)) * f64::from(height) / f64::from(popup.size.h);
-        let contains =
-            |(left, top, w, h)| (left..left + w).contains(&x) && (top..top + h).contains(&y);
-        if contains(QUIET) {
-            return Some(Action::NotificationQuiet);
-        }
-        if contains(CLEAR) {
-            return Some(Action::NotificationClear);
-        }
-        if self.page > 0 && contains(NEWER) {
-            return Some(Action::NotificationPage(-1));
-        }
-        if self.page + 1 < self.pages && contains(OLDER) {
-            return Some(Action::NotificationPage(1));
-        }
-        if self.any_muted && contains(UNMUTE) {
-            return Some(Action::NotificationUnmuteAll);
-        }
-        if y < FIRST_ROW {
-            return None;
-        }
-        let row = ((y - FIRST_ROW) / ROW_HEIGHT) as usize;
-        let (id, actions, can_mute) = *self.rows.get(row)?;
-        let y = y - row as f64 * ROW_HEIGHT - FIRST_ROW;
-        if (296.0..326.0).contains(&x) && (1.0..32.0).contains(&y) {
-            return Some(Action::NotificationDismiss(id));
-        }
-        if can_mute && (232.0..292.0).contains(&x) && (1.0..32.0).contains(&y) {
-            return Some(Action::NotificationMute(id, self.revision));
-        }
-        if (38.0..60.0).contains(&y) && (18.0..292.0).contains(&x) && actions > 0 {
-            let action = usize::from(x >= 156.0 && actions > 1);
-            return Some(Action::NotificationInvoke(id, action, self.revision));
-        }
-        None
+        let y = (point.y - f64::from(popup.loc.y)) * f64::from(SIZE.1) / f64::from(popup.size.h);
+        self.targets()
+            .find(|&(_, (left, top, w, h))| {
+                (left..left + w).contains(&x) && (top..top + h).contains(&y)
+            })
+            .map(|(action, _)| action)
+    }
+
+    pub fn actions(&self) -> impl Iterator<Item = Action> + '_ {
+        self.targets().map(|(action, _)| action)
+    }
+
+    fn targets(&self) -> impl Iterator<Item = (Action, Rect)> + '_ {
+        let header = [
+            Some((Action::ControlsFromAlerts, SWITCH)),
+            Some((Action::NotificationQuiet, QUIET)),
+            (!self.rows.is_empty()).then_some((Action::NotificationClear, CLEAR)),
+        ];
+        let footer = [
+            (self.page > 0).then_some((Action::NotificationPage(-1), NEWER)),
+            self.any_muted
+                .then_some((Action::NotificationUnmuteAll, UNMUTE)),
+            (self.page + 1 < self.pages).then_some((Action::NotificationPage(1), OLDER)),
+        ];
+        header
+            .into_iter()
+            .flatten()
+            .chain(
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(row, &(id, actions, has_app))| {
+                        let rects = row_buttons(FIRST_ROW + row as f64 * ROW_HEIGHT, actions);
+                        [
+                            has_app.then_some((
+                                Action::NotificationPreview(id, self.revision),
+                                rects[2],
+                            )),
+                            has_app
+                                .then_some((Action::NotificationMute(id, self.revision), rects[1])),
+                            Some((Action::NotificationDismiss(id), rects[0])),
+                            (actions > 0).then_some((
+                                Action::NotificationInvoke(id, 0, self.revision),
+                                rects[3],
+                            )),
+                            (actions > 1).then_some((
+                                Action::NotificationInvoke(id, 1, self.revision),
+                                rects[4],
+                            )),
+                        ]
+                        .into_iter()
+                        .flatten()
+                    }),
+            )
+            .chain(footer.into_iter().flatten())
     }
 }
 
 pub fn panel(
     renderer: &mut GlesRenderer,
-    colors: Theme,
+    appearance: (Theme, bool, Option<Action>, Option<Action>),
     center: &Center,
     page: usize,
 ) -> Result<GlesTexture, Box<dyn Error>> {
-    let colors = colors.colors();
+    let (theme, solid, focused, hovered) = appearance;
+    let colors = theme.colors();
     let empty = center.visible(page).next().is_none();
-    let (w, h) = panel_size(empty, center.any_muted());
+    let (w, h) = SIZE;
     theme::texture(renderer, (w * 2, h * 2).into(), |context| {
         context.scale(2.0, 2.0);
         theme::frost_surface(
             context,
             (1.0, 1.0, f64::from(w - 2), f64::from(h - 2)),
-            15.0,
+            22.0,
             colors.base,
             colors.text,
-            0.98,
+            if solid { 1.0 } else { 0.26 },
         )?;
-        theme::font(context, 17.0, FontWeight::Bold);
+        theme::font(context, 19.0, FontWeight::Bold);
         theme::ink(context, colors.text, 1.0);
-        context.move_to(16.0, 34.0);
-        context.show_text("Notifications")?;
-        button(
+        context.move_to(17.0, 29.0);
+        context.show_text("Alerts")?;
+        status::switch_button(
             context,
-            colors,
-            QUIET,
-            if center.quiet() { "DND on" } else { "DND off" },
+            theme,
+            "Control Center",
+            focused == Some(Action::ControlsFromAlerts),
+            hovered == Some(Action::ControlsFromAlerts),
         )?;
-        button(context, colors, CLEAR, "Clear")?;
+        let draw_button = |rect, label: &str, action| {
+            button(context, colors, rect, label)?;
+            if focused == Some(action) {
+                status::focus_ring(context, rect, colors.accent)?;
+            }
+            Ok::<(), CairoError>(())
+        };
+        draw_button(
+            QUIET,
+            if center.quiet() {
+                "Do Not Disturb on"
+            } else {
+                "Do Not Disturb off"
+            },
+            Action::NotificationQuiet,
+        )?;
+        if !empty {
+            draw_button(CLEAR, "Clear all", Action::NotificationClear)?;
+        }
         if empty {
             theme::font(context, 16.0, FontWeight::Bold);
             theme::ink(context, colors.text, 1.0);
             let title = "No notifications";
             context.move_to(
                 (f64::from(w) - context.text_extents(title)?.x_advance()) / 2.0,
-                90.0,
+                250.0,
             );
             context.show_text(title)?;
-            theme::font(context, 13.0, FontWeight::Normal);
-            theme::ink(context, colors.muted, 1.0);
-            let detail = "You're all caught up.";
-            context.move_to(
-                (f64::from(w) - context.text_extents(detail)?.x_advance()) / 2.0,
-                112.0,
-            );
-            context.show_text(detail)?;
         }
         for (row, entry) in center.visible(page).take(VISIBLE_ROWS).enumerate() {
             let y = FIRST_ROW + row as f64 * ROW_HEIGHT;
             theme::rounded(context, (12.0, y, 318.0, ROW_HEIGHT - 4.0), 11.0);
-            theme::ink(context, colors.surface, 1.0);
+            theme::ink(context, colors.surface, if solid { 1.0 } else { 0.88 });
             context.fill()?;
+            let hidden = center.preview_hidden(&entry.app);
             text(
                 context,
                 colors,
-                &entry.summary,
-                (19.0, y + 17.0),
-                205.0,
+                if hidden { &entry.app } else { &entry.summary },
+                (19.0, y + 22.0),
+                if entry.app.is_empty() { 265.0 } else { 130.0 },
                 true,
             )?;
-            let detail = if entry.app.is_empty() {
+            let detail = if hidden {
+                "Preview hidden".into()
+            } else if entry.app.is_empty() {
                 entry.body.clone()
             } else if entry.body.is_empty() {
                 entry.app.clone()
             } else {
                 format!("{} · {}", entry.app, entry.body)
             };
-            text(context, colors, &detail, (19.0, y + 34.0), 302.0, false)?;
-            button(context, colors, (296.0, y + 1.0, 30.0, 30.0), "×")?;
+            text(context, colors, &detail, (19.0, y + 42.0), 302.0, false)?;
+            let rects = row_buttons(y, entry.actions.len());
+            draw_button(rects[0], "×", Action::NotificationDismiss(entry.id))?;
             if !entry.app.is_empty() {
-                button(
-                    context,
-                    colors,
-                    (232.0, y + 1.0, 60.0, 30.0),
+                draw_button(
+                    rects[1],
                     if center.app_muted(&entry.app) {
                         "Unmute"
                     } else {
                         "Mute"
                     },
+                    Action::NotificationMute(entry.id, center.revision()),
+                )?;
+                draw_button(
+                    rects[2],
+                    if hidden { "Show text" } else { "Hide text" },
+                    Action::NotificationPreview(entry.id, center.revision()),
                 )?;
             }
-            for (index, action) in entry.actions.iter().take(2).enumerate() {
-                let x = 18.0 + 138.0 * index as f64;
-                button(
-                    context,
-                    colors,
-                    (
-                        x,
-                        y + 38.0,
-                        if entry.actions.len() == 1 {
-                            274.0
-                        } else {
-                            136.0
-                        },
-                        21.0,
-                    ),
-                    &action.label,
-                )?;
+            if !hidden {
+                for (index, action) in entry.actions.iter().take(2).enumerate() {
+                    draw_button(
+                        rects[3 + index],
+                        action.label.as_str(),
+                        Action::NotificationInvoke(entry.id, index, center.revision()),
+                    )?;
+                }
             }
         }
         if center.any_muted() {
-            button(context, colors, UNMUTE, "Unmute all")?;
+            draw_button(UNMUTE, "Unmute all", Action::NotificationUnmuteAll)?;
         }
         if page > 0 {
-            button(context, colors, NEWER, "Newer")?;
+            draw_button(NEWER, "Newer", Action::NotificationPage(-1))?;
         }
         if page + 1 < center.pages() {
-            button(context, colors, OLDER, "Older")?;
+            draw_button(OLDER, "Older", Action::NotificationPage(1))?;
         }
         Ok(())
     })
@@ -218,6 +255,7 @@ pub fn banner(
     renderer: &mut GlesRenderer,
     colors: Theme,
     entry: &Entry,
+    hide_preview: bool,
 ) -> Result<GlesTexture, Box<dyn Error>> {
     let colors = colors.colors();
     theme::texture(
@@ -234,8 +272,19 @@ pub fn banner(
                 0.98,
             )?;
             text(context, colors, &entry.app, (16.0, 22.0), 306.0, false)?;
-            text(context, colors, &entry.summary, (16.0, 42.0), 306.0, true)?;
-            text(context, colors, &entry.body, (16.0, 61.0), 306.0, false)
+            if hide_preview {
+                text(
+                    context,
+                    colors,
+                    "New notification",
+                    (16.0, 46.0),
+                    306.0,
+                    true,
+                )
+            } else {
+                text(context, colors, &entry.summary, (16.0, 42.0), 306.0, true)?;
+                text(context, colors, &entry.body, (16.0, 61.0), 306.0, false)
+            }
         },
     )
 }
@@ -297,19 +346,29 @@ fn text(
 mod size_tests {
     use super::*;
     #[test]
-    fn empty_center_is_compact_and_header_hits_stay_aligned() {
-        assert_eq!(panel_size(true, false), (342, 146));
-        assert_eq!(panel_size(false, false), SIZE);
-        assert_eq!(panel_size(true, true), SIZE);
-        let hits = Hits::default();
-        let popup = Rectangle::new((100, 50).into(), (684, 292).into());
+    fn alerts_share_control_center_geometry_and_hit_only_visible_actions() {
+        let bar = status::bounds(1280, 1.0);
+        let output = (1280, 720).into();
         assert_eq!(
-            hits.action_at(popup, (100.0 + 2.0 * 180.0, 50.0 + 2.0 * 29.0).into()),
-            Some(Action::NotificationQuiet)
+            status::panel_bounds(output, bar, status::Panel::Settings),
+            status::panel_bounds(output, bar, status::Panel::Notifications)
+        );
+        let mut hits = Hits::default();
+        let popup = Rectangle::new((100, 50).into(), (SIZE.0 * 2, SIZE.1 * 2).into());
+        let point = |x: f64, y: f64| (100.0 + x * 2.0, 50.0 + y * 2.0).into();
+        assert_eq!(
+            hits.action_at(popup, point(270.0, 20.0)),
+            Some(Action::ControlsFromAlerts)
         );
         assert_eq!(
-            hits.action_at(popup, (100.0 + 2.0 * 290.0, 50.0 + 2.0 * 29.0).into()),
-            Some(Action::NotificationClear)
+            hits.action_at(popup, point(180.0, 60.0)),
+            Some(Action::NotificationQuiet)
+        );
+        assert_eq!(hits.action_at(popup, point(270.0, 60.0)), None);
+        hits.rows.push((11, 1, true));
+        assert_eq!(
+            hits.action_at(popup, point(270.0, FIRST_ROW + 54.0)),
+            Some(Action::NotificationInvoke(11, 0, 0))
         );
     }
 }

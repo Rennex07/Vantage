@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Notes
+Comment=Write and organize offline notes
+Exec=vantage --notes
+Icon=accessories-text-editor
+Categories=Utility;
+Terminal=false
+StartupNotify=true

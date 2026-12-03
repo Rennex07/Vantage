@@ -29,7 +29,6 @@ use super::{
     timeline::{Animation, Ease, progress},
 };
 
-const REVEAL: Duration = Duration::from_millis(336);
 const RESERVE: f64 = 86.0;
 const BASE_WIDTH: f64 = 146.0;
 const HEIGHT: f64 = 72.0;
@@ -226,8 +225,9 @@ impl Dock {
     }
 
     pub fn reveal(&self, now: Instant) -> f64 {
-        self.started
-            .map_or(1.0, |start| Ease::Out.sample(progress(now, start, REVEAL)))
+        self.started.map_or(1.0, |start| {
+            Ease::Out.sample(progress(now, start, vantage::ui_motion::DOCK_REVEAL))
+        })
     }
 
     pub fn finish_frame(&mut self, now: Instant) {
@@ -393,7 +393,7 @@ impl Dock {
             let duration = if view.reduce_motion || dragging == Some(slot) {
                 Duration::ZERO
             } else {
-                Duration::from_millis(150)
+                vantage::ui_motion::DOCK_REORDER
             };
             track.0.retarget(center.x, view.now, duration, Ease::Out);
             track.1.retarget(center.y, view.now, duration, Ease::Out);
@@ -585,7 +585,7 @@ mod tests {
             actions: vec![Action::Add; 4],
         };
         let now = Instant::now();
-        let duration = Duration::from_millis(150);
+        let duration = vantage::ui_motion::DOCK_REORDER;
         let normal = hits.anchor_offset(2).y;
         let hovered = normal - 2.0;
         let mut track = Animation::default();

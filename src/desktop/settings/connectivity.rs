@@ -433,15 +433,16 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
     } else {
         "Network & Wi-Fi"
     });
+    let devices = super::section(&content, "Devices");
     let status = label("Loading device information…");
     status.add_css_class("dim-label");
-    content.append(&status);
+    devices.append(&status);
     let error = error_label();
-    content.append(&error);
+    devices.append(&error);
     let refresh = gtk::Button::with_label("Refresh");
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     toolbar.append(&refresh);
-    content.append(&toolbar);
+    devices.append(&toolbar);
     let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
     list.add_css_class("boxed-list");
     content.append(&list);
@@ -478,6 +479,7 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
                 && snapshot == previous
                 && action_error.is_none()
             {
+                status.set_label(&snapshot.status);
                 set_error(&error, None);
                 bar.set_sensitive(true);
                 list.set_sensitive(true);
@@ -505,8 +507,12 @@ pub(super) fn page(bluetooth_page: bool) -> gtk::Box {
                         let b = gtk::Button::with_label(title);
                         let busy = busy.clone();
                         let tx = tx.clone();
+                        let status = status.clone();
                         b.connect_clicked(move |_| {
-                            start(&busy, &tx, bluetooth_page, Some(op.clone()))
+                            if !busy.get() {
+                                status.set_label("Applying change…");
+                                start(&busy, &tx, bluetooth_page, Some(op.clone()));
+                            }
                         });
                         b
                     };
