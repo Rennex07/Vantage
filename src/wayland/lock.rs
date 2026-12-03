@@ -253,6 +253,7 @@ impl State {
         self.status_slider = None;
         self.dock_menu = None;
         self.minimize_motion.clear();
+        self.placement_motion.clear();
         self.minimize_anchors.clear();
         self.dock_menu_press = None;
         self.dock_right_pressed = false;

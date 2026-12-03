@@ -159,6 +159,7 @@ impl State {
         self.dock_pressed = None;
         self.dock_menu = None;
         self.minimize_motion.clear();
+        self.placement_motion.clear();
         self.minimize_anchors.clear();
         self.dragged_window = None;
         self.finish_resize();

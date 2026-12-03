@@ -51,6 +51,8 @@ impl Layout {
 #[derive(Default)]
 struct Geometry {
     layout: Layout,
+    committed_layout: (Layout, bool),
+    committed_size: Size<i32, Logical>,
     restore: Option<Rectangle<i32, Logical>>,
     restore_pending: bool,
     restore_in_place: bool,
@@ -398,13 +400,9 @@ impl State {
         }
     }
 
-    pub(super) fn apply_window_geometry(&mut self, window: &Window) {
-        let Some(top) = window.toplevel() else {
-            return;
-        };
-        let Some((index, _)) = self.find_window(top.wl_surface()) else {
-            return;
-        };
+    pub(super) fn apply_window_geometry(&mut self, window: &Window) -> Option<Size<i32, Logical>> {
+        let top = window.toplevel()?;
+        let (index, _) = self.find_window(top.wl_surface())?;
         let mut placement = geometry(window).borrow_mut();
         let state = top.current_state();
         use xdg_toplevel::State as Xdg;
@@ -417,7 +415,12 @@ impl State {
         } else {
             Layout::Floating
         };
-        let location = if state.states.contains(Xdg::Fullscreen) {
+        let fullscreen = state.states.contains(Xdg::Fullscreen);
+        let previous = std::mem::replace(&mut placement.committed_layout, (committed, fullscreen));
+        let previous_size =
+            std::mem::replace(&mut placement.committed_size, window.geometry().size);
+        let animate = previous != (committed, fullscreen) && !placement.restore_in_place;
+        let location = if fullscreen {
             self.spaces[index]
                 .output_geometry(&self.output)
                 .map(|area| {
@@ -502,9 +505,11 @@ impl State {
                 space.raise_element(&other, false);
             }
         }
+        (animate && !previous_size.is_empty()).then_some(previous_size)
     }
 
     pub(super) fn forget_window_geometry(&mut self, window: &Window) {
+        self.placement_motion.retain(|(other, _)| other != window);
         if self.resizing_window.as_ref() == Some(window) {
             self.resizing_window = None;
         }

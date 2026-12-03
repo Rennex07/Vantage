@@ -13,6 +13,38 @@ const UNFOLD: Duration = Duration::from_millis(330);
 const OTHER_OPENING: Duration = Duration::from_millis(230);
 pub const CLOSE_DURATION: Duration = Duration::from_millis(190);
 
+pub struct WindowPlacement {
+    from: Rectangle<f64, Logical>,
+    start: Instant,
+}
+
+impl WindowPlacement {
+    pub fn new(from: Rectangle<f64, Logical>, now: Instant) -> Self {
+        Self { from, start: now }
+    }
+
+    pub fn active(&self, now: Instant) -> bool {
+        now < self.start + vantage::ui_motion::NAVIGATION
+    }
+
+    pub fn rect(
+        &self,
+        target: Rectangle<f64, Logical>,
+        offset: Point<i32, Logical>,
+        now: Instant,
+    ) -> Rectangle<f64, Logical> {
+        if !self.active(now) {
+            return target;
+        }
+        let phase = Ease::Out.sample(progress(now, self.start, vantage::ui_motion::NAVIGATION));
+        let from = self.from.loc + offset.to_f64();
+        Rectangle::new(
+            from + (target.loc - from).upscale(phase),
+            self.from.size + (target.size - self.from.size).upscale(phase),
+        )
+    }
+}
+
 pub fn closing_pose(rect: Rectangle<f64, Logical>, start: Instant, now: Instant) -> Pose {
     let p = progress(now, start, CLOSE_DURATION);
     let shape = Ease::Smooth.sample(p);
@@ -115,6 +147,24 @@ fn center(rect: Rectangle<f64, Logical>) -> Point<f64, Logical> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_reversal_starts_at_the_visible_rect() {
+        let start = Instant::now();
+        let floating = Rectangle::new((200.0, 110.0).into(), (680.0, 460.0).into());
+        let maximized = Rectangle::new((0.0, 50.0).into(), (1280.0, 650.0).into());
+        let no_offset = (0, 0).into();
+        let forward = WindowPlacement::new(floating, start);
+        assert_eq!(forward.rect(maximized, no_offset, start), floating);
+        let reversal = start + vantage::ui_motion::NAVIGATION / 3;
+        let visible = forward.rect(maximized, no_offset, reversal);
+        assert!(visible.size.w > floating.size.w && visible.size.w < maximized.size.w);
+        let back = WindowPlacement::new(visible, reversal);
+        assert_eq!(back.rect(floating, no_offset, reversal), visible);
+        let settled = reversal + vantage::ui_motion::NAVIGATION;
+        assert!(!back.active(settled));
+        assert_eq!(back.rect(floating, no_offset, settled), floating);
+    }
 
     #[test]
     fn closing_pose_starts_exact_and_fades_without_overshoot() {

@@ -31,7 +31,7 @@ use crate::{
     shell::{
         dock::{Action as DockAction, DockHits},
         launch::{self, App, Exit, Target},
-        motion::{LAUNCH_TIMEOUT, Launch, Opening},
+        motion::{LAUNCH_TIMEOUT, Launch, Opening, WindowPlacement},
         status::{self, Action, Panel, Status},
         workspaces::{WORKSPACE_COUNT, Workspaces},
     },
@@ -63,6 +63,7 @@ pub struct State {
     output: Output,
     spaces: [Space<Window>; WORKSPACE_COUNT],
     opening_windows: Vec<(Window, Opening)>,
+    placement_motion: Vec<(Window, WindowPlacement)>,
     minimize_motion: Vec<(Window, crate::shell::timeline::Animation)>,
     minimize_anchors: Vec<(Window, Point<f64, Logical>)>,
     dragged_window: Option<windows::WindowDrag>,
@@ -179,6 +180,7 @@ impl State {
         let mut state = Self {
             spaces,
             opening_windows: Vec::new(),
+            placement_motion: Vec::new(),
             minimize_motion: Vec::new(),
             minimize_anchors: Vec::new(),
             dragged_window: None,
@@ -540,6 +542,7 @@ impl State {
                 self.workspaces.settle();
                 self.overview.settle();
                 self.opening_windows.clear();
+                self.placement_motion.clear();
                 self.minimize_motion.clear();
                 self.minimize_anchors.clear();
             }
