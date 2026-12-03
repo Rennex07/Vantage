@@ -15,6 +15,7 @@ use crate::{
     preferences::{self, DockPin, SETTINGS_APP_ID},
 };
 
+mod first_run;
 mod notes;
 mod settings;
 pub mod x11;
@@ -27,6 +28,7 @@ pub enum Tool {
     Sound,
     Mixer,
     Settings,
+    FirstRun,
 }
 
 impl Tool {
@@ -36,13 +38,19 @@ impl Tool {
 
     pub fn open_with_x11(self, socket: &OsStr, x11: Option<&x11::X11>) -> io::Result<()> {
         let mut command = match self {
-            Self::Apps | Self::Network | Self::Bluetooth | Self::Settings | Self::Sound => {
+            Self::Apps
+            | Self::Network
+            | Self::Bluetooth
+            | Self::Settings
+            | Self::Sound
+            | Self::FirstRun => {
                 let mut command = Command::new(env::current_exe()?);
                 command.arg(match self {
                     Self::Apps => "--apps",
                     Self::Network => "--network",
                     Self::Bluetooth => "--bluetooth",
                     Self::Sound => "--sound",
+                    Self::FirstRun => "--first-run",
                     _ => "--settings",
                 });
                 command
@@ -141,6 +149,10 @@ pub fn run_settings(page: &'static str) -> glib::ExitCode {
 
 pub fn run_notes() -> glib::ExitCode {
     notes::run()
+}
+
+pub fn run_first_run() -> glib::ExitCode {
+    first_run::run()
 }
 
 pub fn settings_page(id: &str) -> Option<&'static str> {

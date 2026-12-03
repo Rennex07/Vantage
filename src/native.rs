@@ -145,7 +145,8 @@ pub fn run() -> Result<()> {
     )?;
     state.advertise_dmabuf(&kms.renderer);
     state.native_session = true;
-    if !lightdm_authenticated() {
+    let authenticated = lightdm_authenticated();
+    if !authenticated {
         state.start_boot_locker()?;
     }
     state.controls = Some(crate::system_controls::Controls::start());
@@ -200,6 +201,8 @@ pub fn run() -> Result<()> {
         error: None,
     };
     native.publish_display("Choose a supported display mode.");
+    let mut first_run =
+        (authenticated && crate::preferences::first_run_pending()).then(|| server.socket.clone());
     let display_interval = std::time::Duration::from_millis(200);
     handle.insert_source(
         Timer::from_duration(display_interval),
@@ -210,7 +213,7 @@ pub fn run() -> Result<()> {
             TimeoutAction::ToDuration(display_interval)
         },
     )?;
-    handle.insert_source(drm_events, |event, metadata, native| match event {
+    handle.insert_source(drm_events, move |event, metadata, native| match event {
         DrmEvent::VBlank(crtc) if crtc == native.kms.scanout.crtc() && native.pending_flip => {
             native.pending_flip = false;
             match native.kms.scanout.frame_submitted() {
@@ -248,6 +251,12 @@ pub fn run() -> Result<()> {
                     native
                         .metrics
                         .presented(metadata.as_ref().map(|m| m.sequence), flip);
+                    if !native.state.lock_active()
+                        && let Some(socket) = first_run.take()
+                        && let Err(error) = crate::desktop::Tool::FirstRun.open(&socket)
+                    {
+                        eprintln!("Could not open first-run setup: {error}");
+                    }
                 }
                 Ok(None) => native.metrics.cancel_pending(),
                 Err(error) => native.error = Some(error.into()),

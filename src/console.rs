@@ -154,7 +154,10 @@ fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, netwo
         let Some(terminal) = terminal.upgrade() else {
             return;
         };
-        if next.theme != current.theme || next.reduce_motion != current.reduce_motion {
+        if next.theme != current.theme
+            || next.reduce_motion != current.reduce_motion
+            || next.text_size != current.text_size
+        {
             current = next;
             apply_theme(&terminal, &style, current, network);
         }
@@ -218,6 +221,11 @@ pub(super) fn configure_gtk_appearance(appearance: preferences::Appearance) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(appearance.theme.mode == Mode::Dark);
         settings.set_gtk_enable_animations(!appearance.reduce_motion);
+        if appearance.text_size == preferences::TextSize::Default {
+            settings.reset_property("gtk-xft-dpi");
+        } else {
+            settings.set_gtk_xft_dpi(96 * 1024 * appearance.text_size.percent() as i32 / 100);
+        }
     }
 }
 

@@ -48,6 +48,9 @@ sudo install -Dm644 session/pam/vantage-lock /etc/pam.d/vantage-lock
 
 Select **Vantage** at a display manager that supports Wayland sessions, such as
 Debian's LightDM. A normal LightDM sign-in opens the Vantage desktop directly.
+On the first sign-in to a new profile, Vantage offers a skippable setup for
+light or dark appearance, built-in app text size, and Reduce Motion. Change
+those choices later in **Settings → Appearance** and **Settings → Accessibility**.
 Use Vantage's lock command to secure an active desktop. Remove the old
 Vantage preview entry from your previous desktop's autostart if you used it.
 

@@ -24,12 +24,31 @@ pub enum Aod {
     Wallpaper,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TextSize {
+    #[default]
+    Default,
+    Large,
+    ExtraLarge,
+}
+
+impl TextSize {
+    pub fn percent(self) -> u32 {
+        match self {
+            Self::Default => 100,
+            Self::Large => 125,
+            Self::ExtraLarge => 150,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Appearance {
     pub effects: Effects,
     pub theme: Theme,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
+    pub text_size: TextSize,
     pub aod: Aod,
     pub aod_pixel_shift: bool,
     pub clock_12_hour: bool,
@@ -44,6 +63,7 @@ impl Default for Appearance {
             theme: Theme::default(),
             reduce_transparency: false,
             reduce_motion: false,
+            text_size: TextSize::Default,
             aod: Aod::default(),
             aod_pixel_shift: true,
             clock_12_hour: false,
@@ -233,6 +253,16 @@ pub fn appearance_path() -> Option<PathBuf> {
     path("appearance.json")
 }
 
+pub fn first_run_pending() -> bool {
+    path("first-run-complete").is_some_and(|marker| !marker.exists())
+        && appearance_path().is_some_and(|settings| !settings.exists())
+}
+
+pub fn complete_first_run() -> io::Result<()> {
+    let path = path("first-run-complete").ok_or_else(missing_config)?;
+    write_atomic(&path, |file| writeln!(file, "1"))
+}
+
 pub fn appearance() -> Appearance {
     path("appearance.json")
         .and_then(|file| fs::read(file).ok())
@@ -300,6 +330,7 @@ fn set_appearance_at(path: &Path, appearance: Appearance) -> io::Result<()> {
         "light_palette": palette_key(Mode::Light),
         "reduce_transparency": appearance.reduce_transparency,
         "reduce_motion": appearance.reduce_motion,
+        "text_size": appearance.text_size.percent(),
         "aod_pixel_shift": appearance.aod_pixel_shift,
         "clock_12_hour": appearance.clock_12_hour,
         "clock_seconds": appearance.clock_seconds,
@@ -354,6 +385,11 @@ fn parse_appearance(bytes: &[u8]) -> Appearance {
             .as_bool()
             .unwrap_or_default(),
         reduce_motion: settings["reduce_motion"].as_bool().unwrap_or_default(),
+        text_size: match settings["text_size"].as_u64() {
+            Some(125) => TextSize::Large,
+            Some(150) => TextSize::ExtraLarge,
+            _ => TextSize::Default,
+        },
         aod_pixel_shift: settings["aod_pixel_shift"].as_bool().unwrap_or(true),
         clock_12_hour: settings["clock_12_hour"].as_bool().unwrap_or(false),
         clock_seconds: settings["clock_seconds"].as_bool().unwrap_or(false),
@@ -415,10 +451,13 @@ mod tests {
     #[test]
     fn valid_preferences_preserve_independent_settings() {
         assert_eq!(
-            parse_appearance(br#"{"version":1,"effects":"full","reduce_motion":true}"#),
+            parse_appearance(
+                br#"{"version":1,"effects":"full","reduce_motion":true,"text_size":125}"#
+            ),
             Appearance {
                 effects: Effects::Full,
                 reduce_motion: true,
+                text_size: TextSize::Large,
                 ..Appearance::default()
             }
         );
@@ -428,7 +467,7 @@ mod tests {
     fn invalid_fields_fall_back_without_discarding_valid_fields() {
         assert_eq!(
             parse_appearance(
-                br#"{"version":1,"effects":"unknown","reduce_motion":"yes","reduce_transparency":true}"#
+                br#"{"version":1,"effects":"unknown","reduce_motion":"yes","reduce_transparency":true,"text_size":120}"#
             ),
             Appearance {
                 reduce_transparency: true,

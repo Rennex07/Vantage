@@ -10,7 +10,7 @@ use vte4::gtk::{self, gdk, gio, glib, prelude::*};
 
 use super::Tool;
 
-mod appearance;
+pub(super) mod appearance;
 mod connectivity;
 mod date_time;
 
@@ -64,7 +64,7 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 9] = [
         "accessibility",
         "Accessibility",
         "preferences-desktop-accessibility-symbolic",
-        "motion animation transparency contrast",
+        "motion animation transparency contrast app text size",
     ),
     (
         "date-time",
@@ -363,7 +363,7 @@ fn page(title: &str) -> gtk::Box {
     page
 }
 
-fn section(parent: &gtk::Box, title: &str) -> gtk::Box {
+pub(super) fn section(parent: &gtk::Box, title: &str) -> gtk::Box {
     let heading = label(title);
     heading.add_css_class("title-4");
     let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -373,7 +373,7 @@ fn section(parent: &gtk::Box, title: &str) -> gtk::Box {
     content
 }
 
-fn label(text: &str) -> gtk::Label {
+pub(super) fn label(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
         .xalign(0.0)
@@ -382,14 +382,14 @@ fn label(text: &str) -> gtk::Label {
         .build()
 }
 
-fn error_label() -> gtk::Label {
+pub(super) fn error_label() -> gtk::Label {
     let label = label("");
     label.add_css_class("error");
     label.set_visible(false);
     label
 }
 
-fn set_error(label: &gtk::Label, error: Option<&str>) {
+pub(super) fn set_error(label: &gtk::Label, error: Option<&str>) {
     label.set_label(error.unwrap_or_default());
     label.set_visible(error.is_some());
 }

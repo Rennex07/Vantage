@@ -2,7 +2,23 @@ use vte4::gtk::{self, gdk, glib, prelude::*};
 
 use super::{error_label, label, section, set_error};
 use crate::palette::{DARK_COLORS, LIGHT_COLORS, Mode, Theme};
-use crate::preferences::{self, Aod, Effects};
+use crate::preferences::{self, Aod, Effects, TextSize};
+
+pub(in crate::desktop) const TEXT_SIZES: [TextSize; 3] =
+    [TextSize::Default, TextSize::Large, TextSize::ExtraLarge];
+
+pub(in crate::desktop) fn text_size_choices(current: TextSize) -> gtk::DropDown {
+    let choices =
+        gtk::DropDown::from_strings(&["Default (100%)", "Large (125%)", "Extra large (150%)"]);
+    choices.update_property(&[gtk::accessible::Property::Label("App text size")]);
+    choices.set_selected(
+        TEXT_SIZES
+            .iter()
+            .position(|size| *size == current)
+            .unwrap_or(0) as u32,
+    );
+    choices
+}
 
 pub(super) fn page() -> gtk::Box {
     let content = super::page("Appearance");
@@ -163,6 +179,32 @@ pub(super) fn accessibility_page() -> gtk::Box {
     effects.append(&transparency);
     effects.append(&motion);
     effects.append(&error);
+    let text = section(&content, "App text size");
+    let choices = text_size_choices(current.text_size);
+    let text_error = error_label();
+    choices.connect_selected_notify({
+        let text_error = text_error.clone();
+        move |control| {
+            let Some(&size) = TEXT_SIZES.get(control.selected() as usize) else {
+                return;
+            };
+            let mut value = preferences::appearance();
+            if value.text_size != size {
+                let previous = value.text_size;
+                value.text_size = size;
+                if !save(value, &text_error) {
+                    let index = TEXT_SIZES
+                        .iter()
+                        .position(|size| *size == previous)
+                        .unwrap_or(0);
+                    control.set_selected(index as u32);
+                }
+            }
+        }
+    });
+    text.append(&choices);
+    text.append(&label("Adjusts text in built-in Vantage apps."));
+    text.append(&text_error);
     content
 }
 

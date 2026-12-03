@@ -1218,6 +1218,7 @@ impl State {
                             Tool::Sound => "Could not open Sound settings.",
                             Tool::Mixer => "The advanced mixer needs pavucontrol.",
                             Tool::Settings => "Could not open Settings.",
+                            Tool::FirstRun => "Could not open first-run setup.",
                         });
                     }
                 }
