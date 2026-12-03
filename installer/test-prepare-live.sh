@@ -24,6 +24,11 @@ cmp "$root/installer/vantage.list.chroot" "$tmp/build/config/package-lists/vanta
 cmp "$root/installer/50-vantage.conf" "$tmp/build/config/includes.chroot/etc/lightdm/lightdm.conf.d/50-vantage.conf"
 grep -qx 'greeter-session=vantage-greeter' "$tmp/build/config/includes.chroot/etc/lightdm/lightdm.conf.d/50-vantage.conf"
 test -f "$tmp/build/config/hooks/live/0900-enable-timesync.hook.chroot"
+test -x "$tmp/build/config/hooks/live/0950-vantage-splash.hook.chroot"
+cmp "$root/installer/60-vantage-splash.cfg" "$tmp/build/config/includes.chroot/etc/default/grub.d/60-vantage-splash.cfg"
+cmp "$root/session/plymouth/vantage/vantage.plymouth" "$tmp/build/config/includes.chroot/usr/share/vantage/plymouth/vantage/vantage.plymouth"
+cmp "$root/session/plymouth/zz-vantage-plymouth" "$tmp/build/config/includes.chroot/usr/share/vantage/plymouth/zz-vantage-plymouth"
+grep -qx -- 'boot=live components splash' "$tmp/build/lb-arguments"
 test -x "$tmp/build/config/hooks/live/1000-vantage-installer.hook.binary"
 cmp "$root/installer/vantage-greeter.conf" "$tmp/build/config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf"
 for asset in localechooser-country.inc location.templates installer-path.sh installer-time-zone.sh vantage-banner.png vantage-banner-dark.png; do

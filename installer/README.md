@@ -37,8 +37,9 @@ The package installs Vantage under /usr/bin, registers its Wayland session and
 PAM configuration, and resolves linked library dependencies using Debian tools.
 Installing the package alone does not change an existing default session or
 bootloader. The Live image selects Vantage through an image-specific LightDM
-configuration. Boot splash customization is intentionally excluded until its
-package and rollback path are validated.
+configuration and includes the Vantage Plymouth theme. The installed GRUB
+configuration adds Plymouth to normal boot entries. Press Esc during the
+splash to view boot messages or select a recovery entry from GRUB.
 
 ## Installation experience
 

@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+case "${1-}" in
+    prereqs) printf '%s\n' plymouth; exit 0 ;;
+esac
+
+# Debian's Plymouth hook replaces the watermark for two-step themes.
+[ "$(/usr/sbin/plymouth-set-default-theme)" = vantage ] || exit 0
+theme=/usr/share/plymouth/themes/vantage
+install -m 644 "$theme/watermark.png" "$DESTDIR$theme/watermark.png"

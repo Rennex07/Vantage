@@ -23,6 +23,7 @@ do
 done
 
 install -Dm755 "$base/boot-clock.sh" /etc/initramfs-tools/scripts/local-bottom/vantage-boot-clock
+install -Dm755 "$base/zz-vantage-plymouth" /etc/initramfs-tools/hooks/zz-vantage-plymouth
 plymouth-set-default-theme vantage
 update-initramfs -u -k all
 
