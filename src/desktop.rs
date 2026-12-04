@@ -2,7 +2,8 @@ use std::{
     cell::{Cell, RefCell},
     env,
     ffi::OsStr,
-    io,
+    fs, io,
+    path::{Path, PathBuf},
     process::{Child, Command},
     rc::Rc,
     thread,
@@ -147,8 +148,8 @@ pub fn run_settings(page: &'static str) -> glib::ExitCode {
     app.run_with_args(&["vantage-settings"])
 }
 
-pub fn run_notes() -> glib::ExitCode {
-    notes::run()
+pub fn run_notes(note: Option<&str>) -> glib::ExitCode {
+    notes::run(note)
 }
 
 pub fn run_first_run() -> glib::ExitCode {
@@ -163,6 +164,8 @@ struct LauncherEntry {
     id: Option<String>,
     app: Option<gio::AppInfo>,
     page: Option<&'static str>,
+    note: Option<String>,
+    file: Option<gio::File>,
     title: String,
     terms: String,
     icon: Option<gio::Icon>,
@@ -207,6 +210,8 @@ fn launcher_entries() -> Vec<LauncherEntry> {
                 id,
                 app: Some(app),
                 page: None,
+                note: None,
+                file: None,
                 title,
                 terms: terms.to_lowercase(),
                 icon,
@@ -220,6 +225,8 @@ fn launcher_entries() -> Vec<LauncherEntry> {
                 id: None,
                 app: None,
                 page: Some(id),
+                note: None,
+                file: None,
                 title: title.into(),
                 terms: format!("settings {terms}"),
                 icon: Some(gio::ThemedIcon::new(icon).upcast()),
@@ -236,11 +243,39 @@ fn launcher_entries() -> Vec<LauncherEntry> {
                 id: Some(pin.id),
                 app: None,
                 page: None,
+                note: None,
+                file: None,
                 icon: None,
             });
         }
     }
     entries
+}
+
+fn folder_entries(path: &Path) -> io::Result<Vec<LauncherEntry>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let title = name.to_string_lossy();
+        if title.starts_with('.') || !entry.file_type()?.is_file() {
+            continue;
+        }
+        if files.len() == 2048 {
+            return Err(io::Error::other("Choose a folder with up to 2,048 files."));
+        }
+        files.push(LauncherEntry {
+            id: None,
+            app: None,
+            page: None,
+            note: None,
+            file: Some(gio::File::for_path(entry.path())),
+            title: title.into_owned(),
+            terms: String::new(),
+            icon: Some(gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
+        });
+    }
+    Ok(files)
 }
 
 fn search_rank(title: &str, terms: &str, query: &str) -> Option<u8> {
@@ -289,6 +324,9 @@ fn launcher_index(row: &gtk::ListBoxRow) -> usize {
 }
 
 fn show_launcher(app: &gtk::Application) {
+    let scope =
+        gtk::DropDown::from_strings(&["Apps & Settings", "Note titles", "Files in a folder"]);
+    scope.update_property(&[gtk::accessible::Property::Label("Search scope")]);
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search apps and settings")
         .build();
@@ -312,6 +350,11 @@ fn show_launcher(app: &gtk::Application) {
     body.set_margin_end(16);
     body.set_margin_top(14);
     body.set_margin_bottom(16);
+    let folder = Rc::new(RefCell::new(None::<PathBuf>));
+    let choose = gtk::Button::with_label("Choose folder");
+    choose.set_visible(false);
+    body.append(&scope);
+    body.append(&choose);
     body.append(&search);
     body.append(&scroll);
     body.append(&error);
@@ -333,7 +376,9 @@ fn show_launcher(app: &gtk::Application) {
         move |row| {
             let entries = entries.borrow();
             let entry = &entries[launcher_index(row)];
-            search_rank(&entry.title, &entry.terms, &query.borrow()).is_some()
+            let query = query.borrow();
+            ((entry.note.is_none() && entry.file.is_none()) || !query.is_empty())
+                && search_rank(&entry.title, &entry.terms, &query).is_some()
         }
     });
     list.set_sort_func({
@@ -366,19 +411,129 @@ fn show_launcher(app: &gtk::Application) {
         let entries = entries.clone();
         let list = list.downgrade();
         let error = error.downgrade();
+        let scope = scope.downgrade();
+        let folder = folder.clone();
         move || {
+            let Some(scope) = scope.upgrade() else { return };
             let (Some(list), Some(error)) = (list.upgrade(), error.upgrade()) else {
                 return;
             };
             while let Some(row) = list.row_at_index(0) {
                 list.remove(&row);
             }
-            entries.replace(launcher_entries());
+            error.set_visible(false);
+            let entries_next = match scope.selected() {
+                1 => notes::launcher_titles()
+                    .into_iter()
+                    .map(|(id, title)| LauncherEntry {
+                        id: None,
+                        app: None,
+                        page: None,
+                        note: Some(id),
+                        file: None,
+                        title,
+                        terms: String::new(),
+                        icon: Some(
+                            gio::ThemedIcon::new("accessories-text-editor-symbolic").upcast(),
+                        ),
+                    })
+                    .collect(),
+                2 => match folder.borrow().as_deref().map(folder_entries).transpose() {
+                    Ok(files) => files.unwrap_or_default(),
+                    Err(reason) => {
+                        error.set_label(&format!("Could not read the folder. {reason}"));
+                        error.set_visible(true);
+                        Vec::new()
+                    }
+                },
+                _ => launcher_entries(),
+            };
+            entries.replace(entries_next);
             populate_launcher(&list, &error, &entries.borrow());
             select_first(&list);
         }
     };
     refresh();
+    scope.connect_selected_notify({
+        let refresh = refresh.clone();
+        let search = search.clone();
+        let empty = empty.clone();
+        let choose = choose.clone();
+        move |scope| {
+            search.set_text("");
+            choose.set_visible(scope.selected() == 2);
+            let (placeholder, hint) = match scope.selected() {
+                1 => ("Search note titles", "Type a note title to search."),
+                2 => ("Search file names", "Choose a folder and type a file name."),
+                _ => (
+                    "Search apps and settings",
+                    "No apps or settings match your search.",
+                ),
+            };
+            search.set_placeholder_text(Some(placeholder));
+            empty.set_label(hint);
+            refresh();
+            if choose.is_visible() {
+                choose.grab_focus();
+            } else {
+                search.grab_focus();
+            }
+        }
+    });
+    choose.connect_clicked({
+        let refresh = refresh.clone();
+        let scope = scope.downgrade();
+        let search = search.clone();
+        let choose = choose.downgrade();
+        let error = error.clone();
+        move |button| {
+            let dialog = gtk::FileDialog::builder()
+                .title("Choose a folder to search")
+                .build();
+            let parent = button.root().and_downcast::<gtk::Window>();
+            let (folder, choose, refresh, search, scope, error) = (
+                folder.clone(),
+                choose.clone(),
+                refresh.clone(),
+                search.clone(),
+                scope.clone(),
+                error.clone(),
+            );
+            dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+                if scope.upgrade().is_none_or(|scope| scope.selected() != 2) {
+                    return;
+                }
+                match result {
+                    Ok(file) => match file.path() {
+                        Some(path) => {
+                            if let Some(choose) = choose.upgrade() {
+                                let title = path.file_name().map_or_else(
+                                    || path.display().to_string(),
+                                    |name| name.to_string_lossy().into_owned(),
+                                );
+                                choose.set_label(&format!(
+                                    "Change folder · {}",
+                                    title.chars().take(30).collect::<String>()
+                                ));
+                            }
+                            folder.replace(Some(path));
+                            refresh();
+                            search.grab_focus();
+                        }
+                        None => {
+                            error.set_label("Choose a folder on this device.");
+                            error.set_visible(true);
+                        }
+                    },
+                    Err(reason) if !reason.matches(gtk::DialogError::Dismissed) => {
+                        error.set_label(&format!("Could not open the folder picker. {reason}"));
+                        error.set_visible(true);
+                    }
+                    Err(_) => (),
+                }
+            });
+        }
+    });
     let monitor = gio::AppInfoMonitor::get();
     let handler = Cell::new(Some(monitor.connect_changed(move |_| refresh())));
     window.connect_destroy(move |_| {
@@ -459,6 +614,13 @@ fn show_launcher(app: &gtk::Application) {
         let entry = &entries[launcher_index(row)];
         let result = if let Some(page) = entry.page {
             spawn_launcher_app(&["--settings-page", page])
+        } else if let Some(file) = &entry.file {
+            let context = WidgetExt::display(&window).app_launch_context();
+            context.unsetenv("GDK_BACKEND");
+            gio::AppInfo::launch_default_for_uri(&file.uri(), Some(&context))
+                .map_err(|reason| reason.to_string())
+        } else if let Some(note) = &entry.note {
+            spawn_launcher_app(&["--open-note", note])
         } else if let Some(app) = &entry.app {
             if is_files(app) {
                 spawn_launcher_app(&["--files"])
@@ -517,8 +679,12 @@ fn populate_launcher(list: &gtk::ListBox, error: &gtk::Label, entries: &[Launche
         row.set_margin_bottom(8);
         row.append(&icon);
         row.append(&title);
-        if entry.page.is_some() {
-            let detail = gtk::Label::new(Some("Settings"));
+        if entry.page.is_some() || entry.note.is_some() {
+            let detail = gtk::Label::new(Some(if entry.note.is_some() {
+                "Note"
+            } else {
+                "Settings"
+            }));
             detail.add_css_class("dim-label");
             row.append(&detail);
         }

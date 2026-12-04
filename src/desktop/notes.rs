@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -45,6 +45,44 @@ fn load_notes(dir: &Path) -> io::Result<Vec<Note>> {
     Ok(notes.into_iter().map(|(_, note)| note).collect())
 }
 
+fn notes_dir() -> PathBuf {
+    glib::user_data_dir().join("vantage").join("notes")
+}
+
+pub(super) fn launcher_titles() -> Vec<(String, String)> {
+    let Ok(entries) = fs::read_dir(notes_dir()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !entry.file_type().ok()?.is_file() || !valid_id(&name) {
+                return None;
+            }
+            let mut prefix = Vec::new();
+            fs::File::open(entry.path())
+                .ok()?
+                .take(4096)
+                .read_to_end(&mut prefix)
+                .ok()?;
+            Some((name, title(&String::from_utf8_lossy(&prefix))))
+        })
+        .collect()
+}
+
+fn valid_id(name: &str) -> bool {
+    name.strip_prefix("note-")
+        .and_then(|name| name.strip_suffix(".txt"))
+        .is_some_and(|id| {
+            !id.is_empty()
+                && id.len() <= 96
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
 fn write_note(path: &Path, text: &str) -> io::Result<()> {
     let dir = path
         .parent()
@@ -57,16 +95,33 @@ fn write_note(path: &Path, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn run() -> glib::ExitCode {
-    let app = gtk::Application::new(Some("org.vantage.Notes"), gio::ApplicationFlags::empty());
-    app.connect_activate(|app| {
-        if let Some(window) = app.active_window() {
-            window.present();
-        } else {
-            show(app);
+pub(super) fn run(note: Option<&str>) -> glib::ExitCode {
+    let app = gtk::Application::new(
+        Some("org.vantage.Notes"),
+        gio::ApplicationFlags::HANDLES_COMMAND_LINE,
+    );
+    app.connect_command_line(|app, command| {
+        let arguments = command.arguments();
+        let note = arguments
+            .get(1)
+            .and_then(|id| id.to_str())
+            .filter(|id| valid_id(id));
+        let window = app.active_window().unwrap_or_else(|| show(app).upcast());
+        if let Some(note) = note {
+            let _ = gtk::prelude::WidgetExt::activate_action(
+                &window,
+                "win.open-note",
+                Some(&note.to_variant()),
+            );
         }
+        window.present();
+        glib::ExitCode::SUCCESS
     });
-    app.run_with_args(&["vantage-notes"])
+    if let Some(note) = note {
+        app.run_with_args(&["vantage-notes", note])
+    } else {
+        app.run_with_args(&["vantage-notes"])
+    }
 }
 
 struct Notebook {
@@ -198,7 +253,7 @@ impl Notebook {
     }
 }
 
-fn show(app: &gtk::Application) {
+fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
     let new_note = gtk::Button::with_label("New note");
     let export = gtk::Button::with_label("Export text");
     export.set_sensitive(false);
@@ -260,7 +315,7 @@ fn show(app: &gtk::Application) {
         .child(&body)
         .build();
     super::install_style(&window, false);
-    let dir = glib::user_data_dir().join("vantage").join("notes");
+    let dir = notes_dir();
     let notes = (|| -> io::Result<_> {
         fs::create_dir_all(&dir)?;
         let lock = fs::OpenOptions::new()
@@ -357,6 +412,32 @@ fn show(app: &gtk::Application) {
         }
     });
     window.add_action(&create);
+    let open = gio::SimpleAction::new("open-note", Some(glib::VariantTy::STRING));
+    open.connect_activate({
+        let book = Rc::downgrade(&book);
+        let search = search.downgrade();
+        move |_, value| {
+            let (Some(book), Some(id)) = (book.upgrade(), value.and_then(glib::Variant::str))
+            else {
+                return;
+            };
+            let index =
+                book.notes.borrow().iter().position(|note| {
+                    note.path.file_name().and_then(|name| name.to_str()) == Some(id)
+                });
+            if let Some(index) = index {
+                if let Some(search) = search.upgrade() {
+                    search.set_text("");
+                }
+                book.list
+                    .select_row(book.list.row_at_index(index as i32).as_ref());
+                book.editor.grab_focus();
+            } else {
+                book.message("This note is no longer available.", true);
+            }
+        }
+    });
+    window.add_action(&open);
     app.set_accels_for_action("win.new-note", &["<Control>n"]);
     book.editor.buffer().connect_changed({
         let book = Rc::downgrade(&book);
@@ -413,7 +494,7 @@ fn show(app: &gtk::Application) {
             glib::Propagation::Stop
         }
     });
-    window.present();
+    window
 }
 
 #[cfg(test)]
