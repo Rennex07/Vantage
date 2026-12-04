@@ -31,7 +31,7 @@ cmp "$root/session/plymouth/zz-vantage-plymouth" "$tmp/build/config/includes.chr
 grep -qx -- 'boot=live components splash' "$tmp/build/lb-arguments"
 test -x "$tmp/build/config/hooks/live/1000-vantage-installer.hook.binary"
 cmp "$root/installer/vantage-greeter.conf" "$tmp/build/config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf"
-for asset in localechooser-country.inc location.templates installer-path.sh installer-time-zone.sh vantage-banner.png vantage-banner-dark.png; do
+for asset in localechooser-country.inc location.templates installer-path.sh installer-time-zone.sh 59vantage-apt-sources vantage-banner.png vantage-banner-dark.png; do
     cmp "$root/installer/$asset" "$tmp/build/config/installer-assets/$asset"
 done
 grep -qx -- '--debian-installer' "$tmp/build/lb-arguments"
@@ -60,4 +60,28 @@ if sh "$root/installer/prepare-live.sh" "$tmp/vantage.deb" "$tmp/invalid" --unkn
     echo "Unknown profile accepted" >&2; exit 1
 fi
 test ! -e "$tmp/invalid"
-echo "PASS: mocked image preparation, QA isolation and rejection paths"
+apt_hook="$tmp/build/config/installer-assets/59vantage-apt-sources"
+apt_dir="$tmp/installed/etc/apt"
+mkdir -p "$apt_dir"
+disc='deb cdrom:[Vantage installer]/ trixie main non-free-firmware'
+printf '%s\n' "$disc" > "$apt_dir/sources.list"
+sh "$apt_hook" "$tmp/installed"
+grep -Fxq "# $disc" "$apt_dir/sources.list"
+debian_sources="$apt_dir/sources.list.d/debian.sources"
+grep -Fxq 'Suites: trixie trixie-updates' "$debian_sources"
+grep -Fxq 'Suites: trixie-security' "$debian_sources"
+test "$(grep -Fxc 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' "$debian_sources")" -eq 2
+cp "$debian_sources" "$tmp/expected-debian.sources"
+sh "$apt_hook" "$tmp/installed"
+cmp "$tmp/expected-debian.sources" "$debian_sources"
+test "$(cat "$apt_dir/sources.list")" = "# $disc"
+
+apt_dir="$tmp/installed-with-mirror/etc/apt"
+mkdir -p "$apt_dir"
+mirror='deb [arch=amd64] https://mirror.example/debian trixie main'
+printf '%s\n' "$disc" "$mirror" > "$apt_dir/sources.list"
+sh "$apt_hook" "$tmp/installed-with-mirror"
+grep -Fxq "$mirror" "$apt_dir/sources.list"
+grep -Fxq "# $disc" "$apt_dir/sources.list"
+test ! -e "$apt_dir/sources.list.d/debian.sources"
+echo "PASS: mocked image preparation, QA isolation, rejection paths and installed APT sources"

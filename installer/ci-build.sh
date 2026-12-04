@@ -54,6 +54,7 @@ xorriso -osirrox on -indev "$iso" -extract /install/gtk/initrd.gz /work/iso-chec
 mkdir -p /work/iso-check/installer-initrd
 (cd /work/iso-check/installer-initrd && gzip -dc ../installer-initrd.gz | cpio -id --quiet \
     preseed.cfg usr/bin/localechooser usr/local/sbin/tzsetup \
+    usr/lib/finish-install.d/59vantage-apt-sources \
     var/lib/dpkg/info/vantage-location.templates etc/gtk-2.0/gtkrc \
     usr/share/graphics/logo_debian.png usr/share/graphics/logo_debian_dark.png)
 expected=/work/iso-check/expected-preseed.cfg
@@ -65,6 +66,9 @@ cmp "$expected" /work/iso-check/installer-initrd/preseed.cfg
 grep -q 'db_input critical vantage-installer/country' /work/iso-check/installer-initrd/usr/bin/localechooser
 cmp /work/source/installer/location.templates /work/iso-check/installer-initrd/var/lib/dpkg/info/vantage-location.templates
 cmp /work/source/installer/installer-time-zone.sh /work/iso-check/installer-initrd/usr/local/sbin/tzsetup
+apt_hook=/work/iso-check/installer-initrd/usr/lib/finish-install.d/59vantage-apt-sources
+test -x "$apt_hook"
+cmp /work/source/installer/59vantage-apt-sources "$apt_hook"
 grep -q 'DejaVu Sans 11' /work/iso-check/installer-initrd/etc/gtk-2.0/gtkrc
 cmp /work/source/installer/vantage-banner.png /work/iso-check/installer-initrd/usr/share/graphics/logo_debian.png
 cmp /work/source/installer/vantage-banner-dark.png /work/iso-check/installer-initrd/usr/share/graphics/logo_debian_dark.png

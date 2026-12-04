@@ -51,6 +51,7 @@ for archive in install/initrd.gz install/gtk/initrd.gz; do
         install -D -m 644 "$assets/location.templates" var/lib/dpkg/info/vantage-location.templates
         install -D -m 644 "$assets/installer-path.sh" usr/lib/debian-installer.d/S68vantage-path
         install -D -m 755 "$assets/installer-time-zone.sh" usr/local/sbin/tzsetup
+        install -D -m 755 "$assets/59vantage-apt-sources" usr/lib/finish-install.d/59vantage-apt-sources
         if [ -f etc/gtk-2.0/gtkrc ]; then
             sed -i '/^gtk-font-name[[:space:]]*=/s/DejaVu Sans 9/DejaVu Sans 11/' etc/gtk-2.0/gtkrc
             # These regular files are the targets of the installer banner links.

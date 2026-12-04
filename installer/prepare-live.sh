@@ -50,6 +50,6 @@ for asset in vantage.plymouth wordmark.png; do
 done
 install -m 755 "$repo/1000-vantage-installer.hook.binary" config/hooks/live/
 cp -- "$repo/localechooser-country.inc" "$repo/location.templates" "$repo/installer-path.sh" \
-    "$repo/installer-time-zone.sh" "$repo/vantage-banner.png" \
+    "$repo/installer-time-zone.sh" "$repo/59vantage-apt-sources" "$repo/vantage-banner.png" \
     "$repo/vantage-banner-dark.png" config/installer-assets/
 echo "Prepared live-build configuration. Build only inside a disposable Debian 13 build VM."

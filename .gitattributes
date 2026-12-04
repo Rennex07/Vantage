@@ -1,4 +1,5 @@
 installer/*.sh text eol=lf
+installer/59vantage-apt-sources text eol=lf
 installer/*.hook.chroot text eol=lf
 installer/*.hook.binary text eol=lf
 installer/*.templates text eol=lf
