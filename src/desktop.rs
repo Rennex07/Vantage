@@ -777,7 +777,7 @@ fn install_style(window: &gtk::ApplicationWindow, allow_glass: bool) {
     if allow_glass {
         window.add_css_class("vantage-backdrop");
     }
-    let mut current = preferences::appearance();
+    let mut current = crate::console::desktop_appearance();
     let mut glass = allow_glass && use_backdrop(current);
     apply_style(&style, current, glass);
     gtk::style_context_add_provider_for_display(

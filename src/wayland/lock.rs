@@ -145,6 +145,7 @@ pub(super) struct Lock {
     signing_in: bool,
     sign_motion: Animation,
     aod_shift: (i8, i8),
+    ambient_blank: bool,
     password: Password,
     user: String,
     status: SignInStatus,
@@ -168,6 +169,7 @@ impl Lock {
             signing_in: false,
             sign_motion: Animation::default(),
             aod_shift: (0, 0),
+            ambient_blank: false,
             password: Password::default(),
             user: vte4::gtk::glib::user_name().to_string_lossy().into_owned(),
             status: SignInStatus::Ready,
@@ -232,6 +234,7 @@ impl State {
         self.workspace_swipe.cancel();
         self.overview_pinch.cancel();
         self.lock.active = true;
+        self.lock.ambient_blank = false;
         self.lock.startup_lock = false;
         self.lock.idle.dim_at = Instant::now() + DIM_AFTER_LOCK;
         self.close_event = None;
@@ -318,12 +321,25 @@ impl State {
                     .show_sign_in(false, now, self.appearance.reduce_motion);
                 self.redraw = true;
             }
-            let phase = if self.appearance.aod_pixel_shift
+            let elapsed = now.saturating_duration_since(self.lock.idle.dim_at);
+            let ambient_blank = self.lock_is_ambient(now)
+                && self.appearance.aod_timing.hides_glance(
+                    self.status
+                        .local_minutes
+                        .map(|minutes| (minutes / 60) as u8),
+                    elapsed.as_secs(),
+                );
+            if self.lock.ambient_blank != ambient_blank {
+                self.lock.ambient_blank = ambient_blank;
+                self.redraw = true;
+            }
+            let phase = if !ambient_blank
+                && self.appearance.aod_pixel_shift
                 && self.appearance.aod != Aod::Off
                 && !self.lock.signing_in
                 && self.lock.idle.amount(now, self.appearance.reduce_motion) >= 1.0
             {
-                aod_phase(now.saturating_duration_since(self.lock.idle.dim_at))
+                aod_phase(elapsed)
             } else {
                 (0, 0)
             };
@@ -432,6 +448,10 @@ impl State {
         self.appearance.aod != Aod::Off && now >= self.lock.idle.dim_at
     }
 
+    pub fn lock_ambient_blank(&self) -> bool {
+        self.lock.ambient_blank
+    }
+
     pub fn lock_raster_shift(&self) -> (i8, i8) {
         if self.appearance.aod_pixel_shift && self.appearance.aod != Aod::Off {
             self.lock.aod_shift
@@ -441,6 +461,7 @@ impl State {
     }
 
     fn wake_lock_screen(&mut self, now: Instant) {
+        self.lock.ambient_blank = false;
         self.lock.wake_click = None;
         self.lock.aod_shift = (0, 0);
         self.lock.idle.wake(now, self.appearance.reduce_motion);
@@ -498,6 +519,10 @@ impl State {
             return;
         }
         let now = Instant::now();
+        if self.lock.ambient_blank {
+            self.wake_lock_screen(now);
+            return;
+        }
         if self.lock_is_ambient(now) {
             let click = WakeClick {
                 at: now,

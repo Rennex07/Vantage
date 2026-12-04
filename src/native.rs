@@ -325,6 +325,11 @@ pub fn run() -> Result<()> {
             .import_pending_dmabufs(&mut native.kms.renderer);
         server.flush()?;
         let animating = native.kms.scene.is_animating(&native.state);
+        let wallpaper_due = native
+            .kms
+            .scene
+            .wallpaper_wait(&native.state, Instant::now())
+            .is_some_and(|wait| wait.is_zero());
         if !native.pending_flip {
             native
                 .metrics
@@ -332,9 +337,10 @@ pub fn run() -> Result<()> {
         }
         if native.session.is_active()
             && !native.pending_flip
-            && (native.state.redraw || native.state.cursor_redraw || animating)
+            && (native.state.redraw || native.state.cursor_redraw || animating || wallpaper_due)
         {
-            let cursor_only = native.state.cursor_redraw && !native.state.redraw && !animating;
+            let cursor_only =
+                native.state.cursor_redraw && !native.state.redraw && !animating && !wallpaper_due;
             native.state.redraw = false;
             native.state.cursor_redraw = false;
             native.pending_lock_frame = native.state.lock_active();
@@ -357,7 +363,15 @@ pub fn run() -> Result<()> {
             }
         }
         // Page flips pace animation and coalesce bursts of client or input activity.
-        event_loop.dispatch(None, &mut native)?;
+        let wait = if native.session.is_active() && !native.pending_flip {
+            native
+                .kms
+                .scene
+                .wallpaper_wait(&native.state, Instant::now())
+        } else {
+            None
+        };
+        event_loop.dispatch(wait, &mut native)?;
     }
     Ok(())
 }

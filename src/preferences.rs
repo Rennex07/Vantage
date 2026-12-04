@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -7,6 +8,14 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::palette::{Mode, Theme};
+
+mod desktop_controls;
+pub mod theme_file;
+pub mod wallpaper_asset;
+pub use desktop_controls::{
+    ControlTile, DesktopControls, DockAlignment, DockSize, HotCorner, desktop_controls,
+    set_desktop_controls,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Effects {
@@ -25,30 +34,127 @@ pub enum Aod {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AodTiming {
+    pub glance_seconds: Option<u16>,
+    pub hours: Option<(u8, u8)>,
+}
+
+impl AodTiming {
+    pub fn hides_glance(self, hour: Option<u8>, elapsed_seconds: u64) -> bool {
+        let outside_hours = self.hours.is_some_and(|(start, end)| {
+            hour.is_none_or(|hour| match start.cmp(&end) {
+                std::cmp::Ordering::Less => !(start..end).contains(&hour),
+                std::cmp::Ordering::Greater => hour < start && hour >= end,
+                std::cmp::Ordering::Equal => false,
+            })
+        });
+        outside_hours
+            || self
+                .glance_seconds
+                .is_some_and(|limit| elapsed_seconds >= u64::from(limit))
+    }
+
+    fn from_settings(settings: &Value) -> Self {
+        let timing = &settings["aod_timing"];
+        let seconds = timing["glance_seconds"]
+            .as_u64()
+            .filter(|time| (5..=300).contains(time));
+        let hour = |key: &str| {
+            timing[key]
+                .as_u64()
+                .filter(|&value| value < 24)
+                .map(|value| value as u8)
+        };
+        Self {
+            glance_seconds: seconds.map(|time| time as u16),
+            hours: hour("start_hour").zip(hour("end_hour")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LockClockPlacement {
+    #[default]
+    Upper,
+    Center,
+    Lower,
+}
+
+impl LockClockPlacement {
+    pub const ALL: [Self; 3] = [Self::Upper, Self::Center, Self::Lower];
+    pub const LABELS: [&str; 3] = ["Upper", "Center", "Lower"];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Upper => "upper",
+            Self::Center => "center",
+            Self::Lower => "lower",
+        }
+    }
+
+    pub fn anchor(self) -> f32 {
+        match self {
+            Self::Upper => 0.33,
+            Self::Center => 0.48,
+            Self::Lower => 0.62,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum WallpaperChoice {
     #[default]
     Palette,
     Contours,
     Opal,
+    Custom(wallpaper_asset::AssetId),
 }
 
 impl WallpaperChoice {
     pub const ALL: [Self; 3] = [Self::Palette, Self::Contours, Self::Opal];
     pub const LABELS: [&str; 3] = ["Match color palette", "Contours", "Opal"];
 
-    pub fn key(self) -> &'static str {
+    pub fn key(self) -> Cow<'static, str> {
         match self {
-            Self::Palette => "palette",
-            Self::Contours => "contours",
-            Self::Opal => "opal",
+            Self::Palette => Cow::Borrowed("palette"),
+            Self::Contours => Cow::Borrowed("contours"),
+            Self::Opal => Cow::Borrowed("opal"),
+            Self::Custom(id) => Cow::Owned(format!("custom-{}", id.as_str())),
         }
     }
 
     fn parse(value: Option<&str>) -> Self {
+        if let Some(id) = value
+            .and_then(|key| key.strip_prefix("custom-"))
+            .and_then(wallpaper_asset::AssetId::parse)
+        {
+            return Self::Custom(id);
+        }
         Self::ALL
             .into_iter()
-            .find(|choice| Some(choice.key()) == value)
+            .find(|choice| value.is_some_and(|value| choice.key() == value))
             .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WallpaperMotion {
+    #[default]
+    Off,
+    Contours,
+    ContoursDayNight,
+}
+
+impl WallpaperMotion {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Contours, Self::ContoursDayNight];
+    pub const LABELS: [&str; 3] = ["Still", "Slow Contours", "Slow Contours with day and night"];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Contours => "contours",
+            Self::ContoursDayNight => "contours-day-night",
+        }
     }
 }
 
@@ -102,13 +208,19 @@ impl TextSize {
 pub struct Appearance {
     pub effects: Effects,
     pub theme: Theme,
+    pub color_schedule: Option<(u8, u8)>,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
     pub text_size: TextSize,
     pub desktop_wallpaper: WallpaperChoice,
+    pub wallpaper_motion: WallpaperMotion,
     pub lock_wallpaper: WallpaperChoice,
     pub lock_clock: LockClock,
+    pub lock_clock_placement: LockClockPlacement,
+    pub lock_date: bool,
+    pub lock_battery: bool,
     pub aod: Aod,
+    pub aod_timing: AodTiming,
     pub aod_pixel_shift: bool,
     pub clock_12_hour: bool,
     pub clock_seconds: bool,
@@ -120,13 +232,19 @@ impl Default for Appearance {
         Self {
             effects: Effects::default(),
             theme: Theme::default(),
+            color_schedule: None,
             reduce_transparency: false,
             reduce_motion: false,
             text_size: TextSize::Default,
             desktop_wallpaper: WallpaperChoice::Palette,
+            wallpaper_motion: WallpaperMotion::Off,
             lock_wallpaper: WallpaperChoice::Palette,
             lock_clock: LockClock::Contours,
+            lock_clock_placement: LockClockPlacement::Upper,
+            lock_date: true,
+            lock_battery: false,
             aod: Aod::default(),
+            aod_timing: AodTiming::default(),
             aod_pixel_shift: true,
             clock_12_hour: false,
             clock_seconds: false,
@@ -386,6 +504,27 @@ pub fn appearance() -> Appearance {
         .map_or_else(Appearance::default, |bytes| parse_appearance(&bytes))
 }
 
+pub fn display_appearance(local_minutes: Option<u16>) -> Appearance {
+    let Some(settings) = path("appearance.json")
+        .and_then(|file| fs::read(file).ok())
+        .and_then(|bytes| parse_appearance_settings(&bytes))
+    else {
+        return Appearance::default();
+    };
+    let mut appearance = appearance_from_settings(&settings);
+    if let (Some((light, dark)), Some(minutes)) = (appearance.color_schedule, local_minutes) {
+        let hour = (minutes / 60) as u8;
+        let daylight = if light < dark {
+            (light..dark).contains(&hour)
+        } else {
+            hour >= light || hour < dark
+        };
+        appearance.theme =
+            theme_for_mode(&settings, if daylight { Mode::Light } else { Mode::Dark });
+    }
+    appearance
+}
+
 pub fn saved_theme(mode: Mode) -> Theme {
     path("appearance.json").map_or_else(
         || Theme::from_key(mode, ""),
@@ -408,7 +547,22 @@ pub fn set_appearance(appearance: Appearance) -> io::Result<()> {
     set_appearance_at(&path, appearance)
 }
 
+pub fn update_appearance(change: impl FnOnce(&mut Appearance) -> io::Result<()>) -> io::Result<()> {
+    let file = path("appearance.json").ok_or_else(missing_config)?;
+    update_appearance_at(&file, change)
+}
+
 fn set_appearance_at(path: &Path, appearance: Appearance) -> io::Result<()> {
+    update_appearance_at(path, |current| {
+        *current = appearance;
+        Ok(())
+    })
+}
+
+fn update_appearance_at(
+    path: &Path,
+    change: impl FnOnce(&mut Appearance) -> io::Result<()>,
+) -> io::Result<()> {
     let dir = path.parent().expect("preferences have a parent directory");
     fs::create_dir_all(dir)?;
     // Preserve the latest inactive palette across concurrent appearance saves.
@@ -424,6 +578,10 @@ fn set_appearance_at(path: &Path, appearance: Appearance) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
+    let mut appearance = previous
+        .as_ref()
+        .map_or_else(Appearance::default, appearance_from_settings);
+    change(&mut appearance)?;
     let palette_key = |mode| {
         if appearance.theme.mode == mode {
             appearance.theme.key()
@@ -445,12 +603,22 @@ fn set_appearance_at(path: &Path, appearance: Appearance) -> io::Result<()> {
         "palette": appearance.theme.key(),
         "dark_palette": palette_key(Mode::Dark),
         "light_palette": palette_key(Mode::Light),
+        "color_schedule": appearance.color_schedule,
         "reduce_transparency": appearance.reduce_transparency,
         "reduce_motion": appearance.reduce_motion,
         "text_size": appearance.text_size.percent(),
         "desktop_wallpaper": appearance.desktop_wallpaper.key(),
+        "wallpaper_motion": appearance.wallpaper_motion.key(),
         "lock_wallpaper": appearance.lock_wallpaper.key(),
         "lock_clock": appearance.lock_clock.key(),
+        "lock_clock_placement": appearance.lock_clock_placement.key(),
+        "lock_date": appearance.lock_date,
+        "lock_battery": appearance.lock_battery,
+        "aod_timing": {
+            "glance_seconds": appearance.aod_timing.glance_seconds,
+            "start_hour": appearance.aod_timing.hours.map(|(start, _)| start),
+            "end_hour": appearance.aod_timing.hours.map(|(_, end)| end),
+        },
         "aod_pixel_shift": appearance.aod_pixel_shift,
         "clock_12_hour": appearance.clock_12_hour,
         "clock_seconds": appearance.clock_seconds,
@@ -500,6 +668,12 @@ fn parse_appearance(bytes: &[u8]) -> Appearance {
 fn appearance_from_settings(settings: &Value) -> Appearance {
     Appearance {
         theme: theme_for_mode(settings, appearance_mode(settings)),
+        color_schedule: settings["color_schedule"]
+            .as_array()
+            .filter(|values| values.len() == 2)
+            .and_then(|values| values[0].as_u64().zip(values[1].as_u64()))
+            .filter(|&(light, dark)| light < 24 && dark < 24 && light != dark)
+            .map(|(light, dark)| (light as u8, dark as u8)),
         effects: match settings["effects"].as_str() {
             Some("full") => Effects::Full,
             Some("reduced") => Effects::Reduced,
@@ -515,11 +689,22 @@ fn appearance_from_settings(settings: &Value) -> Appearance {
             _ => TextSize::Default,
         },
         desktop_wallpaper: WallpaperChoice::parse(settings["desktop_wallpaper"].as_str()),
+        wallpaper_motion: WallpaperMotion::ALL
+            .into_iter()
+            .find(|motion| settings["wallpaper_motion"] == motion.key())
+            .unwrap_or_default(),
         lock_wallpaper: WallpaperChoice::parse(settings["lock_wallpaper"].as_str()),
         lock_clock: LockClock::ALL
             .into_iter()
             .find(|clock| Some(clock.key()) == settings["lock_clock"].as_str())
             .unwrap_or_default(),
+        lock_clock_placement: LockClockPlacement::ALL
+            .into_iter()
+            .find(|placement| settings["lock_clock_placement"] == placement.key())
+            .unwrap_or_default(),
+        lock_date: settings["lock_date"].as_bool().unwrap_or(true),
+        lock_battery: settings["lock_battery"].as_bool().unwrap_or(false),
+        aod_timing: AodTiming::from_settings(settings),
         aod_pixel_shift: settings["aod_pixel_shift"].as_bool().unwrap_or(true),
         clock_12_hour: settings["clock_12_hour"].as_bool().unwrap_or(false),
         clock_seconds: settings["clock_seconds"].as_bool().unwrap_or(false),

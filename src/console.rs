@@ -95,13 +95,20 @@ fn open_console(app: &gtk::Application, network: bool) {
 }
 
 // Keep the parent-directory monitor alive until the window is destroyed.
+pub(crate) fn desktop_appearance() -> preferences::Appearance {
+    let minutes = glib::DateTime::now_local()
+        .ok()
+        .map(|time| (time.hour() * 60 + time.minute()) as u16);
+    preferences::display_appearance(minutes)
+}
+
 // Atomic preference replacement is reported as a move/create in that directory.
 pub(crate) fn watch_appearance(
     window: &gtk::ApplicationWindow,
     mut update: impl FnMut(preferences::Appearance) + 'static,
 ) {
     use std::{cell::RefCell, rc::Rc};
-    let callback = Rc::new(RefCell::new(move || update(preferences::appearance())));
+    let callback = Rc::new(RefCell::new(move || update(desktop_appearance())));
     let monitor = preferences::appearance_path().and_then(|path| {
         let dir = path.parent()?;
         fs::create_dir_all(dir).ok()?;
@@ -138,7 +145,7 @@ pub(crate) fn watch_appearance(
 fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, network: bool) {
     let style = gtk::CssProvider::new();
     let display = WidgetExt::display(window);
-    let mut current = preferences::appearance();
+    let mut current = desktop_appearance();
     apply_theme(terminal, &style, current, network);
     gtk::style_context_add_provider_for_display(
         &display,

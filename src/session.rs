@@ -1,6 +1,6 @@
 use std::{
     error::Error,
-    ffi::OsString,
+    ffi::{CStr, OsString},
     os::fd::AsFd,
     sync::Arc,
     time::{Duration, Instant},
@@ -39,7 +39,7 @@ use smithay::{
 
 use crate::{
     palette::Mode as ColorMode,
-    preferences::{Aod, Effects, WallpaperChoice},
+    preferences::{Aod, Effects, WallpaperChoice, WallpaperMotion},
     shell::{
         dock::{Dock, DockFrame},
         glass::{FrostedWindow, Glass, GlassStyle},
@@ -53,6 +53,8 @@ use crate::{
     wallpaper::{self, Wallpaper},
     wayland::{ClientState, State, WindowScene, overview},
 };
+
+const LIVE_WALLPAPER_INTERVAL: Duration = Duration::from_millis(33);
 
 type OverviewStyle = (crate::palette::Theme, usize, [usize; 3]);
 
@@ -279,6 +281,8 @@ pub struct NativeDamage {
 pub struct Scene {
     wallpaper: Wallpaper,
     wallpaper_choices: (WallpaperChoice, WallpaperChoice),
+    live_wallpaper_at: Option<Instant>,
+    live_wallpaper_available: bool,
     retained: Option<RetainedScene>,
     close_snapshot: Option<CloseSnapshot>,
     closing: Option<ClosingWindow>,
@@ -320,9 +324,23 @@ impl Scene {
         draw_cursor: bool,
         safe_graphics: bool,
     ) -> Result<Self, Box<dyn Error>> {
+        let live_wallpaper_available = !safe_graphics
+            && renderer
+                .with_context(|gl| {
+                    use smithay::backend::renderer::gles::ffi;
+                    let name = unsafe { gl.GetString(ffi::RENDERER) };
+                    !name.is_null()
+                        && !crate::graphics::Profile::Auto.safe(
+                            "",
+                            &unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy(),
+                        )
+                })
+                .unwrap_or(false);
         Ok(Self {
             wallpaper: Wallpaper::new(renderer)?,
             wallpaper_choices: Default::default(),
+            live_wallpaper_at: None,
+            live_wallpaper_available,
             retained: None,
             close_snapshot: None,
             closing: None,
@@ -365,6 +383,28 @@ impl Scene {
             overview_labels: Default::default(),
             overview_controls: None,
         })
+    }
+
+    fn live_wallpaper_enabled(&self, state: &State, now: Instant) -> bool {
+        self.live_wallpaper_available
+            && state.host_focused
+            && !state.lock_active()
+            && !state.fullscreen_visible(now)
+            && !state.appearance.reduce_motion
+            && state.appearance.effects != Effects::Reduced
+            && state.control_snapshot.battery_saver != Some(true)
+            && state.appearance.desktop_wallpaper == WallpaperChoice::Contours
+            && state.appearance.wallpaper_motion != WallpaperMotion::Off
+    }
+
+    pub fn wallpaper_wait(&self, state: &State, now: Instant) -> Option<Duration> {
+        if self.live_wallpaper_enabled(state, now) {
+            Some(self.live_wallpaper_at.map_or(Duration::ZERO, |last| {
+                LIVE_WALLPAPER_INTERVAL.saturating_sub(now.saturating_duration_since(last))
+            }))
+        } else {
+            self.live_wallpaper_at.map(|_| Duration::ZERO)
+        }
     }
 
     pub fn is_animating(&self, state: &State) -> bool {
@@ -607,32 +647,71 @@ impl Scene {
         let choices = (appearance.desktop_wallpaper, appearance.lock_wallpaper);
         if self.wallpaper_choices != choices {
             self.wallpaper_choices = choices;
+            self.wallpaper.reset_custom();
             if let Some(glass) = &mut self.glass {
                 glass.invalidate_backdrop();
                 glass.invalidate_lock_blur();
             }
         }
-        let wallpaper = self
+        let mut wallpaper = self
             .wallpaper
-            .override_texture(choices.0)
+            .override_texture(renderer, choices.0)
             .unwrap_or_else(|| palette_wallpaper.clone());
+        let was_live = self.live_wallpaper_at.take().is_some();
+        if self.live_wallpaper_enabled(state, now) {
+            let local_minutes = match appearance.wallpaper_motion {
+                WallpaperMotion::ContoursDayNight => state.status.local_minutes,
+                _ => None,
+            };
+            match self.wallpaper.live_contours(
+                renderer,
+                size,
+                now.saturating_duration_since(self.started),
+                local_minutes,
+            ) {
+                Ok(texture) => {
+                    self.live_wallpaper_at = Some(now);
+                    wallpaper = texture;
+                }
+                Err(error) => {
+                    self.live_wallpaper_available = false;
+                    eprintln!("Using the still Contours wallpaper after animation failed: {error}");
+                }
+            }
+        }
+        if was_live != self.live_wallpaper_at.is_some()
+            && let Some(glass) = &mut self.glass
+        {
+            glass.invalidate_backdrop();
+        }
         let lock_art = self
             .wallpaper
-            .override_texture(choices.1)
+            .override_texture(renderer, choices.1)
             .unwrap_or(palette_wallpaper);
         let bounds = Rectangle::from_size(size);
         let cursor_size = cursor_dimensions();
         let light = state.appearance.theme.mode == ColorMode::Light;
         let lock_art_light = match choices.1 {
             WallpaperChoice::Palette => light,
-            WallpaperChoice::Opal => true,
+            WallpaperChoice::Opal | WallpaperChoice::Custom(_) => true,
             WallpaperChoice::Contours => false,
         };
-        let lock_wallpaper = if lock_art_light { 0.56 } else { 0.94 };
+        let lock_wallpaper = if matches!(choices.1, WallpaperChoice::Custom(_)) {
+            0.42
+        } else if lock_art_light {
+            0.56
+        } else {
+            0.94
+        };
         let unlocking = state.unlock_amount(now);
         let sign_bounds = crate::shell::lockscreen::sign_bounds(size.w, size.h);
         let solid_lock =
             state.appearance.reduce_transparency || state.appearance.effects == Effects::Reduced;
+        if state.lock_active() && state.lock_ambient_blank() {
+            let mut frame = renderer.render(target, size, transform)?;
+            frame.clear([0.0, 0.0, 0.0, 1.0].into(), &[bounds])?;
+            return Ok(frame.finish()?);
+        }
         let (reveal, dim, sign) = state.lock_amounts(now);
         let blur_amount = if state.lock_active() { sign } else { unlocking };
         let lock_blur = if blur_amount > 0.0 && !solid_lock && !self.lock_blur_failed {
@@ -651,6 +730,43 @@ impl Scene {
                     })
                     .ok()
             })
+        } else {
+            None
+        };
+        let show_sign_clock = size.h >= 460;
+        let lock_clock = if state.lock_active() || (show_sign_clock && unlocking > 0.0) {
+            let date = appearance
+                .lock_date
+                .then_some(state.status.date.as_str())
+                .filter(|date| !date.is_empty());
+            let battery = state
+                .status
+                .battery
+                .filter(|_| appearance.lock_battery)
+                .map(|(level, charging)| {
+                    if charging {
+                        format!("{level}% charging")
+                    } else {
+                        format!("{level}% battery")
+                    }
+                });
+            let subtitle = date
+                .into_iter()
+                .chain(battery.as_deref())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            Some(
+                self.lockscreen
+                    .clock(
+                        renderer,
+                        size,
+                        &state.status.clock,
+                        &subtitle,
+                        appearance.lock_clock,
+                        state.lock_raster_shift(),
+                    )?
+                    .clone(),
+            )
         } else {
             None
         };
@@ -675,18 +791,12 @@ impl Scene {
                 Aod::Classic => 0.0,
                 Aod::Off => lock_wallpaper,
             };
-            let clock = self
-                .lockscreen
-                .clock(
-                    renderer,
-                    size,
-                    &state.status,
-                    state.appearance.lock_clock,
-                    state.lock_raster_shift(),
-                )?
-                .clone();
-            let clock_alpha = reveal * (1.0 - sign);
-            let hint_alpha = clock_alpha * (1.0 - dim);
+            let clock_alpha = if show_sign_clock {
+                reveal
+            } else {
+                reveal * (1.0 - sign)
+            };
+            let hint_alpha = reveal * (1.0 - dim) * (1.0 - sign);
             let sign_alpha = reveal * sign;
             let hint = if hint_alpha > 0.0 {
                 Some(
@@ -720,13 +830,21 @@ impl Scene {
             let brightness = lock_wallpaper + (ambient - lock_wallpaper) * dim;
             let scrim = reveal * (1.0 - brightness * (1.0 - 0.20 * sign));
             frame.draw_solid(bounds, &[bounds], [0.0, 0.0, 0.0, scrim].into())?;
-            draw_texture_with_opacity(
-                &mut frame,
-                &clock,
-                lock_clock_bounds(&clock, bounds, dim, sign),
-                bounds,
-                clock_alpha,
-            )?;
+            if let Some(clock) = &lock_clock {
+                draw_texture_with_opacity(
+                    &mut frame,
+                    clock,
+                    lock_clock_bounds(
+                        clock,
+                        bounds,
+                        dim,
+                        if show_sign_clock { sign } else { 0.0 },
+                        appearance.lock_clock_placement.anchor(),
+                    ),
+                    bounds,
+                    clock_alpha,
+                )?;
+            }
             if let Some(hint) = hint {
                 let width = (f64::from(hint.size().w) * scale).round() as i32;
                 let height = (f64::from(hint.size().h) * scale).round() as i32;
@@ -795,7 +913,12 @@ impl Scene {
         self.fullscreen_motion.finish_frame(now);
         let chrome_opacity = 1.0 - self.fullscreen_motion.value(now) as f32;
         let top = status::bounds(size.w, scale);
-        state.dock_reserve = crate::shell::dock::reserve(size, scale, state.dock_pins.len());
+        let dock_scale = scale * state.desktop_controls.dock_size.scale();
+        state.set_dock_reserve(crate::shell::dock::reserve(
+            size,
+            dock_scale,
+            state.dock_pins.len(),
+        ));
         state.update_overview(now, (size.w, size.h).into(), top.size.h);
         let overview = state.overview_amount(now);
         state.notification_hits = Default::default();
@@ -854,6 +977,7 @@ impl Scene {
             theme: state.appearance.theme,
             solid,
             status: state.status.clone(),
+            desktop_controls: state.desktop_controls.clone(),
             controls: state.control_snapshot.clone(),
             brightness: state.display_brightness,
             slider_preview: state.status_slider,
@@ -940,7 +1064,8 @@ impl Scene {
                     overview: overview as f32,
                     full_effects: state.appearance.effects == Effects::Full,
                     theme,
-                    wallpaper_moving: self.wallpaper.animating(now),
+                    wallpaper_moving: self.live_wallpaper_at.is_some()
+                        || self.wallpaper.animating(now),
                     surface_epoch: state.surface_epoch,
                     surface_epochs: &state.surface_epochs,
                 },
@@ -1359,7 +1484,8 @@ impl Scene {
                 &wallpaper,
                 bounds,
                 DockFrame {
-                    scale,
+                    scale: dock_scale,
+                    alignment: state.desktop_controls.dock_alignment,
                     now,
                     pressed: state.dock_pressed.as_ref(),
                     pointer: state.pointer_location(),
@@ -1415,6 +1541,16 @@ impl Scene {
                 (unlocking - shade) / (1.0 - shade),
             )?;
             frame.draw_solid(bounds, &[bounds], [0.0, 0.0, 0.0, shade].into())?;
+            if let Some(clock) = &lock_clock {
+                let position = lock_clock_bounds(
+                    clock,
+                    bounds,
+                    0.0,
+                    1.0,
+                    appearance.lock_clock_placement.anchor(),
+                );
+                draw_texture_with_opacity(&mut frame, clock, position, bounds, unlocking)?;
+            }
             draw_texture_with_opacity(&mut frame, &sign, sign_bounds, bounds, unlocking)?;
         }
         if !state.appearance.reduce_motion {
@@ -1453,11 +1589,13 @@ fn lock_clock_bounds(
     bounds: Rectangle<i32, Physical>,
     dim: f32,
     signing_in: f32,
+    anchor: f32,
 ) -> Rectangle<i32, Physical> {
-    let scale = (0.86 + 0.14 * dim) * (1.0 - 0.06 * signing_in);
+    let scale = (0.86 + 0.14 * dim) * (1.0 - 0.66 * signing_in);
     let w = (clock.size().w as f32 * scale).round().max(1.0) as i32;
     let h = (clock.size().h as f32 * scale).round().max(1.0) as i32;
-    let center = bounds.size.h as f32 * (0.33 + 0.085 * dim - 0.035 * signing_in);
+    let ambient_anchor = anchor + 0.085 * dim;
+    let center = bounds.size.h as f32 * (ambient_anchor + (0.15 - ambient_anchor) * signing_in);
     Rectangle::new(
         ((bounds.size.w - w) / 2, center.round() as i32 - h / 2).into(),
         (w, h).into(),

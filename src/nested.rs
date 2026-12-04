@@ -63,7 +63,17 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut effects_status = crate::graphics::EffectsStatus::new(&server.socket);
     while !state.closed {
         let now = Instant::now();
-        if next_frame.is_some_and(|deadline| now >= deadline) {
+        let size = backend.window_size();
+        let wallpaper_wait = |scene: &Scene, state: &State, now| {
+            if size.w > 0 && size.h > 0 {
+                scene.wallpaper_wait(state, now)
+            } else {
+                None
+            }
+        };
+        if next_frame.is_some_and(|deadline| now >= deadline)
+            || wallpaper_wait(&scene, &state, now).is_some_and(|wait| wait.is_zero())
+        {
             state.redraw = true;
             next_frame = None;
         }
@@ -107,7 +117,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         }
         server.flush()?;
         event_loop.dispatch(
-            next_frame.map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            next_frame
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                .into_iter()
+                .chain(wallpaper_wait(&scene, &state, Instant::now()))
+                .min(),
             &mut state,
         )?;
     }

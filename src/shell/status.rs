@@ -14,6 +14,7 @@ use vte4::gtk::{
 };
 
 use crate::desktop::Tool;
+use crate::preferences::{ControlTile, DesktopControls};
 
 use super::{theme, workspaces::WORKSPACE_COUNT};
 
@@ -107,18 +108,22 @@ pub enum Action {
     QuickBack,
 }
 
-pub const CONTROL_ROWS: [Action; 10] = [
-    Action::Slider(SliderKind::Volume),
-    Action::Slider(SliderKind::Brightness),
-    Action::Launch(Tool::Network),
-    Action::Launch(Tool::Bluetooth),
-    Action::Launch(Tool::Sound),
-    Action::NotificationQuiet,
-    Action::System(crate::system_controls::Action::BatterySaver),
-    Action::Launch(Tool::Settings),
-    Action::Power,
-    Action::Controls,
-];
+impl From<ControlTile> for Action {
+    fn from(tile: ControlTile) -> Self {
+        match tile {
+            ControlTile::Volume => Self::Slider(SliderKind::Volume),
+            ControlTile::Brightness => Self::Slider(SliderKind::Brightness),
+            ControlTile::Network => Self::Launch(Tool::Network),
+            ControlTile::Bluetooth => Self::Launch(Tool::Bluetooth),
+            ControlTile::Sound => Self::Launch(Tool::Sound),
+            ControlTile::DoNotDisturb => Self::NotificationQuiet,
+            ControlTile::BatterySaver => Self::System(crate::system_controls::Action::BatterySaver),
+            ControlTile::Settings => Self::Launch(Tool::Settings),
+            ControlTile::Power => Self::Power,
+            ControlTile::MoreControls => Self::Controls,
+        }
+    }
+}
 
 pub fn control_action_available(action: Action, native: bool, notifications: bool) -> bool {
     match action {
@@ -129,10 +134,11 @@ pub fn control_action_available(action: Action, native: bool, notifications: boo
     }
 }
 
-pub fn control_rows(native: bool) -> impl Iterator<Item = Action> {
-    CONTROL_ROWS
-        .into_iter()
-        .filter(move |&action| control_action_available(action, native, native))
+pub fn control_rows(layout: &DesktopControls, native: bool) -> impl Iterator<Item = Action> + '_ {
+    layout.tiles.iter().filter_map(move |&(tile, visible)| {
+        let action = Action::from(tile);
+        (visible && control_action_available(action, native, native)).then_some(action)
+    })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -236,11 +242,12 @@ impl Swipe {
 pub struct Status {
     pub clock: String,
     pub date: String,
+    pub local_minutes: Option<u16>,
     show_date: bool,
     network: &'static str,
     bluetooth: &'static str,
     usb_storage: bool,
-    battery: Option<(u8, bool)>,
+    pub battery: Option<(u8, bool)>,
 }
 
 impl Status {
@@ -257,6 +264,9 @@ impl Status {
             .as_ref()
             .and_then(|time| time.format(format).ok())
             .map_or_else(|| "--:--".into(), Into::into);
+        let local_minutes = now
+            .as_ref()
+            .map(|time| (time.hour() * 60 + time.minute()) as u16);
         let date = now
             .and_then(|time| time.format("%a, %b %e").ok())
             .map_or_else(String::new, |date| {
@@ -346,6 +356,7 @@ impl Status {
         Self {
             clock,
             date,
+            local_minutes,
             show_date: prefs.clock_date,
             network,
             bluetooth,
@@ -359,6 +370,7 @@ impl Status {
 pub struct View {
     pub theme: crate::palette::Theme,
     pub status: Status,
+    pub desktop_controls: DesktopControls,
     pub controls: crate::system_controls::Snapshot,
     pub brightness: u8,
     pub slider_preview: Option<(SliderKind, u8)>,
@@ -526,6 +538,7 @@ pub fn action_at(
     point: Point<f64, Logical>,
     panel: Panel,
     native: bool,
+    layout: &DesktopControls,
 ) -> Option<Action> {
     let (bar, popup) = hits;
     if bar.to_f64().to_logical(1.0).contains(point) {
@@ -586,7 +599,7 @@ pub fn action_at(
                     (Panel::Power, 0) if native => Some(Action::Lock),
                     (Panel::Power, 1) if native => Some(Action::Shutdown),
                     (Panel::Power, 2) if native => Some(Action::Cancel),
-                    (Panel::Settings, row) => control_rows(native).nth(row),
+                    (Panel::Settings, row) => control_rows(layout, native).nth(row),
                     (Panel::Controls, 0) => Some(Action::Slider(SliderKind::Brightness)),
                     (Panel::Controls, 1) => Some(Action::Slider(SliderKind::Volume)),
                     (Panel::Controls, 2) => {
@@ -1363,7 +1376,7 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
             view.hovered == Some(Action::Notifications),
         )?;
     }
-    for (index, action) in control_rows(view.native).enumerate() {
+    for (index, action) in control_rows(&view.desktop_controls, view.native).enumerate() {
         let y = FIRST_ROW + index as f64 * ROW_HEIGHT;
         let (label, detail) = match action {
             Action::Slider(kind) => {
@@ -1451,7 +1464,9 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
         },
         1.0,
     );
-    let footer = FIRST_ROW + control_rows(view.native).count() as f64 * ROW_HEIGHT + 14.0;
+    let footer = FIRST_ROW
+        + control_rows(&view.desktop_controls, view.native).count() as f64 * ROW_HEIGHT
+        + 14.0;
     context.move_to(17.0, footer);
     let usb = if view.status.usb_storage {
         "USB storage connected"
@@ -1504,6 +1519,15 @@ pub fn switch_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn action_at(
+        hits: (Rectangle<i32, Physical>, Rectangle<i32, Physical>),
+        point: Point<f64, Logical>,
+        panel: Panel,
+        native: bool,
+    ) -> Option<Action> {
+        super::action_at(hits, point, panel, native, &DesktopControls::default())
+    }
 
     #[test]
     fn quick_panel_fits_720p_and_uses_the_drawn_row_and_slider_bounds() {
@@ -1567,8 +1591,10 @@ mod tests {
     fn quick_panel_changes_only_invalidate_the_bar_when_visible_state_changes() {
         let size = bounds(1920, 1.0).size;
         let mut view = View {
+            desktop_controls: DesktopControls::default(),
             theme: Default::default(),
             status: Status {
+                local_minutes: Some(780),
                 clock: "12:30".into(),
                 date: "Sun, Nov 29".into(),
                 show_date: true,

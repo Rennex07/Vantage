@@ -13,22 +13,31 @@ use super::Tool;
 pub(super) mod appearance;
 mod connectivity;
 mod date_time;
+mod desktop_controls;
+mod preset_preview;
+mod theme_sharing;
 
 const SIDEBAR_BREAKPOINT: i32 = 820;
 const MAX_PAGE_WIDTH: i32 = 840;
 
-pub(super) const PAGES: [(&str, &str, &str, &str); 9] = [
+pub(super) const PAGES: [(&str, &str, &str, &str); 10] = [
     (
         "appearance",
         "Appearance",
         "preferences-desktop-theme-symbolic",
-        "theme colors wallpaper glass effects",
+        "theme colors wallpaper glass effects import export sharing",
     ),
     (
         "display",
         "Display",
         "video-display-symbolic",
         "brightness resolution refresh screen",
+    ),
+    (
+        "desktop-controls",
+        "Desktop Controls",
+        "preferences-desktop-peripherals-symbolic",
+        "control center tiles order overview hot corners gestures touchpad swipe pinch dock position size",
     ),
     (
         "sound",
@@ -219,6 +228,7 @@ pub(super) fn show(app: &gtk::Application, initial_page: &str) {
         let widget = match id {
             "appearance" => appearance::page(),
             "display" => display_page(&window),
+            "desktop-controls" => desktop_controls::page(),
             "sound" => Sound::page(),
             "network" => connectivity::page(false),
             "bluetooth" => connectivity::page(true),

@@ -6,7 +6,7 @@ use smithay::{
 };
 use vte4::gtk::cairo::{Context, Error as CairoError, FontWeight, Format, ImageSurface, LineCap};
 
-use super::{status::Status, theme};
+use super::theme;
 use crate::palette::{Mode, Theme, mix};
 use crate::preferences::LockClock;
 
@@ -57,7 +57,8 @@ impl LockScreen {
         &mut self,
         renderer: &mut GlesRenderer,
         output: Size<i32, Physical>,
-        status: &Status,
+        time: &str,
+        subtitle: &str,
         style: LockClock,
         raster_shift: (i8, i8),
     ) -> Result<&GlesTexture, Box<dyn Error>> {
@@ -66,8 +67,8 @@ impl LockScreen {
             .round()
             .max(1.0) as i32;
         let key = (
-            status.clock.clone(),
-            status.date.clone(),
+            time.to_owned(),
+            subtitle.to_owned(),
             width,
             style,
             raster_shift,
@@ -84,17 +85,17 @@ impl LockScreen {
                         LockClock::Contours | LockClock::Compact => theme::display_font(ctx, size),
                     };
                     face(146.0);
-                    let measured = ctx.text_extents(&status.clock)?.x_advance();
+                    let measured = ctx.text_extents(time)?.x_advance();
                     if measured > 520.0 {
                         face(146.0 * 520.0 / measured);
                     }
                     theme::ink(ctx, (0.04, 0.035, 0.055), 0.43);
-                    centered(ctx, &status.clock, 280.0, 132.0)?;
+                    centered(ctx, time, 280.0, 132.0)?;
                     theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
-                    centered(ctx, &status.clock, 280.0, 128.0)?;
+                    centered(ctx, time, 280.0, 128.0)?;
                     theme::font(ctx, 19.0, FontWeight::Bold);
                     theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
-                    centered(ctx, &status.date, 280.0, 171.0)
+                    centered(ctx, subtitle, 280.0, 171.0)
                 },
                 |pixels| {
                     let phase = match raster_shift {

@@ -21,7 +21,10 @@ use smithay::{
 
 use vte4::gtk::{cairo::FontWeight, gdk_pixbuf::Pixbuf};
 
-use crate::{palette::Theme, preferences::DockPin};
+use crate::{
+    palette::Theme,
+    preferences::{DockAlignment, DockPin},
+};
 
 use super::{
     launch::{self, App, Target},
@@ -108,6 +111,7 @@ impl DockHits {
 
 pub struct DockFrame<'a> {
     pub scale: f64,
+    pub alignment: DockAlignment,
     pub now: Instant,
     pub pressed: Option<&'a Action>,
     pub pointer: Point<f64, Logical>,
@@ -265,8 +269,14 @@ impl Dock {
         if width == 0 || height == 0 || reveal == 0.0 {
             return Ok(None);
         }
+        let gap = (12.0 * scale).round() as i32;
+        let x = match view.alignment {
+            DockAlignment::Left => gap,
+            DockAlignment::Center => (bounds.size.w - width) / 2,
+            DockAlignment::Right => bounds.size.w - width - gap,
+        };
         let panel = Rectangle::new(
-            ((bounds.size.w - width) / 2, bounds.size.h - height - bottom).into(),
+            (x, bounds.size.h - height - bottom).into(),
             (width, height).into(),
         );
 

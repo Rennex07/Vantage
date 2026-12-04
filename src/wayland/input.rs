@@ -20,6 +20,7 @@ use smithay::{
 
 use crate::{
     desktop::Tool,
+    preferences::HotCorner,
     shell::{
         dock::Action as DockAction,
         launch::Target,
@@ -73,6 +74,45 @@ impl State {
         &self.cursor
     }
 
+    fn enter_overview_corner(&mut self, location: Point<f64, Logical>) {
+        let corner = self.desktop_controls.overview_corner;
+        if corner == HotCorner::Off
+            || !self.host_focused
+            || self.overview.open
+            || self.pointer.is_grabbed()
+            || self.status_panel.open()
+            || self.dock_menu.is_some()
+            || self.status_pressed.is_some()
+            || self.dock_pressed.is_some()
+            || self.dragged_window.is_some()
+            || self.resizing_window.is_some()
+            || self.fullscreen_visible(Instant::now())
+        {
+            return;
+        }
+        let Some(output) = self.spaces[self.workspaces.active].output_geometry(&self.output) else {
+            return;
+        };
+        let in_corner = |point: Point<f64, Logical>| {
+            let x = point.x - f64::from(output.loc.x);
+            let y = point.y - f64::from(output.loc.y);
+            let left = (0.0..4.0).contains(&x);
+            let right = (f64::from(output.size.w - 4)..f64::from(output.size.w)).contains(&x);
+            let top = (0.0..4.0).contains(&y);
+            let bottom = (f64::from(output.size.h - 4)..f64::from(output.size.h)).contains(&y);
+            match corner {
+                HotCorner::Off => false,
+                HotCorner::TopLeft => top && left,
+                HotCorner::TopRight => top && right,
+                HotCorner::BottomLeft => bottom && left,
+                HotCorner::BottomRight => bottom && right,
+            }
+        };
+        if in_corner(location) && !in_corner(self.pointer_location()) {
+            self.set_overview(true);
+        }
+    }
+
     fn move_pointer(&mut self, location: Point<f64, Logical>, serial: Serial, time: u32) {
         let pointer = self.pointer.clone();
         if self.lock_active() {
@@ -114,6 +154,7 @@ impl State {
             self.redraw |= old != value;
             self.status_slider = Some((kind, value));
         }
+        self.enter_overview_corner(location);
         self.move_dragged_window(location);
         self.resize_dragged_window(location);
         let hovered = self.status_action_at(location);
@@ -281,7 +322,8 @@ impl State {
                 self.workspace_swipe.cancel();
                 self.overview_pinch.begin(
                     event.fingers(),
-                    self.host_focused
+                    self.desktop_controls.overview_pinch
+                        && self.host_focused
                         && !pointer.is_grabbed()
                         && !self.status_panel.open()
                         && self.dock_menu.is_none()
@@ -308,6 +350,7 @@ impl State {
                 self.overview_pinch.cancel();
                 self.panel_swipe = None;
                 if event.fingers() == 3
+                    && self.desktop_controls.panel_swipe
                     && self.host_focused
                     && !pointer.is_grabbed()
                     && self.status_panel.is_center()
@@ -330,7 +373,8 @@ impl State {
                 }
                 self.workspace_swipe.begin(
                     event.fingers(),
-                    self.host_focused
+                    self.desktop_controls.workspace_swipe
+                        && self.host_focused
                         && !pointer.is_grabbed()
                         && !self.overview.open
                         && !self.status_panel.open()
@@ -480,6 +524,28 @@ impl State {
                                 && data.status_key(symbol, modifiers.shift, &open_tool)
                             {
                                 true
+                            } else if modifiers.logo
+                                && !modifiers.ctrl
+                                && !modifiers.alt
+                                && matches!(
+                                    symbol,
+                                    keysyms::KEY_Up
+                                        | keysyms::KEY_Down
+                                        | keysyms::KEY_Left
+                                        | keysyms::KEY_Right
+                                )
+                            {
+                                if data.overview.open {
+                                    data.place_overview_window(symbol);
+                                } else {
+                                    match symbol {
+                                        keysyms::KEY_Up => data.toggle_maximized_window(),
+                                        keysyms::KEY_Down => data.minimize_focused_window(),
+                                        keysyms::KEY_Left => data.snap_focused_window(false),
+                                        _ => data.snap_focused_window(true),
+                                    }
+                                }
+                                true
                             } else if data.overview.open && !(modifiers.ctrl && modifiers.alt) {
                                 match symbol {
                                     keysyms::KEY_Escape => data.toggle_overview(),
@@ -493,24 +559,6 @@ impl State {
                                         data.step_overview(if modifiers.shift { -1 } else { 1 })
                                     }
                                     _ => (),
-                                }
-                                true
-                            } else if modifiers.logo
-                                && !modifiers.ctrl
-                                && !modifiers.alt
-                                && matches!(
-                                    symbol,
-                                    keysyms::KEY_Up
-                                        | keysyms::KEY_Down
-                                        | keysyms::KEY_Left
-                                        | keysyms::KEY_Right
-                                )
-                            {
-                                match symbol {
-                                    keysyms::KEY_Up => data.toggle_maximized_window(),
-                                    keysyms::KEY_Down => data.minimize_focused_window(),
-                                    keysyms::KEY_Left => data.snap_focused_window(false),
-                                    _ => data.snap_focused_window(true),
                                 }
                                 true
                             } else {
@@ -967,7 +1015,7 @@ impl State {
 
     fn status_actions(&self) -> Vec<Action> {
         match self.status_panel {
-            Panel::Settings => status::control_rows(self.native_session)
+            Panel::Settings => status::control_rows(&self.desktop_controls, self.native_session)
                 .filter(|&action| {
                     status::control_action_available(
                         action,

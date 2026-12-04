@@ -930,6 +930,13 @@ impl State {
         Some(area.to_physical(1))
     }
 
+    pub fn set_dock_reserve(&mut self, reserve: i32) {
+        if self.dock_reserve != reserve {
+            self.dock_reserve = reserve;
+            self.refresh_maximized_windows();
+        }
+    }
+
     pub(super) fn center_windows(&mut self) {
         self.placement_motion.clear();
         self.dragged_window = None;

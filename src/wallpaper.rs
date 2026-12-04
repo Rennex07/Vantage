@@ -1,4 +1,8 @@
-use std::time::{Duration, Instant};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::{
@@ -16,7 +20,10 @@ use smithay::{
 
 use crate::{
     palette::{Color, Mode, Theme, mix},
-    preferences::WallpaperChoice,
+    preferences::{
+        WallpaperChoice,
+        wallpaper_asset::{self, AssetId},
+    },
     shell::timeline::{Ease, Transition},
 };
 
@@ -83,14 +90,33 @@ pub struct Wallpaper {
     light_shader: GlesTexProgram,
     current: Option<(Theme, Grade, Transition)>,
     cached: Option<(Size<i32, Physical>, Grade, GlesTexture)>,
+    live: Option<GlesTexture>,
+    custom: HashMap<AssetId, Option<GlesTexture>>,
 }
 
 impl Wallpaper {
-    pub fn override_texture(&self, choice: WallpaperChoice) -> Option<GlesTexture> {
+    pub fn reset_custom(&mut self) {
+        self.custom.clear();
+    }
+
+    pub fn override_texture(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        choice: WallpaperChoice,
+    ) -> Option<GlesTexture> {
         match choice {
             WallpaperChoice::Palette => None,
             WallpaperChoice::Contours => Some(self.contours.clone()),
             WallpaperChoice::Opal => Some(self.opal.clone()),
+            WallpaperChoice::Custom(id) => self.custom.entry(id).or_insert_with(|| {
+                match load_custom(renderer, id) {
+                    Ok(texture) => Some(texture),
+                    Err(error) => {
+                        eprintln!("Using the built-in wallpaper after an imported image failed to load: {error}");
+                        None
+                    }
+                }
+            }).clone(),
         }
     }
 
@@ -109,7 +135,66 @@ impl Wallpaper {
             )?,
             current: None,
             cached: None,
+            live: None,
+            custom: HashMap::new(),
         })
+    }
+
+    pub fn live_contours(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+        elapsed: Duration,
+        local_minutes: Option<u16>,
+    ) -> Result<GlesTexture, GlesError> {
+        let scale = (1920.0 / f64::from(size.w))
+            .min(1080.0 / f64::from(size.h))
+            .min(1.0);
+        let render_size: Size<i32, Physical> = (
+            (f64::from(size.w) * scale).round().max(1.0) as i32,
+            (f64::from(size.h) * scale).round().max(1.0) as i32,
+        )
+            .into();
+        if self.live.as_ref().is_none_or(|texture| {
+            texture.size().w != render_size.w || texture.size().h != render_size.h
+        }) {
+            self.live = Some(
+                renderer.create_buffer(Fourcc::Abgr8888, (render_size.w, render_size.h).into())?,
+            );
+        }
+        let texture = self
+            .live
+            .as_mut()
+            .expect("live wallpaper texture allocated");
+        let mut target = renderer.bind(texture)?;
+        let bounds = Rectangle::from_size(render_size);
+        let mut frame = renderer.render(&mut target, render_size, Transform::Normal)?;
+        let mut source = cover(self.contours.size(), render_size);
+        let phase = std::f64::consts::TAU * (elapsed.as_secs_f64() % 90.0) / 90.0;
+        let margin_x = source.size.w * 0.035;
+        let margin_y = source.size.h * 0.035;
+        source.loc.x += margin_x * (1.0 + 0.85 * phase.sin());
+        source.loc.y += margin_y * (1.0 + 0.70 * phase.cos());
+        source.size.w -= 2.0 * margin_x;
+        source.size.h -= 2.0 * margin_y;
+        Frame::render_texture_from_to(
+            &mut frame,
+            &self.contours,
+            source,
+            bounds,
+            &[bounds],
+            &[],
+            Transform::Normal,
+            1.0,
+        )?;
+        if let Some(minutes) = local_minutes {
+            let angle = std::f64::consts::TAU * (f64::from(minutes) - 720.0) / 1440.0;
+            let shade = (0.12 * (1.0 - angle.cos())) as f32;
+            frame.draw_solid(bounds, &[bounds], [0.0, 0.0, 0.0, shade].into())?;
+        }
+        let _ = frame.finish()?;
+        drop(target);
+        Ok(texture.clone())
     }
 
     fn grade(&mut self, theme: Theme, now: Instant, reduce_motion: bool) -> Grade {
@@ -251,12 +336,85 @@ pub fn art(mode: Mode) -> &'static [u8] {
     }
 }
 
-pub fn art_for(choice: WallpaperChoice, palette_mode: Mode) -> &'static [u8] {
-    art(match choice {
-        WallpaperChoice::Palette => palette_mode,
-        WallpaperChoice::Contours => Mode::Dark,
-        WallpaperChoice::Opal => Mode::Light,
-    })
+pub fn art_for(choice: WallpaperChoice, palette_mode: Mode) -> Cow<'static, [u8]> {
+    match choice {
+        WallpaperChoice::Palette => Cow::Borrowed(art(palette_mode)),
+        WallpaperChoice::Contours => Cow::Borrowed(art(Mode::Dark)),
+        WallpaperChoice::Opal => Cow::Borrowed(art(Mode::Light)),
+        WallpaperChoice::Custom(id) => id
+            .bytes()
+            .map_or_else(|_| Cow::Borrowed(art(palette_mode)), Cow::Owned),
+    }
+}
+
+pub fn matching_palette(choice: WallpaperChoice, mode: Mode) -> std::io::Result<Theme> {
+    let artwork = art_for(choice, mode);
+    let sample = wallpaper_asset::decode_png(&artwork)?
+        .thumbnail(80, 80)
+        .into_rgb8();
+    let normalize = |[r, g, b]: [f64; 3]| {
+        let mean = (r + g + b) / 3.0;
+        [r - mean, g - mean, b - mean]
+    };
+    let mut weighted = [0.0; 3];
+    for pixel in sample.pixels() {
+        let rgb = pixel.0.map(|value| f64::from(value) / 255.0);
+        let high = rgb.into_iter().fold(0.0, f64::max);
+        let low = rgb.into_iter().fold(1.0, f64::min);
+        let weight = (high - low) * high;
+        for (total, channel) in weighted.iter_mut().zip(normalize(rgb)) {
+            *total += channel * weight;
+        }
+    }
+    let length = |value: [f64; 3]| {
+        value
+            .into_iter()
+            .map(|channel| channel * channel)
+            .sum::<f64>()
+            .sqrt()
+    };
+    let strength = length(weighted);
+    if strength < 0.002 * f64::from(sample.width()) * f64::from(sample.height()) {
+        return Ok(match mode {
+            Mode::Dark => Theme::from_key(mode, "charcoal"),
+            Mode::Light => Theme::from_key(mode, "porcelain"),
+        });
+    }
+    let choices: Vec<_> = match mode {
+        Mode::Dark => (0..crate::palette::DARK_COLORS.len())
+            .map(Theme::dark)
+            .collect(),
+        Mode::Light => (0..crate::palette::LIGHT_COLORS.len())
+            .map(Theme::light)
+            .collect(),
+    };
+    let similarity = |theme: &Theme| {
+        let (r, g, b) = if mode == Mode::Dark {
+            theme.dark_tint()
+        } else {
+            theme.light_tint()
+        };
+        let chroma = normalize([r, g, b]);
+        weighted
+            .into_iter()
+            .zip(chroma)
+            .map(|(from, to)| from * to)
+            .sum::<f64>()
+            / length(chroma).max(f64::EPSILON)
+    };
+    Ok(choices
+        .into_iter()
+        .max_by(|left, right| similarity(left).total_cmp(&similarity(right)))
+        .unwrap_or_default())
+}
+
+fn load_custom(
+    renderer: &mut GlesRenderer,
+    id: AssetId,
+) -> Result<GlesTexture, Box<dyn std::error::Error>> {
+    let image = wallpaper_asset::decode_png(&id.bytes()?)?.into_rgba8();
+    let size = (image.width().try_into()?, image.height().try_into()?).into();
+    Ok(renderer.import_memory(image.as_raw(), Fourcc::Abgr8888, size, false)?)
 }
 
 fn load(

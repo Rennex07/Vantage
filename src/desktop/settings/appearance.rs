@@ -1,9 +1,10 @@
-use vte4::gtk::{self, gdk, glib, prelude::*};
+use vte4::gtk::{self, gdk, gio, glib, prelude::*};
 
 use super::{error_label, label, section, set_error};
 use crate::palette::{DARK_COLORS, LIGHT_COLORS, Mode, Theme};
 use crate::preferences::{
-    self, Aod, AppearancePreset, Effects, LockClock, TextSize, WallpaperChoice,
+    self, Aod, AodTiming, AppearancePreset, Effects, LockClock, LockClockPlacement, TextSize,
+    WallpaperChoice, WallpaperMotion, theme_file::ThemeParts,
 };
 
 pub(in crate::desktop) const TEXT_SIZES: [TextSize; 3] =
@@ -50,29 +51,47 @@ pub(super) fn page() -> gtk::Box {
     let preset = gtk::DropDown::builder().model(&presets).build();
     preset.update_property(&[gtk::accessible::Property::Label("Appearance preset")]);
     preset.set_selected(u32::from(current.theme.mode == Mode::Light));
-    let preview = gtk::Picture::new();
-    preview.set_content_fit(gtk::ContentFit::Cover);
-    preview.set_can_shrink(true);
-    preview.set_hexpand(true);
-    preview.set_vexpand(true);
-    let frame = gtk::Overlay::new();
-    frame.set_height_request(112);
-    frame.set_overflow(gtk::Overflow::Hidden);
-    frame.add_overlay(&preview);
-    let refresh_preview = |preset: &gtk::DropDown, preview: &gtk::Picture| {
-        let choice = selected_preset(preset.selected());
-        let bytes =
-            glib::Bytes::from_static(crate::wallpaper::art_for(choice.desktop, choice.theme.mode));
-        if let Ok(image) = gdk::Texture::from_bytes(&bytes) {
-            preview.set_paintable(Some(&image));
-            preview.set_alternative_text(Some("Preset desktop wallpaper"));
+    let preview = super::preset_preview::Preview::new();
+    let options = [
+        "Color palette",
+        "Desktop wallpaper",
+        "Lock wallpaper",
+        "Lock clock",
+    ]
+    .map(gtk::CheckButton::with_label);
+    let parts = gtk::FlowBox::builder()
+        .max_children_per_line(4)
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    for option in &options {
+        option.set_active(true);
+        parts.append(option);
+    }
+    let refresh_preview = {
+        let preset = preset.downgrade();
+        let options = options.each_ref().map(|option| option.downgrade());
+        let preview = preview.clone();
+        move || {
+            if let Some(preset) = preset.upgrade() {
+                let active = options
+                    .each_ref()
+                    .map(|option| option.upgrade().is_some_and(|option| option.is_active()));
+                let current = preferences::appearance();
+                let shown = ThemeParts::from_preset(selected_preset(preset.selected()), active)
+                    .merge(current.into());
+                preview.update(shown, current.aod);
+            }
         }
     };
-    refresh_preview(&preset, &preview);
+    refresh_preview();
     preset.connect_selected_notify({
-        let preview = preview.clone();
-        move |preset| refresh_preview(preset, &preview)
+        let refresh = refresh_preview.clone();
+        move |_| refresh()
     });
+    for option in &options {
+        let refresh = refresh_preview.clone();
+        option.connect_toggled(move |_| refresh());
+    }
     let apply = gtk::Button::with_label("Apply preset");
     let undo = gtk::Button::with_label("Undo preset");
     undo.set_sensitive(false);
@@ -93,9 +112,12 @@ pub(super) fn page() -> gtk::Box {
             undo.clone(),
         );
         let preset = preset.clone();
+        let options = options.clone();
         move |_| {
             let old = AppearancePreset::from(preferences::appearance());
-            let next = selected_preset(preset.selected());
+            let active = options.each_ref().map(gtk::CheckButton::is_active);
+            let next =
+                ThemeParts::from_preset(selected_preset(preset.selected()), active).merge(old);
             if old != next && apply_preset_parts(next, &error) {
                 previous.set(Some((old, next)));
                 undo.set_sensitive(true);
@@ -123,13 +145,15 @@ pub(super) fn page() -> gtk::Box {
         }
     });
     looks.append(&preset);
-    looks.append(&frame);
+    looks.append(&preview.widget);
+    looks.append(&parts);
     let preset_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     preset_actions.append(&apply);
     preset_actions.append(&undo);
     let save_preset = gtk::Button::with_label("Save personal preset");
     save_preset.connect_clicked({
-        let (error, preset, preview) = (error.clone(), preset.clone(), preview.clone());
+        let (error, preset, refresh_preview) =
+            (error.clone(), preset.clone(), refresh_preview.clone());
         move |_| {
             let value = AppearancePreset::from(preferences::appearance());
             match preferences::save_personal_preset(value) {
@@ -138,7 +162,7 @@ pub(super) fn page() -> gtk::Box {
                         presets.append("Personal preset");
                     }
                     preset.set_selected(2);
-                    refresh_preview(&preset, &preview);
+                    refresh_preview();
                     set_error(&error, None);
                 }
                 Err(reason) => set_error(&error, Some(&reason.to_string())),
@@ -150,6 +174,43 @@ pub(super) fn page() -> gtk::Box {
     let wallpapers = section(&content, "Wallpaper");
     wallpaper_setting(&wallpapers, false);
     wallpaper_setting(&wallpapers, true);
+    let motion = section(&content, "Live wallpaper");
+    let motion_choices = gtk::DropDown::from_strings(&WallpaperMotion::LABELS);
+    motion_choices.update_property(&[gtk::accessible::Property::Label("Desktop wallpaper motion")]);
+    let motion_index = |choice| {
+        WallpaperMotion::ALL
+            .iter()
+            .position(|&motion| motion == choice)
+            .unwrap_or_default() as u32
+    };
+    motion_choices.set_selected(motion_index(current.wallpaper_motion));
+    motion_choices.connect_selected_notify({
+        let error = error.clone();
+        move |control| {
+            let Some(&choice) = WallpaperMotion::ALL.get(control.selected() as usize) else {
+                return;
+            };
+            let mut appearance = preferences::appearance();
+            let old = appearance.wallpaper_motion;
+            if old == choice {
+                return;
+            }
+            appearance.wallpaper_motion = choice;
+            if choice != WallpaperMotion::Off {
+                appearance.desktop_wallpaper = WallpaperChoice::Contours;
+            }
+            if !save(appearance, &error) {
+                control.set_selected(motion_index(old));
+            }
+        }
+    });
+    motion.append(&motion_choices);
+    let hint = label(
+        "Motion uses the Contours desktop wallpaper. It pauses for fullscreen, Battery Saver, and Reduce Motion.",
+    );
+    hint.add_css_class("dim-label");
+    motion.append(&hint);
+    super::theme_sharing::append(&content);
     mode.connect_selected_notify({
         let palettes = palettes.clone();
         let error = error.clone();
@@ -177,6 +238,31 @@ pub(super) fn page() -> gtk::Box {
     palette_heading.add_css_class("heading");
     colors.append(&palette_heading);
     colors.append(&palettes);
+    let sample_palette = gtk::Button::with_label("Pick palette from desktop wallpaper");
+    sample_palette.connect_clicked({
+        let palettes = palettes.clone();
+        let error = error.clone();
+        move |_| {
+            let mut appearance = preferences::appearance();
+            match crate::wallpaper::matching_palette(
+                appearance.desktop_wallpaper,
+                appearance.theme.mode,
+            ) {
+                Ok(theme) => {
+                    appearance.theme = theme;
+                    if save(appearance, &error) {
+                        show_palette(&palettes, theme);
+                    }
+                }
+                Err(error_reason) => set_error(
+                    &error,
+                    Some(&format!("Could not read wallpaper colors. {error_reason}")),
+                ),
+            }
+        }
+    });
+    colors.append(&sample_palette);
+    color_schedule(&content, current.color_schedule, &error);
     effects.connect_selected_notify({
         let error = error.clone();
         move |control| {
@@ -251,6 +337,46 @@ pub(super) fn page() -> gtk::Box {
     content
 }
 
+fn color_schedule(content: &gtk::Box, current: Option<(u8, u8)>, error: &gtk::Label) {
+    let schedule = section(content, "Automatic color mode");
+    let enabled = gtk::CheckButton::with_label("Switch between the saved light and dark palettes");
+    enabled.set_active(current.is_some());
+    let (day, night) = current.unwrap_or((7, 19));
+    let hours = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let light = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
+    let dark = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
+    for (title, control, hour) in [
+        ("Light from (24-hour time)", &light, day),
+        ("Dark from (24-hour time)", &dark, night),
+    ] {
+        control.set_value(f64::from(hour));
+        control.update_property(&[gtk::accessible::Property::Label(title)]);
+        hours.append(&label(title));
+        hours.append(control);
+    }
+    enabled
+        .bind_property("active", &hours, "sensitive")
+        .sync_create()
+        .build();
+    schedule.append(&enabled);
+    schedule.append(&hours);
+    let apply = gtk::Button::with_label("Apply color schedule");
+    let error = error.clone();
+    apply.connect_clicked(move |_| {
+        let times = enabled
+            .is_active()
+            .then(|| (light.value_as_int() as u8, dark.value_as_int() as u8));
+        if times.is_some_and(|(light, dark)| light == dark) {
+            set_error(&error, Some("Choose different light and dark start hours."));
+            return;
+        }
+        let mut appearance = preferences::appearance();
+        appearance.color_schedule = times;
+        save(appearance, &error);
+    });
+    schedule.append(&apply);
+}
+
 fn selected_preset(index: u32) -> AppearancePreset {
     if index == 2
         && let Some(personal) = preferences::personal_preset()
@@ -281,7 +407,9 @@ fn wallpaper_setting(parent: &gtk::Box, lock: bool) {
     } else {
         "Desktop wallpaper"
     };
-    let choices = gtk::DropDown::from_strings(&WallpaperChoice::LABELS);
+    let names = gtk::StringList::new(&WallpaperChoice::LABELS);
+    let choices = gtk::DropDown::builder().model(&names).build();
+    let imported = std::rc::Rc::new(std::cell::Cell::new(None));
     let title = label(name);
     title.set_mnemonic_widget(Some(&choices));
     choices.update_property(&[gtk::accessible::Property::Label(name)]);
@@ -304,22 +432,31 @@ fn wallpaper_setting(parent: &gtk::Box, lock: bool) {
     };
     let refresh = {
         let updating = updating.clone();
+        let imported = imported.clone();
         move |choices: &gtk::DropDown,
               preview: &gtk::Picture,
               appearance: preferences::Appearance| {
             let choice = selected_wallpaper(appearance);
-            let index = WallpaperChoice::ALL
-                .iter()
-                .position(|item| *item == choice)
-                .unwrap_or_default();
             updating.set(true);
-            choices.set_selected(index as u32);
+            let index = if let WallpaperChoice::Custom(id) = choice {
+                imported.set(Some(id));
+                if names.n_items() == WallpaperChoice::ALL.len() as u32 {
+                    names.append("Imported image");
+                }
+                WallpaperChoice::ALL.len() as u32
+            } else {
+                WallpaperChoice::ALL
+                    .iter()
+                    .position(|item| *item == choice)
+                    .unwrap_or_default() as u32
+            };
+            choices.set_selected(index);
             updating.set(false);
             let bytes =
-                glib::Bytes::from_static(crate::wallpaper::art_for(choice, appearance.theme.mode));
+                glib::Bytes::from_owned(crate::wallpaper::art_for(choice, appearance.theme.mode));
             if let Ok(texture) = gdk::Texture::from_bytes(&bytes) {
                 preview.set_paintable(Some(&texture));
-                preview.set_alternative_text(Some(WallpaperChoice::LABELS[index]));
+                preview.set_alternative_text(names.string(index).as_deref());
             }
         }
     };
@@ -331,9 +468,11 @@ fn wallpaper_setting(parent: &gtk::Box, lock: bool) {
             if updating.get() {
                 return;
             }
-            let Some(&choice) = WallpaperChoice::ALL.get(choices.selected() as usize) else {
-                return;
-            };
+            let choice = WallpaperChoice::ALL
+                .get(choices.selected() as usize)
+                .copied()
+                .or_else(|| imported.get().map(WallpaperChoice::Custom));
+            let Some(choice) = choice else { return };
             let mut appearance = preferences::appearance();
             if lock {
                 appearance.lock_wallpaper = choice;
@@ -361,7 +500,178 @@ fn wallpaper_setting(parent: &gtk::Box, lock: bool) {
     parent.append(&title);
     parent.append(&choices);
     parent.append(&frame);
+    let import = gtk::Button::with_label(if lock {
+        "Import lock wallpaper"
+    } else {
+        "Import desktop wallpaper"
+    });
+    import.connect_clicked({
+        let status = result.clone();
+        move |button| import_wallpaper(button, lock, &status)
+    });
+    parent.append(&import);
     parent.append(&result);
+}
+
+fn import_wallpaper(button: &gtk::Button, lock: bool, status: &gtk::Label) {
+    let Some(parent) = button.root().and_downcast::<gtk::Window>() else {
+        return;
+    };
+    let png = gtk::FileFilter::new();
+    png.set_name(Some("PNG images"));
+    png.add_mime_type("image/png");
+    let picker = gtk::FileDialog::builder()
+        .title("Open a PNG wallpaper")
+        .default_filter(&png)
+        .build();
+    let window = parent.downgrade();
+    let status = status.clone();
+    picker.open(
+        Some(&parent),
+        gio::Cancellable::NONE,
+        move |result| match result {
+            Ok(file) => {
+                let image = file
+                    .path()
+                    .ok_or_else(|| std::io::Error::other("Choose a local PNG image."))
+                    .and_then(|path| preferences::wallpaper_asset::read_png_file(&path))
+                    .and_then(|bytes| preferences::wallpaper_asset::decode_png(&bytes));
+                match image {
+                    Ok(image) => {
+                        if let Some(parent) = window.upgrade() {
+                            crop_wallpaper(&parent, image, lock, &status);
+                        }
+                    }
+                    Err(error) => set_error(
+                        &status,
+                        Some(&format!("Could not open the wallpaper. {error}")),
+                    ),
+                }
+            }
+            Err(error) if !error.matches(gtk::DialogError::Dismissed) => {
+                set_error(
+                    &status,
+                    Some(&format!("Could not open the wallpaper picker. {error}")),
+                );
+            }
+            Err(_) => (),
+        },
+    );
+}
+
+fn crop_wallpaper(
+    parent: &gtk::Window,
+    image: image::DynamicImage,
+    lock: bool,
+    status: &gtk::Label,
+) {
+    use preferences::wallpaper_asset;
+    let ratio = parent
+        .surface()
+        .and_then(|surface| WidgetExt::display(parent).monitor_at_surface(&surface))
+        .map(|monitor| monitor.geometry())
+        .filter(|geometry| geometry.width() > 0 && geometry.height() > 0)
+        .map_or(1.6, |geometry| {
+            f64::from(geometry.width()) / f64::from(geometry.height())
+        });
+    let dialog = gtk::Window::builder()
+        .title("Frame wallpaper")
+        .transient_for(parent)
+        .modal(true)
+        .default_width(490)
+        .default_height(470)
+        .build();
+    let content = super::page("Frame wallpaper");
+    let preview = gtk::Picture::builder()
+        .height_request(180)
+        .can_shrink(true)
+        .alternative_text("Wallpaper crop preview")
+        .content_fit(gtk::ContentFit::Contain)
+        .build();
+    let x = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
+    let y = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
+    x.set_value(0.5);
+    y.set_value(0.5);
+    let input_ratio = f64::from(image.width()) / f64::from(image.height());
+    x.set_sensitive(input_ratio > ratio);
+    y.set_sensitive(input_ratio < ratio);
+    let preview_src = std::rc::Rc::new(image.thumbnail(720, 720));
+    let update = {
+        let (x, y, preview, preview_src) = (
+            x.downgrade(),
+            y.downgrade(),
+            preview.downgrade(),
+            preview_src,
+        );
+        move || {
+            let (Some(x), Some(y), Some(preview)) = (x.upgrade(), y.upgrade(), preview.upgrade())
+            else {
+                return;
+            };
+            let cropped =
+                wallpaper_asset::frame(&preview_src, ratio, x.value(), y.value()).into_rgb8();
+            let (width, height) = (cropped.width() as i32, cropped.height() as i32);
+            let bytes = glib::Bytes::from_owned(cropped.into_raw());
+            let texture = gdk::MemoryTexture::new(
+                width,
+                height,
+                gdk::MemoryFormat::R8g8b8,
+                &bytes,
+                width as usize * 3,
+            );
+            preview.set_paintable(Some(&texture));
+        }
+    };
+    update();
+    content.append(&preview);
+    for (title, control) in [("Horizontal crop", &x), ("Vertical crop", &y)] {
+        control.update_property(&[gtk::accessible::Property::Label(title)]);
+        control.connect_value_changed({
+            let update = update.clone();
+            move |_| update()
+        });
+        content.append(&label(title));
+        content.append(control);
+    }
+    let result = error_label();
+    let apply = gtk::Button::with_label("Use wallpaper");
+    apply.add_css_class("suggested-action");
+    apply.connect_clicked({
+        let dialog = dialog.downgrade();
+        let result = result.clone();
+        let status = status.clone();
+        move |_| {
+            let cropped = wallpaper_asset::frame(&image, ratio, x.value(), y.value());
+            match wallpaper_asset::save(&cropped) {
+                Ok(id) => {
+                    let mut appearance = preferences::appearance();
+                    if lock {
+                        appearance.lock_wallpaper = WallpaperChoice::Custom(id);
+                    } else {
+                        appearance.desktop_wallpaper = WallpaperChoice::Custom(id);
+                    }
+                    if save(appearance, &result) {
+                        set_error(&status, None);
+                        if let Some(dialog) = dialog.upgrade() {
+                            dialog.close();
+                        }
+                    }
+                }
+                Err(error) => set_error(
+                    &result,
+                    Some(&format!("Could not save the wallpaper. {error}")),
+                ),
+            }
+        }
+    });
+    content.append(&apply);
+    content.append(&result);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&content)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    dialog.set_child(Some(&scroll));
+    dialog.present();
 }
 
 pub(super) fn accessibility_page() -> gtk::Box {
@@ -468,6 +778,60 @@ pub(super) fn lock_page(parent: &gtk::ApplicationWindow) -> gtk::Box {
     });
     clock.append(&face);
     clock.append(&face_error);
+    clock.append(&label("Clock placement"));
+    let placement = gtk::DropDown::from_strings(&LockClockPlacement::LABELS);
+    placement.update_property(&[gtk::accessible::Property::Label("Clock placement")]);
+    let placement_index = |value| {
+        LockClockPlacement::ALL
+            .iter()
+            .position(|&item| item == value)
+            .unwrap_or_default() as u32
+    };
+    placement.set_selected(placement_index(current.lock_clock_placement));
+    placement.connect_selected_notify({
+        let error = error.clone();
+        move |control| {
+            let Some(&choice) = LockClockPlacement::ALL.get(control.selected() as usize) else {
+                return;
+            };
+            let mut value = preferences::appearance();
+            let old = value.lock_clock_placement;
+            if old != choice {
+                value.lock_clock_placement = choice;
+                if !save(value, &error) {
+                    control.set_selected(placement_index(old));
+                }
+            }
+        }
+    });
+    clock.append(&placement);
+    let details = section(&content, "Lock and ambient details");
+    for (title, active, battery) in [
+        ("Show date", current.lock_date, false),
+        ("Show battery level", current.lock_battery, true),
+    ] {
+        let toggle = gtk::CheckButton::with_label(title);
+        toggle.set_active(active);
+        toggle.connect_toggled({
+            let error = error.clone();
+            move |toggle| {
+                let mut appearance = preferences::appearance();
+                let field = if battery {
+                    &mut appearance.lock_battery
+                } else {
+                    &mut appearance.lock_date
+                };
+                let previous = *field;
+                if previous != toggle.is_active() {
+                    *field = toggle.is_active();
+                    if !save(appearance, &error) {
+                        toggle.set_active(previous);
+                    }
+                }
+            }
+        });
+        details.append(&toggle);
+    }
     let ambient = section(&content, "Always-on display");
     let aod = gtk::DropDown::from_strings(&["Off", "Clock only", "Full-screen wallpaper"]);
     aod.update_property(&[gtk::accessible::Property::Label("Always-on display")]);
@@ -534,8 +898,74 @@ pub(super) fn lock_page(parent: &gtk::ApplicationWindow) -> gtk::Box {
         buttons.append(&button);
     }
     ambient.append(&buttons);
-    ambient.append(&error);
+    ambient_timing(&content, current.aod_timing, &error);
+    content.append(&error);
     content
+}
+
+fn ambient_timing(content: &gtk::Box, current: AodTiming, error: &gtk::Label) {
+    let timing = section(content, "Ambient timing");
+    let timed = gtk::CheckButton::with_label("Blank the ambient view after a short glance");
+    timed.set_active(current.glance_seconds.is_some());
+    let seconds = gtk::SpinButton::with_range(5.0, 300.0, 5.0);
+    seconds.set_value(f64::from(current.glance_seconds.unwrap_or(30)));
+    seconds.update_property(&[gtk::accessible::Property::Label(
+        "Glance duration in seconds",
+    )]);
+    timed
+        .bind_property("active", &seconds, "sensitive")
+        .sync_create()
+        .build();
+    timing.append(&timed);
+    timing.append(&label("Glance duration in seconds"));
+    timing.append(&seconds);
+
+    let scheduled =
+        gtk::CheckButton::with_label("Show the ambient view only during scheduled hours");
+    scheduled.set_active(current.hours.is_some());
+    let (start_hour, end_hour) = current.hours.unwrap_or((7, 23));
+    let start = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
+    let end = gtk::SpinButton::with_range(0.0, 23.0, 1.0);
+    start.set_value(f64::from(start_hour));
+    end.set_value(f64::from(end_hour));
+    let hours = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    for (title, control) in [
+        ("Start hour (24-hour time)", &start),
+        ("End hour (24-hour time)", &end),
+    ] {
+        control.update_property(&[gtk::accessible::Property::Label(title)]);
+        hours.append(&label(title));
+        hours.append(control);
+    }
+    scheduled
+        .bind_property("active", &hours, "sensitive")
+        .sync_create()
+        .build();
+    timing.append(&scheduled);
+    timing.append(&hours);
+    let hint = label(
+        "Use different start and end hours. The schedule follows local time and can cross midnight.",
+    );
+    hint.add_css_class("dim-label");
+    timing.append(&hint);
+    let apply = gtk::Button::with_label("Apply timing");
+    let error = error.clone();
+    apply.connect_clicked(move |_| {
+        let hours = scheduled
+            .is_active()
+            .then(|| (start.value_as_int() as u8, end.value_as_int() as u8));
+        if hours.is_some_and(|(start, end)| start == end) {
+            set_error(&error, Some("Choose different start and end hours."));
+            return;
+        }
+        let mut value = preferences::appearance();
+        value.aod_timing = AodTiming {
+            glance_seconds: timed.is_active().then(|| seconds.value_as_int() as u16),
+            hours,
+        };
+        save(value, &error);
+    });
+    timing.append(&apply);
 }
 
 fn show_palette(palettes: &gtk::Stack, theme: Theme) {
@@ -668,7 +1098,7 @@ fn preview(parent: &gtk::ApplicationWindow, wallpaper: bool) {
     let mut scrim = None;
     if wallpaper {
         let appearance = preferences::appearance();
-        let bytes = glib::Bytes::from_static(crate::wallpaper::art_for(
+        let bytes = glib::Bytes::from_owned(crate::wallpaper::art_for(
             appearance.lock_wallpaper,
             appearance.theme.mode,
         ));

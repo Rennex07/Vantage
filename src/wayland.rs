@@ -79,6 +79,7 @@ pub struct State {
     pub status_panel: Panel,
     pub status_hovered: Option<Action>,
     pub status_focus: Option<Action>,
+    pub desktop_controls: crate::preferences::DesktopControls,
     pub panel_swipe: Option<status::Swipe>,
     pub panel_mix: f64,
     pub panel_settle: Option<Duration>,
@@ -98,7 +99,7 @@ pub struct State {
     lock: lock::Lock,
     pub status_hits: Option<(Rectangle<i32, Physical>, Rectangle<i32, Physical>)>,
     pub bar_height: Option<i32>,
-    host_focused: bool,
+    pub(crate) host_focused: bool,
     last_activity: Instant,
     idle_lock_minutes: u64,
     pub workspaces: Workspaces,
@@ -196,6 +197,7 @@ impl State {
             status_panel: Panel::Closed,
             status_hovered: None,
             status_focus: None,
+            desktop_controls: crate::preferences::desktop_controls(),
             panel_swipe: None,
             panel_mix: 0.0,
             panel_settle: None,
@@ -249,7 +251,7 @@ impl State {
             controls: None,
             control_snapshot: Default::default(),
             display_brightness: crate::preferences::brightness(),
-            appearance: crate::preferences::appearance(),
+            appearance: crate::console::desktop_appearance(),
             display: display.clone(),
             data_device: DataDeviceState::new::<Self>(display),
             output,
@@ -400,7 +402,13 @@ impl State {
             {
                 return Some(action);
             }
-            let action = status::action_at(hits, point, self.status_panel, self.native_session)?;
+            let action = status::action_at(
+                hits,
+                point,
+                self.status_panel,
+                self.native_session,
+                &self.desktop_controls,
+            )?;
             match action {
                 Action::TrayRow(index) => self
                     .control_snapshot
@@ -534,7 +542,30 @@ impl State {
             self.dock_menu = None;
             self.redraw = true;
         }
-        let appearance = crate::preferences::appearance();
+        let controls = crate::preferences::desktop_controls();
+        if controls != self.desktop_controls {
+            let tiles_changed = controls.tiles != self.desktop_controls.tiles;
+            if self.desktop_controls.dock_alignment != controls.dock_alignment
+                || self.desktop_controls.dock_size != controls.dock_size
+            {
+                self.dock_hits = None;
+                self.dock_pressed = None;
+                self.dock_menu = None;
+                self.dock_menu_press = None;
+            }
+            self.desktop_controls = controls;
+            self.workspace_swipe.cancel();
+            self.overview_pinch.cancel();
+            self.panel_swipe = None;
+            if tiles_changed && self.status_panel == Panel::Settings {
+                self.status_focus = None;
+                self.status_hovered = None;
+                self.status_pressed = None;
+                self.status_slider = None;
+            }
+            self.redraw = true;
+        }
+        let appearance = crate::preferences::display_appearance(self.status.local_minutes);
         if self.appearance != appearance {
             self.appearance = appearance;
             self.refresh_status();

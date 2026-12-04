@@ -181,6 +181,34 @@ impl State {
         self.redraw = true;
     }
 
+    pub(super) fn place_overview_window(&mut self, key: u32) {
+        use smithay::input::keyboard::keysyms;
+        let index = self.overview.selected;
+        let Some(window) = self
+            .overview
+            .cards
+            .get(index)
+            .map(|card| card.window.clone())
+        else {
+            return;
+        };
+        if self.spaces[self.workspaces.active]
+            .element_location(&window)
+            .is_none()
+            || window.bbox().size.is_empty()
+        {
+            return;
+        }
+        self.choose_overview(index);
+        match key {
+            keysyms::KEY_Up => self.toggle_maximized_window(),
+            keysyms::KEY_Down => self.minimize_focused_window(),
+            keysyms::KEY_Left => self.snap_focused_window(false),
+            keysyms::KEY_Right => self.snap_focused_window(true),
+            _ => (),
+        }
+    }
+
     pub(super) fn choose_overview(&mut self, index: usize) {
         let window = self
             .overview
