@@ -1,3 +1,8 @@
+#[cfg(not(feature = "native-vulkan"))]
+use crate::render_backend::PixelProgram;
+use crate::render_backend::{SceneError, SceneFrame, SceneRenderer, SceneTarget, SceneTexture};
+#[cfg(not(feature = "native-vulkan"))]
+use smithay::backend::renderer::gles::{Uniform, UniformName, UniformType};
 use std::{
     error::Error,
     ffi::{CStr, OsString},
@@ -14,10 +19,6 @@ use smithay::{
             element::{
                 Element, Id,
                 utils::{Relocate, RelocateRenderElement},
-            },
-            gles::{
-                GlesFrame, GlesPixelProgram, GlesRenderer, GlesTarget, GlesTexture, Uniform,
-                UniformName, UniformType,
             },
             sync::SyncPoint,
             utils::draw_render_elements,
@@ -142,7 +143,7 @@ type AlertAppearance = (
     Option<status::Action>,
     Option<status::Action>,
 );
-type AlertTexture = (u64, usize, AlertAppearance, GlesTexture);
+type AlertTexture = (u64, usize, AlertAppearance, SceneTexture);
 
 impl PanelMotion {
     fn amount(&mut self, target: Panel, now: Instant, reduce_motion: bool) -> f64 {
@@ -193,7 +194,7 @@ impl CursorDamage {
 }
 
 struct RetainedScene {
-    base: GlesTexture,
+    base: SceneTexture,
     damage: CursorDamage,
 }
 
@@ -203,7 +204,7 @@ struct CloseSnapshot {
     id: Id,
     workspace: usize,
     bounds: Rectangle<i32, Physical>,
-    texture: GlesTexture,
+    texture: SceneTexture,
     dependencies: Vec<(Id, u64, Rectangle<i32, Physical>)>,
     captured: Instant,
     theme: crate::palette::Theme,
@@ -215,12 +216,12 @@ struct ClosingWindow {
 }
 
 fn capture_closing_window(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     windows: &WindowScene,
     bounds: Rectangle<i32, Physical>,
-    reuse: Option<GlesTexture>,
+    reuse: Option<SceneTexture>,
     frost: Option<crate::palette::Theme>,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     let candidate = windows
         .close_candidate
         .as_ref()
@@ -263,7 +264,7 @@ type DockMenuTexture = (
     crate::palette::Theme,
     Size<i32, Physical>,
     Option<usize>,
-    GlesTexture,
+    SceneTexture,
 );
 
 pub struct DrawGeometry {
@@ -297,16 +298,17 @@ pub struct Scene {
     fullscreen_motion: Animation,
     lockscreen: LockScreen,
     started: Instant,
-    cursor: Option<GlesTexture>,
-    launch_card: GlesPixelProgram,
-    notice: Option<(String, &'static str, GlesTexture)>,
+    cursor: Option<SceneTexture>,
+    #[cfg(not(feature = "native-vulkan"))]
+    launch_card: PixelProgram,
+    notice: Option<(String, &'static str, SceneTexture)>,
     notification_panel: Option<AlertTexture>,
-    notification_banner: Option<(u64, crate::palette::Theme, GlesTexture)>,
+    notification_banner: Option<(u64, crate::palette::Theme, SceneTexture)>,
     dock_menu_texture: Option<DockMenuTexture>,
     label_theme: crate::palette::Theme,
-    previous_bar: Option<(Size<i32, Physical>, GlesTexture)>,
-    overview_labels: std::collections::HashMap<String, GlesTexture>,
-    overview_controls: Option<(OverviewStyle, GlesTexture)>,
+    previous_bar: Option<(Size<i32, Physical>, SceneTexture)>,
+    overview_labels: std::collections::HashMap<String, SceneTexture>,
+    overview_controls: Option<(OverviewStyle, SceneTexture)>,
 }
 
 impl Scene {
@@ -320,10 +322,11 @@ impl Scene {
         }
     }
     pub fn new(
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         draw_cursor: bool,
         safe_graphics: bool,
     ) -> Result<Self, Box<dyn Error>> {
+        #[cfg(not(feature = "native-vulkan"))]
         let live_wallpaper_available = !safe_graphics
             && renderer
                 .with_context(|gl| {
@@ -336,6 +339,8 @@ impl Scene {
                         )
                 })
                 .unwrap_or(false);
+        #[cfg(feature = "native-vulkan")]
+        let live_wallpaper_available = false; // Enable after native offscreen pacing is validated.
         Ok(Self {
             wallpaper: Wallpaper::new(renderer)?,
             wallpaper_choices: Default::default(),
@@ -346,6 +351,9 @@ impl Scene {
             closing: None,
             snapshot_failed: false,
             snapshot_output: None,
+            #[cfg(feature = "native-vulkan")]
+            glass: None,
+            #[cfg(not(feature = "native-vulkan"))]
             glass: (!safe_graphics)
                 .then(|| Glass::new(renderer))
                 .and_then(|result| {
@@ -366,6 +374,7 @@ impl Scene {
             lockscreen: LockScreen::default(),
             started: Instant::now(),
             cursor: draw_cursor.then(|| load_cursor(renderer)).transpose()?,
+            #[cfg(not(feature = "native-vulkan"))]
             launch_card: renderer.compile_custom_pixel_shader(
                 include_str!("shell/launch.frag"),
                 &[
@@ -436,7 +445,7 @@ impl Scene {
     fn update_closing_window(
         &mut self,
         state: &mut State,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         windows: &WindowScene,
         bounds: Rectangle<i32, Physical>,
         now: Instant,
@@ -546,8 +555,8 @@ impl Scene {
     pub fn draw_native(
         &mut self,
         state: &mut State,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        renderer: &mut SceneRenderer,
+        target: &mut SceneTarget<'_>,
         size: Size<i32, Physical>,
         scale: f64,
         damage: NativeDamage,
@@ -625,8 +634,8 @@ impl Scene {
     pub fn draw(
         &mut self,
         state: &mut State,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        renderer: &mut SceneRenderer,
+        target: &mut SceneTarget<'_>,
         geometry: DrawGeometry,
         include_cursor: bool,
     ) -> Result<SyncPoint, Box<dyn Error>> {
@@ -1398,6 +1407,7 @@ impl Scene {
         {
             draw_launch_card(
                 &mut frame,
+                #[cfg(not(feature = "native-vulkan"))]
                 &self.launch_card,
                 bounds,
                 theme.colors(),
@@ -1585,7 +1595,7 @@ impl Scene {
 }
 
 fn lock_clock_bounds(
-    clock: &GlesTexture,
+    clock: &SceneTexture,
     bounds: Rectangle<i32, Physical>,
     dim: f32,
     signing_in: f32,
@@ -1603,11 +1613,11 @@ fn lock_clock_bounds(
 }
 
 pub(crate) fn dim_wallpaper(
-    frame: &mut GlesFrame<'_, '_>,
+    frame: &mut SceneFrame<'_, '_>,
     bounds: Rectangle<i32, Physical>,
     strength: f32,
     theme: crate::palette::Theme,
-) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+) -> Result<(), SceneError> {
     if strength > 0.0 {
         frame.draw_solid(bounds, &[bounds], theme.overview_scrim(strength).into())?;
     }
@@ -1615,10 +1625,10 @@ pub(crate) fn dim_wallpaper(
 }
 
 fn overview_label(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     title: &str,
     colors: crate::palette::Palette,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     theme::texture(renderer, (230, 26).into(), |context| {
         theme::frost_surface(
@@ -1643,21 +1653,21 @@ fn overview_label(
 }
 
 fn draw_texture(
-    frame: &mut GlesFrame<'_, '_>,
-    texture: &GlesTexture,
+    frame: &mut SceneFrame<'_, '_>,
+    texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
-) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+) -> Result<(), SceneError> {
     draw_texture_with_opacity(frame, texture, target, bounds, 1.0)
 }
 
 fn draw_texture_with_opacity(
-    frame: &mut GlesFrame<'_, '_>,
-    texture: &GlesTexture,
+    frame: &mut SceneFrame<'_, '_>,
+    texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
     opacity: f32,
-) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+) -> Result<(), SceneError> {
     if let Some(visible) = target.intersection(bounds) {
         Frame::render_texture_from_to(
             frame,
@@ -1674,43 +1684,61 @@ fn draw_texture_with_opacity(
 }
 
 fn draw_launch_card(
-    frame: &mut GlesFrame<'_, '_>,
-    program: &GlesPixelProgram,
+    frame: &mut SceneFrame<'_, '_>,
+    #[cfg(not(feature = "native-vulkan"))] program: &PixelProgram,
     bounds: Rectangle<i32, Physical>,
     colors: crate::palette::Palette,
     rect: Rectangle<f64, Logical>,
     opacity: f32,
-) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+) -> Result<(), SceneError> {
     let rect = Rectangle::new(
         (rect.loc.x.round() as i32, rect.loc.y.round() as i32).into(),
         (rect.size.w.round() as i32, rect.size.h.round() as i32).into(),
     );
     if let Some(visible) = rect.intersection(bounds) {
-        let rgb = |(r, g, b): crate::palette::Color| (r as f32, g as f32, b as f32);
-        let size = (rect.size.w, rect.size.h).into();
-        frame.render_pixel_shader_to(
-            program,
-            Rectangle::from_size((f64::from(rect.size.w), f64::from(rect.size.h)).into()),
-            rect,
-            size,
-            Some(&[Rectangle::new(visible.loc - rect.loc, visible.size)]),
-            opacity,
-            &[
-                Uniform::new("accent", rgb(colors.accent)),
-                Uniform::new("surface", rgb(colors.surface)),
-                Uniform::new("raised", rgb(colors.raised)),
-            ],
-        )?;
+        #[cfg(feature = "native-vulkan")]
+        {
+            let (r, g, b) = crate::palette::mix(colors.surface, colors.accent, 0.16);
+            frame.draw_solid(
+                visible,
+                &[Rectangle::from_size(visible.size)],
+                [
+                    r as f32 * opacity,
+                    g as f32 * opacity,
+                    b as f32 * opacity,
+                    opacity,
+                ]
+                .into(),
+            )?;
+        }
+        #[cfg(not(feature = "native-vulkan"))]
+        {
+            let rgb = |(r, g, b): crate::palette::Color| (r as f32, g as f32, b as f32);
+            let size = (rect.size.w, rect.size.h).into();
+            frame.render_pixel_shader_to(
+                program,
+                Rectangle::from_size((f64::from(rect.size.w), f64::from(rect.size.h)).into()),
+                rect,
+                size,
+                Some(&[Rectangle::new(visible.loc - rect.loc, visible.size)]),
+                opacity,
+                &[
+                    Uniform::new("accent", rgb(colors.accent)),
+                    Uniform::new("surface", rgb(colors.surface)),
+                    Uniform::new("raised", rgb(colors.raised)),
+                ],
+            )?;
+        }
     }
     Ok(())
 }
 
 fn notice_texture(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     name: &str,
     message: &str,
     colors: crate::palette::Palette,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     theme::texture(renderer, (376, 68).into(), |context| {
         theme::glass_surface(context, (1.0, 1.0, 374.0, 66.0), 22.0, colors.base, 0.95)?;
@@ -1733,9 +1761,9 @@ fn notice_texture(
 }
 
 fn overview_controls_texture(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     (theme, active, counts): OverviewStyle,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     let colors = theme.colors();
     theme::texture(renderer, overview::CONTROL_SIZE.into(), |context| {
@@ -1824,7 +1852,7 @@ fn paint_cursor(ctx: &vte4::gtk::cairo::Context) -> Result<(), vte4::gtk::cairo:
     ctx.fill()
 }
 
-fn load_cursor(renderer: &mut GlesRenderer) -> Result<GlesTexture, Box<dyn Error>> {
+fn load_cursor(renderer: &mut SceneRenderer) -> Result<SceneTexture, Box<dyn Error>> {
     theme::texture(renderer, cursor_dimensions().into(), paint_cursor)
 }
 

@@ -1,13 +1,11 @@
+use crate::render_backend::{SceneRenderer, SceneTexture};
 use std::{
     error::Error,
     fs,
     time::{Duration, Instant},
 };
 
-use smithay::{
-    backend::renderer::gles::{GlesRenderer, GlesTexture},
-    utils::{Logical, Physical, Point, Rectangle, Size},
-};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use vte4::gtk::{
     cairo::{Context, Error as CairoError, FontWeight, LineCap},
     glib::DateTime,
@@ -451,17 +449,17 @@ impl BarView {
 
 #[derive(Default)]
 pub struct StatusBar {
-    rendered: Option<(Size<i32, Physical>, BarView, GlesTexture)>,
-    panel: Option<(View, GlesTexture)>,
+    rendered: Option<(Size<i32, Physical>, BarView, SceneTexture)>,
+    panel: Option<(View, SceneTexture)>,
 }
 
 impl StatusBar {
     pub fn texture(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         size: Size<i32, Physical>,
         view: &View,
-    ) -> Result<&GlesTexture, Box<dyn Error>> {
+    ) -> Result<&SceneTexture, Box<dyn Error>> {
         let view = BarView::new(size, view);
         if !self
             .rendered
@@ -476,9 +474,9 @@ impl StatusBar {
 
     pub fn panel(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         view: &View,
-    ) -> Result<&GlesTexture, Box<dyn Error>> {
+    ) -> Result<&SceneTexture, Box<dyn Error>> {
         if !self
             .panel
             .as_ref()

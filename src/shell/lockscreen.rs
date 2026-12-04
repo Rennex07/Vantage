@@ -1,9 +1,7 @@
+use crate::render_backend::{SceneRenderer, SceneTexture};
 use std::{error::Error, path::Path};
 
-use smithay::{
-    backend::renderer::gles::{GlesRenderer, GlesTexture},
-    utils::{Logical, Physical, Point, Rectangle, Size},
-};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use vte4::gtk::cairo::{Context, Error as CairoError, FontWeight, Format, ImageSurface, LineCap};
 
 use super::theme;
@@ -47,21 +45,21 @@ struct SignKey {
 
 #[derive(Default)]
 pub struct LockScreen {
-    clock: Option<(ClockKey, GlesTexture)>,
-    hint: Option<(Theme, GlesTexture)>,
-    sign: Option<(SignKey, GlesTexture)>,
+    clock: Option<(ClockKey, SceneTexture)>,
+    hint: Option<(Theme, SceneTexture)>,
+    sign: Option<(SignKey, SceneTexture)>,
 }
 
 impl LockScreen {
     pub fn clock(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         output: Size<i32, Physical>,
         time: &str,
         subtitle: &str,
         style: LockClock,
         raster_shift: (i8, i8),
-    ) -> Result<&GlesTexture, Box<dyn Error>> {
+    ) -> Result<&SceneTexture, Box<dyn Error>> {
         let preferred = (output.h * 9 / 10).clamp(1, 1440);
         let width = (f64::from((output.w - 24).clamp(1, preferred)) * style.scale())
             .round()
@@ -115,9 +113,9 @@ impl LockScreen {
 
     pub fn hint(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         colors: Theme,
-    ) -> Result<&GlesTexture, Box<dyn Error>> {
+    ) -> Result<&SceneTexture, Box<dyn Error>> {
         if self.hint.as_ref().is_none_or(|(old, _)| *old != colors) {
             let tint = colors.colors().surface;
             let texture = theme::texture(renderer, (184, 44).into(), |ctx| {
@@ -139,12 +137,12 @@ impl LockScreen {
 
     pub fn sign_in(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         width: i32,
         colors: Theme,
         sign: SignIn<'_>,
         solid: bool,
-    ) -> Result<&GlesTexture, Box<dyn Error>> {
+    ) -> Result<&SceneTexture, Box<dyn Error>> {
         let key = SignKey {
             user: sign.user.to_owned(),
             dots: sign.dots,

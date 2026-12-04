@@ -1,9 +1,7 @@
+use crate::render_backend::{SceneRenderer, SceneTexture};
 use std::error::Error;
 
-use smithay::{
-    backend::renderer::gles::{GlesRenderer, GlesTexture},
-    utils::{Logical, Physical, Point, Rectangle},
-};
+use smithay::utils::{Logical, Physical, Point, Rectangle};
 use vte4::gtk::cairo::{Context, Error as CairoError, FontWeight};
 
 use crate::{
@@ -127,11 +125,11 @@ impl Hits {
 }
 
 pub fn panel(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     appearance: (Theme, bool, Option<Action>, Option<Action>),
     center: &Center,
     page: usize,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     let (theme, solid, focused, hovered) = appearance;
     let colors = theme.colors();
     let empty = center.visible(page).next().is_none();
@@ -252,11 +250,11 @@ pub fn panel(
 }
 
 pub fn banner(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     colors: Theme,
     entry: &Entry,
     hide_preview: bool,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     let colors = colors.colors();
     theme::texture(
         renderer,

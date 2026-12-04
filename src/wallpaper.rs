@@ -1,3 +1,8 @@
+#[cfg(not(feature = "native-vulkan"))]
+use crate::render_backend::TextureProgram;
+use crate::render_backend::{SceneError, SceneFrame, SceneRenderer, SceneTexture};
+#[cfg(not(feature = "native-vulkan"))]
+use smithay::backend::renderer::gles::{Uniform, UniformName, UniformType};
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -7,13 +12,7 @@ use std::{
 use smithay::{
     backend::{
         allocator::Fourcc,
-        renderer::{
-            Bind, Frame, ImportMem, Offscreen, Renderer, Texture,
-            gles::{
-                GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
-                UniformName, UniformType,
-            },
-        },
+        renderer::{Bind, Frame, ImportMem, Offscreen, Renderer, Texture},
     },
     utils::{Buffer, Physical, Rectangle, Size, Transform},
 };
@@ -62,6 +61,7 @@ impl Grade {
         }
     }
 
+    #[cfg(not(feature = "native-vulkan"))]
     fn names() -> [UniformName<'static>; 2] {
         [
             UniformName::new("tone_lift", UniformType::_3f),
@@ -69,6 +69,7 @@ impl Grade {
         ]
     }
 
+    #[cfg(not(feature = "native-vulkan"))]
     fn uniforms(self) -> [Uniform<'static>; 2] {
         [
             Uniform::new(
@@ -84,14 +85,16 @@ impl Grade {
 }
 
 pub struct Wallpaper {
-    contours: GlesTexture,
-    opal: GlesTexture,
-    shader: GlesTexProgram,
-    light_shader: GlesTexProgram,
+    contours: SceneTexture,
+    opal: SceneTexture,
+    #[cfg(not(feature = "native-vulkan"))]
+    shader: TextureProgram,
+    #[cfg(not(feature = "native-vulkan"))]
+    light_shader: TextureProgram,
     current: Option<(Theme, Grade, Transition)>,
-    cached: Option<(Size<i32, Physical>, Grade, GlesTexture)>,
-    live: Option<GlesTexture>,
-    custom: HashMap<AssetId, Option<GlesTexture>>,
+    cached: Option<(Size<i32, Physical>, Grade, SceneTexture)>,
+    live: Option<SceneTexture>,
+    custom: HashMap<AssetId, Option<SceneTexture>>,
 }
 
 impl Wallpaper {
@@ -101,9 +104,9 @@ impl Wallpaper {
 
     pub fn override_texture(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         choice: WallpaperChoice,
-    ) -> Option<GlesTexture> {
+    ) -> Option<SceneTexture> {
         match choice {
             WallpaperChoice::Palette => None,
             WallpaperChoice::Contours => Some(self.contours.clone()),
@@ -120,12 +123,14 @@ impl Wallpaper {
         }
     }
 
-    pub fn new(renderer: &mut GlesRenderer) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(renderer: &mut SceneRenderer) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             contours: load(renderer, Mode::Dark)?,
             opal: load(renderer, Mode::Light)?,
+            #[cfg(not(feature = "native-vulkan"))]
             shader: renderer
                 .compile_custom_texture_shader(include_str!("wallpaper.frag"), &Grade::names())?,
+            #[cfg(not(feature = "native-vulkan"))]
             light_shader: renderer.compile_custom_texture_shader(
                 include_str!("wallpaper-light.frag"),
                 &[
@@ -142,11 +147,11 @@ impl Wallpaper {
 
     pub fn live_contours(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         size: Size<i32, Physical>,
         elapsed: Duration,
         local_minutes: Option<u16>,
-    ) -> Result<GlesTexture, GlesError> {
+    ) -> Result<SceneTexture, SceneError> {
         let scale = (1920.0 / f64::from(size.w))
             .min(1080.0 / f64::from(size.h))
             .min(1.0);
@@ -240,14 +245,15 @@ impl Wallpaper {
             .map_or(1.0, |(_, _, motion)| motion.value(now) as f32)
     }
 
+    #[cfg(not(feature = "native-vulkan"))]
     pub fn texture(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         size: Size<i32, Physical>,
         theme: Theme,
         now: Instant,
         reduce_motion: bool,
-    ) -> Result<GlesTexture, GlesError> {
+    ) -> Result<SceneTexture, SceneError> {
         let grade = self.grade(theme, now, reduce_motion);
         if grade.light >= 1.0 && grade.light_strength == 0.0 {
             return Ok(self.opal.clone());
@@ -309,14 +315,87 @@ impl Wallpaper {
         }
         Ok(texture.clone())
     }
+    #[cfg(feature = "native-vulkan")]
+    pub fn texture(
+        &mut self,
+        renderer: &mut SceneRenderer,
+        size: Size<i32, Physical>,
+        theme: Theme,
+        now: Instant,
+        _reduce_motion: bool,
+    ) -> Result<SceneTexture, SceneError> {
+        // No per-frame CPU recoloring: cache the graded image until appearance changes.
+        let grade = self.grade(theme, now, true);
+        if grade.light >= 1.0 && grade.light_strength == 0.0 {
+            return Ok(self.opal.clone());
+        }
+        if let Some((_, cached_grade, texture)) = &self.cached
+            && *cached_grade == grade
+        {
+            return Ok(texture.clone());
+        }
+        let mut image = image::load_from_memory(art(theme.mode))
+            .map_err(|e| crate::render_backend::unavailable(&e.to_string()))?
+            .into_rgba8();
+        let smooth = |lo: f64, hi: f64, value: f64| {
+            let t = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        for pixel in image.pixels_mut() {
+            let [r, g, b, _] = pixel.0;
+            let source = (
+                f64::from(r) / 255.0,
+                f64::from(g) / 255.0,
+                f64::from(b) / 255.0,
+            );
+            let luma = source.0 * 0.2126 + source.1 * 0.7152 + source.2 * 0.0722;
+            let color = if theme.mode == Mode::Light {
+                let tint = grade.light_tint;
+                let denom = (tint.0 * 0.2126 + tint.1 * 0.7152 + tint.2 * 0.0722).max(0.01);
+                let toned = mix(
+                    (tint.0 / denom, tint.1 / denom, tint.2 / denom),
+                    (1.0, 1.0, 1.0),
+                    smooth(0.55, 1.0, luma) * 0.55,
+                );
+                mix(
+                    source,
+                    (
+                        (luma * toned.0).clamp(0.0, 1.0),
+                        (luma * toned.1).clamp(0.0, 1.0),
+                        (luma * toned.2).clamp(0.0, 1.0),
+                    ),
+                    grade.light_strength,
+                )
+            } else {
+                let factor = 0.16 + (0.61 - 0.16) * smooth(0.04, 0.43, source.0 - source.2);
+                let (a, b, c) = grade.lift;
+                let (x, y, z) = grade.luma;
+                (
+                    a + source.0 * factor + luma * x * 1.48,
+                    b + source.1 * factor + luma * y * 1.48,
+                    c + source.2 * factor + luma * z * 1.48,
+                )
+            };
+            let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixel.0 = [channel(color.0), channel(color.1), channel(color.2), 255];
+        }
+        let texture = renderer.import_memory(
+            image.as_raw(),
+            Fourcc::Abgr8888,
+            (image.width() as i32, image.height() as i32).into(),
+            false,
+        )?;
+        self.cached = Some((size, grade, texture.clone()));
+        Ok(texture)
+    }
 }
 
 pub fn draw(
-    frame: &mut GlesFrame<'_, '_>,
-    texture: &GlesTexture,
+    frame: &mut SceneFrame<'_, '_>,
+    texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     alpha: f32,
-) -> Result<(), GlesError> {
+) -> Result<(), SceneError> {
     Frame::render_texture_from_to(
         frame,
         texture,
@@ -409,18 +488,18 @@ pub fn matching_palette(choice: WallpaperChoice, mode: Mode) -> std::io::Result<
 }
 
 fn load_custom(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     id: AssetId,
-) -> Result<GlesTexture, Box<dyn std::error::Error>> {
+) -> Result<SceneTexture, Box<dyn std::error::Error>> {
     let image = wallpaper_asset::decode_png(&id.bytes()?)?.into_rgba8();
     let size = (image.width().try_into()?, image.height().try_into()?).into();
     Ok(renderer.import_memory(image.as_raw(), Fourcc::Abgr8888, size, false)?)
 }
 
 fn load(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     mode: Mode,
-) -> Result<GlesTexture, Box<dyn std::error::Error>> {
+) -> Result<SceneTexture, Box<dyn std::error::Error>> {
     let mut image =
         image::load_from_memory_with_format(art(mode), image::ImageFormat::Png)?.into_rgba8();
     // Use the same navy shadows and warm highlights as the Pi 4 shell.

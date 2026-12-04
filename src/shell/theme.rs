@@ -1,3 +1,4 @@
+use crate::render_backend::{SceneRenderer, SceneTexture};
 use std::{
     borrow::Cow,
     error::Error,
@@ -5,13 +6,7 @@ use std::{
 };
 
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            ImportMem,
-            gles::{GlesRenderer, GlesTexture},
-        },
-    },
+    backend::{allocator::Fourcc, renderer::ImportMem},
     utils::{Physical, Size},
 };
 use vte4::gtk::cairo::{Context, Error as CairoError, FontSlant, FontWeight, Format, ImageSurface};
@@ -128,19 +123,19 @@ pub fn dot(context: &Context, x: f64, y: f64, radius: f64) -> Result<(), CairoEr
 }
 
 pub fn texture(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     size: Size<i32, Physical>,
     paint: impl FnOnce(&Context) -> Result<(), CairoError>,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     texture_pixels(renderer, size, paint, |_| {})
 }
 
 pub fn texture_pixels(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     size: Size<i32, Physical>,
     paint: impl FnOnce(&Context) -> Result<(), CairoError>,
     modify: impl FnOnce(&mut [u8]),
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     let mut image = ImageSurface::create(Format::ARgb32, size.w, size.h)?;
     paint(&Context::new(&image)?)?;
     modify(&mut image.data()?);

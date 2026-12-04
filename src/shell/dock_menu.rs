@@ -1,7 +1,7 @@
 use super::{launch::Target, theme};
 use crate::palette::Theme;
+use crate::render_backend::{SceneRenderer, SceneTexture};
 use smithay::{
-    backend::renderer::gles::{GlesRenderer, GlesTexture},
     desktop::Window,
     utils::{Logical, Physical, Point, Rectangle, Size},
 };
@@ -57,12 +57,12 @@ impl Menu {
 }
 
 pub fn texture(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     colors: Theme,
     size: Size<i32, Physical>,
     labels: &[String],
     hovered: Option<usize>,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     let colors = colors.colors();
     theme::texture(renderer, size, |context| {
         let w = f64::from(size.w);

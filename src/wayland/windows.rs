@@ -1,11 +1,9 @@
+use crate::render_backend::SceneRenderer;
 use std::time::{Duration, Instant};
 
 use smithay::{
-    backend::renderer::{
-        element::{
-            AsRenderElements, Id, surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
-        },
-        gles::GlesRenderer,
+    backend::renderer::element::{
+        AsRenderElements, Id, surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
     },
     delegate_xdg_shell,
     desktop::{PopupKind, Space, Window, WindowSurfaceType, space::SpaceElement},
@@ -34,7 +32,7 @@ use super::{State, input::BUTTON_LEFT};
 
 #[derive(Default)]
 pub struct WindowScene {
-    pub elements: Vec<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
+    pub elements: Vec<RescaleRenderElement<WaylandSurfaceRenderElement<SceneRenderer>>>,
     pub glass: Vec<FrostedWindow>,
     pub close_candidate: Option<CloseCandidate>,
 }
@@ -553,7 +551,7 @@ impl State {
 
     pub fn window_elements(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         position: f64,
         now: Instant,
     ) -> WindowScene {
@@ -629,12 +627,13 @@ impl State {
                 ));
                 let pivot = pose.rect.loc.to_i32_round();
                 let origin = pivot - window.geometry().loc;
-                let elements = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    (origin.x, origin.y).into(),
-                    1.0.into(),
-                    pose.opacity,
-                );
+                let elements = window
+                    .render_elements::<WaylandSurfaceRenderElement<SceneRenderer>>(
+                        renderer,
+                        (origin.x, origin.y).into(),
+                        1.0.into(),
+                        pose.opacity,
+                    );
                 let frontmost = windows.elements.is_empty();
                 windows.elements.extend(elements.into_iter().map(|element| {
                     RescaleRenderElement::from_element(element, (pivot.x, pivot.y).into(), scale)

@@ -1,9 +1,8 @@
+use crate::render_backend::SceneRenderer;
+#[cfg(not(feature = "native-vulkan"))]
+use smithay::backend::egl::EGLDevice;
 use smithay::{
-    backend::{
-        allocator::dmabuf::Dmabuf,
-        egl::EGLDevice,
-        renderer::{ImportDma, gles::GlesRenderer},
-    },
+    backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
     delegate_dmabuf,
     wayland::dmabuf::{
         DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier,
@@ -27,20 +26,24 @@ impl Buffers {
 }
 
 impl State {
-    pub fn advertise_dmabuf(&mut self, renderer: &GlesRenderer) {
+    pub fn advertise_dmabuf(&mut self, renderer: &SceneRenderer) {
         let formats = renderer.dmabuf_formats();
         if formats.iter().next().is_none() {
             return;
         }
+        #[cfg(not(feature = "native-vulkan"))]
         let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
             .and_then(|device| device.try_get_render_node())
             .ok()
             .flatten();
+        #[cfg(not(feature = "native-vulkan"))]
         let feedback = render_node.and_then(|node| {
             DmabufFeedbackBuilder::new(node.dev_id(), formats.iter().copied())
                 .build()
                 .ok()
         });
+        #[cfg(feature = "native-vulkan")]
+        let feedback: Option<smithay::wayland::dmabuf::DmabufFeedback> = None;
         if let Some(feedback) = feedback {
             self.dmabuf
                 .state
@@ -52,7 +55,7 @@ impl State {
         }
     }
 
-    pub fn import_pending_dmabufs(&mut self, renderer: &mut GlesRenderer) {
+    pub fn import_pending_dmabufs(&mut self, renderer: &mut SceneRenderer) {
         for (buffer, notifier) in self.dmabuf.pending.drain(..) {
             if renderer.import_dmabuf(&buffer, None).is_ok() {
                 let _ = notifier.successful::<Self>();
