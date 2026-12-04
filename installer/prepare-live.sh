@@ -48,6 +48,7 @@ install -D -m 755 "$splash/zz-vantage-plymouth" config/includes.chroot/usr/share
 for asset in vantage.plymouth wordmark.png; do
     install -D -m 644 "$splash/vantage/$asset" "config/includes.chroot/usr/share/vantage/plymouth/vantage/$asset"
 done
+install -D -m 644 "$repo/../assets/contours.png" config/includes.chroot/usr/share/vantage/plymouth/vantage/background-tile.png
 install -m 755 "$repo/1000-vantage-installer.hook.binary" config/hooks/live/
 cp -- "$repo/localechooser-country.inc" "$repo/location.templates" "$repo/installer-path.sh" \
     "$repo/installer-time-zone.sh" "$repo/59vantage-apt-sources" "$repo/vantage-banner.png" \

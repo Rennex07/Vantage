@@ -83,6 +83,8 @@ grep -Eq '/etc/pam.d/vantage-lock$' /output/live-files.log
 grep -Eq '^-rwxr-xr-x .*/usr/lib/vantage/vantage-greeter$' /output/live-files.log
 grep -Eq '/usr/share/plymouth/themes/vantage/vantage.plymouth$' /output/live-files.log
 grep -Eq '/etc/initramfs-tools/scripts/local-bottom/vantage-boot-clock$' /output/live-files.log
+unsquashfs -cat "$squash" usr/share/plymouth/themes/vantage/background-tile.png > /work/iso-check/splash-background.png
+cmp /work/source/assets/contours.png /work/iso-check/splash-background.png
 unsquashfs -cat "$squash" etc/plymouth/plymouthd.conf | grep -Eq '^Theme[[:space:]]*=[[:space:]]*vantage$'
 unsquashfs -cat "$squash" etc/default/grub.d/60-vantage-splash.cfg > /work/iso-check/vantage-splash.cfg
 cmp /work/source/installer/60-vantage-splash.cfg /work/iso-check/vantage-splash.cfg
