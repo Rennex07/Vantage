@@ -224,17 +224,20 @@ GPL-3.0-only. The Contours wallpaper and wordmark come from Vantage-OS.
 
 See [installer/README.md](installer/README.md) for the Debian Live and package build pipeline. This is experimental and has not passed the installation test gates.
 
-### Experimental native Vulkan renderer (Canary)
+### Native Vulkan compositor (Canary)
 
-Build with `cargo build --release --locked --features native-vulkan` on Linux.
-Run the resulting binary with `--tty` from an active local session. This
-compile-time variant uses the native Vulkan 1.3 Smithay adapter on the selected
-DRM card and renders directly to compatible GBM DMA-BUF scanout targets.
-Install the Vulkan loader and a compatible driver (Debian: `libvulkan1` and
-`mesa-vulkan-drivers` for supported Mesa hardware).
+Vantage's native DRM/KMS and nested WSI modes use the Vulkan 1.3 renderer.
+All six existing Vantage material shaders are compiled to SPIR-V at build
+time. The original glass, blur, dock, wallpaper grading and launch shaders
+remain in use, including animated wallpapers and the existing user-selected
+safe/reduced graphics settings.
 
-This is an opt-in native renderer bring-up, **not feature parity**: the Vulkan
-variant uses an opaque dock, CPU-graded static palette wallpapers, a simplified
-launch tile, and reduced effects. Glass/refraction, animated wallpapers and
-the nested window backend remain unported. The normal build still uses GLES.
-No GPU/VM runtime validation is implied.
+Build dependencies include glslc; runtime requires the Vulkan loader
+(libvulkan1) and a driver that supports the required device and buffer
+extensions. Debian's mesa-vulkan-drivers supplies drivers for supported
+Mesa GPUs. GTK and client applications may independently use OpenGL.
+The vendored upstream renderer retains its license notices and has a narrow
+API patch for Vantage's shader and WSI integration.
+
+Canary migration is not a claim of verified physical-device or visual parity.
+The native and nested paths require Linux build and GPU validation.

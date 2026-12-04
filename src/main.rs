@@ -5,14 +5,8 @@ mod frame_metrics;
 mod graphics;
 mod lock_auth;
 mod native;
-#[cfg(not(feature = "native-vulkan"))]
 mod nested;
-#[cfg(feature = "native-vulkan")]
-mod nested {
-    pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-        Err("This native Vulkan build supports --tty only; build without native-vulkan for the EGL nested backend".into())
-    }
-}
+mod nested_host;
 mod notification_bus;
 mod notifications;
 mod power;
@@ -97,9 +91,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None if backend.is_none() => nested::run(),
         Some("--help" | "-h") => {
             println!("Usage: vantage [--nested | --tty]");
-            if cfg!(feature = "native-vulkan") {
-                println!("Native Vulkan build: use --tty");
-            }
             Ok(())
         }
         _ => Err("Usage: vantage [--nested | --tty]".into()),

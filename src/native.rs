@@ -1,13 +1,7 @@
 use crate::render_backend::SceneRenderer;
-#[cfg(not(feature = "native-vulkan"))]
-use smithay::backend::{
-    egl::{EGLContext, EGLDisplay},
-    renderer::gles::ffi,
-};
 use std::{
     cmp::Reverse,
     error::Error,
-    ffi::CStr,
     io,
     os::unix::net::UnixStream,
     path::Path,
@@ -202,6 +196,7 @@ pub fn run() -> Result<()> {
         x11,
         error: None,
     };
+    native.kms.renderer.install_completion_wakeup(&handle)?;
     native.publish_display("Choose a supported display mode.");
     let mut first_run =
         (authenticated && crate::preferences::first_run_pending()).then(|| server.socket.clone());
@@ -322,6 +317,7 @@ pub fn run() -> Result<()> {
             return Err(error);
         }
         server.dispatch(&mut native.state)?;
+        native.kms.renderer.poll_preparation()?;
         native
             .state
             .import_pending_dmabufs(&mut native.kms.renderer);
@@ -357,7 +353,7 @@ pub fn run() -> Result<()> {
                     effects_status
                         .publish(native.kms.scene.effects_status(), native.state.appearance);
                 }
-                #[cfg(feature = "native-vulkan")]
+
                 Err(error)
                     if error
                         .downcast_ref::<smithay_renderer_vulkan::NativeError>()
@@ -385,7 +381,7 @@ pub fn run() -> Result<()> {
         } else {
             None
         };
-        #[cfg(feature = "native-vulkan")]
+
         let wait = if native.session.is_active() && !native.pending_flip && native.state.redraw {
             Some(wait.map_or(Duration::from_millis(16), |w| {
                 w.min(Duration::from_millis(16))
@@ -644,27 +640,7 @@ impl Kms {
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let (mut drm, events) = DrmDevice::new(fd.clone(), false)?;
         let gbm = GbmDevice::new(fd)?;
-        #[cfg(not(feature = "native-vulkan"))]
-        let (mut renderer, renderer_name) = {
-            // EGL retains a clone of the GBM device until the context is dropped.
-            let display = unsafe { EGLDisplay::new(gbm.clone())? };
-            let context = EGLContext::new(&display)?;
-            // This thread owns the context, renderer, and all GL targets.
-            let mut renderer = unsafe { SceneRenderer::new(context)? };
-            let renderer_name = renderer.with_context(|gl| {
-                // GL_RENDERER is a context-owned, NUL-terminated string when available.
-                let name = unsafe { gl.GetString(ffi::RENDERER) };
-                if name.is_null() {
-                    "unknown GLES renderer".to_owned()
-                } else {
-                    unsafe { CStr::from_ptr(name.cast()) }
-                        .to_string_lossy()
-                        .into_owned()
-                }
-            })?;
-            (renderer, renderer_name)
-        };
-        #[cfg(feature = "native-vulkan")]
+
         let (mut renderer, renderer_name) = {
             use smithay::backend::drm::DrmNode;
             use smithay_renderer_vulkan::{NativeRenderer, VulkanRenderer};
@@ -688,9 +664,7 @@ impl Kms {
         let profile = Profile::from_environment();
         let safe_graphics = profile.safe(&driver, &renderer_name);
         let scene = Scene::new(&mut renderer, true, safe_graphics)?;
-        #[cfg(not(feature = "native-vulkan"))]
-        let formats = renderer.egl_context().display().dmabuf_render_formats();
-        #[cfg(feature = "native-vulkan")]
+
         let formats = <SceneRenderer as Bind<smithay::backend::allocator::dmabuf::Dmabuf>>::supported_formats(&renderer)
             .ok_or("Vulkan renderer did not advertise DMA-BUF render targets")?;
         let mut failure = None;
@@ -778,11 +752,12 @@ impl Kms {
     ) -> Result<()> {
         let start = metrics.start();
         let (mut buffer, age) = self.scanout.next_buffer()?;
-        #[cfg(feature = "native-vulkan")]
+
         {
             use smithay::backend::allocator::Buffer;
             self.renderer.prepare_output_format(buffer.format().code)?;
         }
+        self.renderer.begin_scene();
         let mut target = self.renderer.bind(&mut buffer)?;
         let draw_start = metrics.start();
         let size = Mode::from(self.mode).size;
@@ -799,6 +774,13 @@ impl Kms {
                 animating,
             },
         )?;
+        drop(target);
+        if self.renderer.scene_was_deferred() {
+            return Err(smithay_renderer_vulkan::NativeError::Busy(
+                smithay_renderer_vulkan::native::NativeBusy::ProducerFence,
+            )
+            .into());
+        }
         let submit_start = metrics.start();
         self.scanout.queue_buffer(Some(sync), None, ())?;
         metrics.submitted(start, draw_start, submit_start);

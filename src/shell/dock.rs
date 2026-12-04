@@ -1,9 +1,7 @@
-#[cfg(not(feature = "native-vulkan"))]
-use crate::render_backend::TextureProgram;
-use crate::render_backend::{SceneError, SceneFrame, SceneRenderer, SceneTexture};
-use smithay::backend::renderer::Frame;
-#[cfg(not(feature = "native-vulkan"))]
-use smithay::backend::renderer::gles::{Uniform, UniformName, UniformType};
+use crate::render_backend::{
+    FrameShaderExt, RendererShaderExt, SceneError, SceneFrame, SceneRenderer, SceneTexture,
+    TextureProgram,
+};
 use std::{
     collections::HashMap,
     error::Error,
@@ -14,7 +12,10 @@ use std::{
 use smithay::{
     backend::{
         allocator::Fourcc,
-        renderer::{ImportMem, Texture},
+        renderer::{
+            Frame, ImportMem, Texture,
+            gles::{Uniform, UniformName, UniformType},
+        },
     },
     utils::{Logical, Physical, Point, Rectangle, Transform},
 };
@@ -125,10 +126,7 @@ pub struct DockFrame<'a> {
 }
 
 pub struct Dock {
-    #[cfg(not(feature = "native-vulkan"))]
     shader: TextureProgram,
-    #[cfg(feature = "native-vulkan")]
-    solid_panel: SceneTexture,
     started: Option<Instant>,
     pins: Vec<DockPin>,
     icon_theme: Theme,
@@ -140,7 +138,6 @@ pub struct Dock {
 
 impl Dock {
     pub fn new(renderer: &mut SceneRenderer) -> Result<Self, Box<dyn Error>> {
-        #[cfg(not(feature = "native-vulkan"))]
         let shader = renderer.compile_custom_texture_shader(
             include_str!("dock.frag"),
             &[
@@ -156,10 +153,7 @@ impl Dock {
             ],
         )?;
         Ok(Self {
-            #[cfg(not(feature = "native-vulkan"))]
             shader,
-            #[cfg(feature = "native-vulkan")]
-            solid_panel: solid_panel(renderer, 0, Theme::default())?,
             started: Some(Instant::now()),
             pins: Vec::new(),
             icon_theme: Theme::default(),
@@ -205,10 +199,6 @@ impl Dock {
                 }
             });
             hints.push(hint(renderer, &name, palette)?);
-        }
-        #[cfg(feature = "native-vulkan")]
-        {
-            self.solid_panel = solid_panel(renderer, pins.len(), palette)?;
         }
         self.motion
             .retain(|id, _| pins.iter().any(|pin| &pin.id == id));
@@ -261,7 +251,7 @@ impl Dock {
 
     pub fn draw(
         &mut self,
-        frame: &mut SceneFrame<'_, '_>,
+        frame: &mut SceneFrame<'_>,
         wallpaper: &SceneTexture,
         bounds: Rectangle<i32, Physical>,
         view: DockFrame<'_>,
@@ -291,14 +281,11 @@ impl Dock {
             (width, height).into(),
         );
 
-        #[cfg(not(feature = "native-vulkan"))]
         let source = crate::wallpaper::cover(wallpaper.size(), bounds.size);
-        #[cfg(not(feature = "native-vulkan"))]
         let pixels_per_screen_pixel = (
             source.size.w / f64::from(bounds.size.w),
             source.size.h / f64::from(bounds.size.h),
         );
-        #[cfg(not(feature = "native-vulkan"))]
         let region = Rectangle::new(
             (
                 source.loc.x + f64::from(panel.loc.x) * pixels_per_screen_pixel.0,
@@ -311,14 +298,11 @@ impl Dock {
             )
                 .into(),
         );
-        #[cfg(not(feature = "native-vulkan"))]
         let texture_size = wallpaper.size().to_f64();
-        #[cfg(not(feature = "native-vulkan"))]
         let origin = (
             (region.loc.x / texture_size.w) as f32,
             (region.loc.y / texture_size.h) as f32,
         );
-        #[cfg(not(feature = "native-vulkan"))]
         let step = (
             (region.size.w / panel_width / texture_size.w) as f32,
             (region.size.h / HEIGHT / texture_size.h) as f32,
@@ -346,21 +330,8 @@ impl Dock {
             .and_then(|pressed| hits.actions.iter().position(|action| action == pressed));
         let hovered = hits.slot_at(view.pointer);
         let colors = view.theme.colors();
-        #[cfg(feature = "native-vulkan")]
-        Frame::render_texture_from_to(
-            frame,
-            &self.solid_panel,
-            Rectangle::from_size(self.solid_panel.size().to_f64()),
-            panel,
-            &[Rectangle::new(visible.loc - panel.loc, visible.size)],
-            &[],
-            Transform::Normal,
-            opacity,
-        )?;
-        #[cfg(not(feature = "native-vulkan"))]
         let gpu = |(r, g, b)| (r as f32, g as f32, b as f32);
-        #[cfg(not(feature = "native-vulkan"))]
-        frame.render_texture_from_to(
+        frame.render_shell_texture(
             wallpaper,
             region,
             panel,
@@ -451,8 +422,7 @@ impl Dock {
                 (size.w, size.h).into(),
             );
             if let Some(visible) = destination.intersection(bounds) {
-                Frame::render_texture_from_to(
-                    frame,
+                frame.render_shell_texture(
                     icon,
                     Rectangle::from_size(icon.size().to_f64()),
                     destination,
@@ -460,6 +430,8 @@ impl Dock {
                     &[],
                     Transform::Normal,
                     opacity,
+                    None,
+                    &[],
                 )?;
             }
         }
@@ -639,40 +611,4 @@ mod tests {
         assert_eq!(hits.anchor(2).y, hits.panel.loc.y + normal);
         assert_eq!(hits.slot_at(hits.anchor(2)), Some(2));
     }
-}
-
-#[cfg(feature = "native-vulkan")]
-fn solid_panel(
-    renderer: &mut SceneRenderer,
-    pins: usize,
-    palette: Theme,
-) -> Result<SceneTexture, Box<dyn Error>> {
-    let w = panel_width(pins).round() as i32;
-    let colors = palette.colors();
-    theme::texture(renderer, (w, HEIGHT as i32).into(), |ctx| {
-        theme::frost_surface(
-            ctx,
-            (4.0, 6.0, f64::from(w) - 8.0, 60.0),
-            30.0,
-            colors.surface,
-            colors.text,
-            1.0,
-        )?;
-        // Built-in console, files and add actions were previously drawn in the GLSL dock.
-        for (x, label) in [
-            (42.0, ">_"),
-            (104.0, "F"),
-            (42.0 + 62.0 * (pins + 2) as f64, "+"),
-        ] {
-            theme::rounded(ctx, (x - 15.0, 22.0, 30.0, 26.0), 6.0);
-            theme::ink(ctx, colors.raised, 1.0);
-            ctx.fill()?;
-            theme::ink(ctx, colors.text, 1.0);
-            theme::font(ctx, 15.0, FontWeight::Bold);
-            let extents = ctx.text_extents(label)?;
-            ctx.move_to(x - extents.x_advance() / 2.0, 40.0);
-            ctx.show_text(label)?;
-        }
-        Ok(())
-    })
 }

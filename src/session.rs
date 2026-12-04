@@ -1,11 +1,10 @@
-#[cfg(not(feature = "native-vulkan"))]
-use crate::render_backend::PixelProgram;
-use crate::render_backend::{SceneError, SceneFrame, SceneRenderer, SceneTarget, SceneTexture};
-#[cfg(not(feature = "native-vulkan"))]
-use smithay::backend::renderer::gles::{Uniform, UniformName, UniformType};
+use crate::render_backend::{
+    FrameShaderExt, PixelProgram, RendererShaderExt, SceneError, SceneFrame, SceneRenderer,
+    SceneTarget, SceneTexture,
+};
 use std::{
     error::Error,
-    ffi::{CStr, OsString},
+    ffi::OsString,
     os::fd::AsFd,
     sync::Arc,
     time::{Duration, Instant},
@@ -20,6 +19,7 @@ use smithay::{
                 Element, Id,
                 utils::{Relocate, RelocateRenderElement},
             },
+            gles::{Uniform, UniformName, UniformType},
             sync::SyncPoint,
             utils::draw_render_elements,
         },
@@ -254,7 +254,7 @@ fn capture_closing_window(
             frame.draw_solid(local, &[local], [r as f32, g as f32, b as f32, 1.0].into())?;
         }
         draw_render_elements(&mut frame, 1.0, &elements, &[local])?;
-        let _ = frame.finish()?;
+        crate::render_backend::finish_offscreen(frame)?;
     }
     Ok(texture)
 }
@@ -299,7 +299,6 @@ pub struct Scene {
     lockscreen: LockScreen,
     started: Instant,
     cursor: Option<SceneTexture>,
-    #[cfg(not(feature = "native-vulkan"))]
     launch_card: PixelProgram,
     notice: Option<(String, &'static str, SceneTexture)>,
     notification_panel: Option<AlertTexture>,
@@ -326,21 +325,8 @@ impl Scene {
         draw_cursor: bool,
         safe_graphics: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        #[cfg(not(feature = "native-vulkan"))]
         let live_wallpaper_available = !safe_graphics
-            && renderer
-                .with_context(|gl| {
-                    use smithay::backend::renderer::gles::ffi;
-                    let name = unsafe { gl.GetString(ffi::RENDERER) };
-                    !name.is_null()
-                        && !crate::graphics::Profile::Auto.safe(
-                            "",
-                            &unsafe { CStr::from_ptr(name.cast()) }.to_string_lossy(),
-                        )
-                })
-                .unwrap_or(false);
-        #[cfg(feature = "native-vulkan")]
-        let live_wallpaper_available = false; // Enable after native offscreen pacing is validated.
+            && !crate::graphics::Profile::Auto.safe("", &renderer.vulkan().info.device_name);
         Ok(Self {
             wallpaper: Wallpaper::new(renderer)?,
             wallpaper_choices: Default::default(),
@@ -351,20 +337,11 @@ impl Scene {
             closing: None,
             snapshot_failed: false,
             snapshot_output: None,
-            #[cfg(feature = "native-vulkan")]
-            glass: None,
-            #[cfg(not(feature = "native-vulkan"))]
-            glass: (!safe_graphics)
-                .then(|| Glass::new(renderer))
-                .and_then(|result| {
-                    result
-                        .map_err(|error| {
-                            eprintln!(
-                                "Using solid surfaces after glass initialization failed: {error}"
-                            )
-                        })
-                        .ok()
-                }),
+            glass: if safe_graphics {
+                None
+            } else {
+                Some(Glass::new(renderer)?)
+            },
             glass_failed: false,
             lock_blur_failed: false,
             dock: Dock::new(renderer)?,
@@ -374,7 +351,6 @@ impl Scene {
             lockscreen: LockScreen::default(),
             started: Instant::now(),
             cursor: draw_cursor.then(|| load_cursor(renderer)).transpose()?,
-            #[cfg(not(feature = "native-vulkan"))]
             launch_card: renderer.compile_custom_pixel_shader(
                 include_str!("shell/launch.frag"),
                 &[
@@ -541,6 +517,13 @@ impl Scene {
                 })
             }
             Err(error) => {
+                if error
+                    .downcast_ref::<SceneError>()
+                    .is_some_and(SceneError::is_busy)
+                {
+                    self.invalidate_window_snapshots();
+                    return;
+                }
                 eprintln!("Disabling window close snapshots after capture failed: {error}");
                 self.snapshot_failed = true;
                 self.invalidate_window_snapshots();
@@ -603,7 +586,8 @@ impl Scene {
         if !reuse {
             retained.damage.previous.clear();
             let mut offscreen = renderer.bind(&mut retained.base)?;
-            let _ = self.draw(state, renderer, &mut offscreen, geometry, false)?;
+            self.draw(state, renderer, &mut offscreen, geometry, false)?
+                .wait()?;
         }
         let pointer = state.pointer_location().to_i32_round();
         let current = (!matches!(state.cursor(), CursorImageStatus::Hidden))
@@ -682,6 +666,7 @@ impl Scene {
                     self.live_wallpaper_at = Some(now);
                     wallpaper = texture;
                 }
+                Err(error) if error.is_busy() => return Err(error.into()),
                 Err(error) => {
                     self.live_wallpaper_available = false;
                     eprintln!("Using the still Contours wallpaper after animation failed: {error}");
@@ -724,21 +709,25 @@ impl Scene {
         let (reveal, dim, sign) = state.lock_amounts(now);
         let blur_amount = if state.lock_active() { sign } else { unlocking };
         let lock_blur = if blur_amount > 0.0 && !solid_lock && !self.lock_blur_failed {
-            self.glass.as_mut().and_then(|glass| {
-                glass
-                    .lock_blur(
-                        renderer,
-                        &lock_art,
-                        size,
-                        state.appearance.theme,
-                        self.wallpaper.animating(now),
-                    )
-                    .map_err(|error| {
+            if let Some(glass) = self.glass.as_mut() {
+                match glass.lock_blur(
+                    renderer,
+                    &lock_art,
+                    size,
+                    state.appearance.theme,
+                    self.wallpaper.animating(now),
+                ) {
+                    Ok(texture) => Some(texture),
+                    Err(error) if error.is_busy() => return Err(error.into()),
+                    Err(error) => {
                         self.lock_blur_failed = true;
                         eprintln!("Using a solid lock prompt after backdrop blur failed: {error}");
-                    })
-                    .ok()
-            })
+                        None
+                    }
+                }
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -1080,6 +1069,7 @@ impl Scene {
                 },
             ) {
                 Ok(texture) => Some(texture),
+                Err(error) if error.is_busy() => return Err(error.into()),
                 Err(error) => {
                     eprintln!("Could not render frosted surfaces: {error}");
                     self.glass_failed = true;
@@ -1407,7 +1397,6 @@ impl Scene {
         {
             draw_launch_card(
                 &mut frame,
-                #[cfg(not(feature = "native-vulkan"))]
                 &self.launch_card,
                 bounds,
                 theme.colors(),
@@ -1613,7 +1602,7 @@ fn lock_clock_bounds(
 }
 
 pub(crate) fn dim_wallpaper(
-    frame: &mut SceneFrame<'_, '_>,
+    frame: &mut SceneFrame<'_>,
     bounds: Rectangle<i32, Physical>,
     strength: f32,
     theme: crate::palette::Theme,
@@ -1653,7 +1642,7 @@ fn overview_label(
 }
 
 fn draw_texture(
-    frame: &mut SceneFrame<'_, '_>,
+    frame: &mut SceneFrame<'_>,
     texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
@@ -1662,7 +1651,7 @@ fn draw_texture(
 }
 
 fn draw_texture_with_opacity(
-    frame: &mut SceneFrame<'_, '_>,
+    frame: &mut SceneFrame<'_>,
     texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
@@ -1684,8 +1673,8 @@ fn draw_texture_with_opacity(
 }
 
 fn draw_launch_card(
-    frame: &mut SceneFrame<'_, '_>,
-    #[cfg(not(feature = "native-vulkan"))] program: &PixelProgram,
+    frame: &mut SceneFrame<'_>,
+    program: &PixelProgram,
     bounds: Rectangle<i32, Physical>,
     colors: crate::palette::Palette,
     rect: Rectangle<f64, Logical>,
@@ -1696,39 +1685,21 @@ fn draw_launch_card(
         (rect.size.w.round() as i32, rect.size.h.round() as i32).into(),
     );
     if let Some(visible) = rect.intersection(bounds) {
-        #[cfg(feature = "native-vulkan")]
-        {
-            let (r, g, b) = crate::palette::mix(colors.surface, colors.accent, 0.16);
-            frame.draw_solid(
-                visible,
-                &[Rectangle::from_size(visible.size)],
-                [
-                    r as f32 * opacity,
-                    g as f32 * opacity,
-                    b as f32 * opacity,
-                    opacity,
-                ]
-                .into(),
-            )?;
-        }
-        #[cfg(not(feature = "native-vulkan"))]
-        {
-            let rgb = |(r, g, b): crate::palette::Color| (r as f32, g as f32, b as f32);
-            let size = (rect.size.w, rect.size.h).into();
-            frame.render_pixel_shader_to(
-                program,
-                Rectangle::from_size((f64::from(rect.size.w), f64::from(rect.size.h)).into()),
-                rect,
-                size,
-                Some(&[Rectangle::new(visible.loc - rect.loc, visible.size)]),
-                opacity,
-                &[
-                    Uniform::new("accent", rgb(colors.accent)),
-                    Uniform::new("surface", rgb(colors.surface)),
-                    Uniform::new("raised", rgb(colors.raised)),
-                ],
-            )?;
-        }
+        let rgb = |(r, g, b): crate::palette::Color| (r as f32, g as f32, b as f32);
+        let size = (rect.size.w, rect.size.h).into();
+        frame.render_shell_pixel(
+            program,
+            Rectangle::from_size((f64::from(rect.size.w), f64::from(rect.size.h)).into()),
+            rect,
+            size,
+            Some(&[Rectangle::new(visible.loc - rect.loc, visible.size)]),
+            opacity,
+            &[
+                Uniform::new("accent", rgb(colors.accent)),
+                Uniform::new("surface", rgb(colors.surface)),
+                Uniform::new("raised", rgb(colors.raised)),
+            ],
+        )?;
     }
     Ok(())
 }

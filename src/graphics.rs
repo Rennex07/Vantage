@@ -25,16 +25,22 @@ impl Profile {
             Self::Auto => {
                 let renderer = renderer.to_ascii_lowercase();
                 (driver == "vmwgfx" && renderer.contains("unknown"))
-                    || ["llvmpipe", "softpipe", "swrast", "software rasterizer"]
-                        .iter()
-                        .any(|name| renderer.contains(name))
+                    || [
+                        "llvmpipe",
+                        "lavapipe",
+                        "softpipe",
+                        "swrast",
+                        "software rasterizer",
+                    ]
+                    .iter()
+                    .any(|name| renderer.contains(name))
             }
         }
     }
 }
 
 /// Work around GTK4 rendering defects on VMware-compatible virtual graphics
-/// without disabling the compositor's independent GLES acceleration.
+/// without disabling the compositor's independent Vulkan acceleration.
 pub fn configure_client(command: &mut std::process::Command) {
     if std::env::var_os("GSK_RENDERER").is_some() {
         return;

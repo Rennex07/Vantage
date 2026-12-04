@@ -1,6 +1,4 @@
 use crate::render_backend::SceneRenderer;
-#[cfg(not(feature = "native-vulkan"))]
-use smithay::backend::egl::EGLDevice;
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
     delegate_dmabuf,
@@ -31,19 +29,16 @@ impl State {
         if formats.iter().next().is_none() {
             return;
         }
-        #[cfg(not(feature = "native-vulkan"))]
-        let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
-            .and_then(|device| device.try_get_render_node())
-            .ok()
-            .flatten();
-        #[cfg(not(feature = "native-vulkan"))]
-        let feedback = render_node.and_then(|node| {
-            DmabufFeedbackBuilder::new(node.dev_id(), formats.iter().copied())
-                .build()
-                .ok()
-        });
-        #[cfg(feature = "native-vulkan")]
-        let feedback: Option<smithay::wayland::dmabuf::DmabufFeedback> = None;
+        let feedback = renderer
+            .vulkan()
+            .ctx
+            .as_ref()
+            .and_then(|context| context.drm_render_device_id().ok().flatten())
+            .and_then(|device| {
+                DmabufFeedbackBuilder::new(device, formats.iter().copied())
+                    .build()
+                    .ok()
+            });
         if let Some(feedback) = feedback {
             self.dmabuf
                 .state

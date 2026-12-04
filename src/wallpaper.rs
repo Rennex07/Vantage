@@ -1,8 +1,7 @@
-#[cfg(not(feature = "native-vulkan"))]
-use crate::render_backend::TextureProgram;
-use crate::render_backend::{SceneError, SceneFrame, SceneRenderer, SceneTexture};
-#[cfg(not(feature = "native-vulkan"))]
-use smithay::backend::renderer::gles::{Uniform, UniformName, UniformType};
+use crate::render_backend::{
+    FrameShaderExt, RendererShaderExt, SceneError, SceneFrame, SceneRenderer, SceneTexture,
+    TextureProgram, finish_offscreen,
+};
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -12,7 +11,10 @@ use std::{
 use smithay::{
     backend::{
         allocator::Fourcc,
-        renderer::{Bind, Frame, ImportMem, Offscreen, Renderer, Texture},
+        renderer::{
+            Bind, Frame, ImportMem, Offscreen, Renderer, Texture,
+            gles::{Uniform, UniformName, UniformType},
+        },
     },
     utils::{Buffer, Physical, Rectangle, Size, Transform},
 };
@@ -61,7 +63,6 @@ impl Grade {
         }
     }
 
-    #[cfg(not(feature = "native-vulkan"))]
     fn names() -> [UniformName<'static>; 2] {
         [
             UniformName::new("tone_lift", UniformType::_3f),
@@ -69,7 +70,6 @@ impl Grade {
         ]
     }
 
-    #[cfg(not(feature = "native-vulkan"))]
     fn uniforms(self) -> [Uniform<'static>; 2] {
         [
             Uniform::new(
@@ -87,9 +87,7 @@ impl Grade {
 pub struct Wallpaper {
     contours: SceneTexture,
     opal: SceneTexture,
-    #[cfg(not(feature = "native-vulkan"))]
     shader: TextureProgram,
-    #[cfg(not(feature = "native-vulkan"))]
     light_shader: TextureProgram,
     current: Option<(Theme, Grade, Transition)>,
     cached: Option<(Size<i32, Physical>, Grade, SceneTexture)>,
@@ -127,10 +125,8 @@ impl Wallpaper {
         Ok(Self {
             contours: load(renderer, Mode::Dark)?,
             opal: load(renderer, Mode::Light)?,
-            #[cfg(not(feature = "native-vulkan"))]
             shader: renderer
                 .compile_custom_texture_shader(include_str!("wallpaper.frag"), &Grade::names())?,
-            #[cfg(not(feature = "native-vulkan"))]
             light_shader: renderer.compile_custom_texture_shader(
                 include_str!("wallpaper-light.frag"),
                 &[
@@ -197,7 +193,7 @@ impl Wallpaper {
             let shade = (0.12 * (1.0 - angle.cos())) as f32;
             frame.draw_solid(bounds, &[bounds], [0.0, 0.0, 0.0, shade].into())?;
         }
-        let _ = frame.finish()?;
+        finish_offscreen(frame)?;
         drop(target);
         Ok(texture.clone())
     }
@@ -245,7 +241,6 @@ impl Wallpaper {
             .map_or(1.0, |(_, _, motion)| motion.value(now) as f32)
     }
 
-    #[cfg(not(feature = "native-vulkan"))]
     pub fn texture(
         &mut self,
         renderer: &mut SceneRenderer,
@@ -278,7 +273,7 @@ impl Wallpaper {
             let bounds = Rectangle::from_size(size);
             let mut target = renderer.bind(texture)?;
             let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
-            frame.render_texture_from_to(
+            frame.render_shell_texture(
                 &self.contours,
                 cover(self.contours.size(), size),
                 bounds,
@@ -294,7 +289,7 @@ impl Wallpaper {
                     draw(&mut frame, &self.opal, bounds, grade.light as f32)?;
                 } else {
                     let (r, g, b) = grade.light_tint;
-                    frame.render_texture_from_to(
+                    frame.render_shell_texture(
                         &self.opal,
                         cover(self.opal.size(), size),
                         bounds,
@@ -310,88 +305,15 @@ impl Wallpaper {
                     )?;
                 }
             }
-            let _ = frame.finish()?;
+            finish_offscreen(frame)?;
             *cached_grade = grade;
         }
         Ok(texture.clone())
     }
-    #[cfg(feature = "native-vulkan")]
-    pub fn texture(
-        &mut self,
-        renderer: &mut SceneRenderer,
-        size: Size<i32, Physical>,
-        theme: Theme,
-        now: Instant,
-        _reduce_motion: bool,
-    ) -> Result<SceneTexture, SceneError> {
-        // No per-frame CPU recoloring: cache the graded image until appearance changes.
-        let grade = self.grade(theme, now, true);
-        if grade.light >= 1.0 && grade.light_strength == 0.0 {
-            return Ok(self.opal.clone());
-        }
-        if let Some((_, cached_grade, texture)) = &self.cached
-            && *cached_grade == grade
-        {
-            return Ok(texture.clone());
-        }
-        let mut image = image::load_from_memory(art(theme.mode))
-            .map_err(|e| crate::render_backend::unavailable(&e.to_string()))?
-            .into_rgba8();
-        let smooth = |lo: f64, hi: f64, value: f64| {
-            let t = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
-        for pixel in image.pixels_mut() {
-            let [r, g, b, _] = pixel.0;
-            let source = (
-                f64::from(r) / 255.0,
-                f64::from(g) / 255.0,
-                f64::from(b) / 255.0,
-            );
-            let luma = source.0 * 0.2126 + source.1 * 0.7152 + source.2 * 0.0722;
-            let color = if theme.mode == Mode::Light {
-                let tint = grade.light_tint;
-                let denom = (tint.0 * 0.2126 + tint.1 * 0.7152 + tint.2 * 0.0722).max(0.01);
-                let toned = mix(
-                    (tint.0 / denom, tint.1 / denom, tint.2 / denom),
-                    (1.0, 1.0, 1.0),
-                    smooth(0.55, 1.0, luma) * 0.55,
-                );
-                mix(
-                    source,
-                    (
-                        (luma * toned.0).clamp(0.0, 1.0),
-                        (luma * toned.1).clamp(0.0, 1.0),
-                        (luma * toned.2).clamp(0.0, 1.0),
-                    ),
-                    grade.light_strength,
-                )
-            } else {
-                let factor = 0.16 + (0.61 - 0.16) * smooth(0.04, 0.43, source.0 - source.2);
-                let (a, b, c) = grade.lift;
-                let (x, y, z) = grade.luma;
-                (
-                    a + source.0 * factor + luma * x * 1.48,
-                    b + source.1 * factor + luma * y * 1.48,
-                    c + source.2 * factor + luma * z * 1.48,
-                )
-            };
-            let channel = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            pixel.0 = [channel(color.0), channel(color.1), channel(color.2), 255];
-        }
-        let texture = renderer.import_memory(
-            image.as_raw(),
-            Fourcc::Abgr8888,
-            (image.width() as i32, image.height() as i32).into(),
-            false,
-        )?;
-        self.cached = Some((size, grade, texture.clone()));
-        Ok(texture)
-    }
 }
 
 pub fn draw(
-    frame: &mut SceneFrame<'_, '_>,
+    frame: &mut SceneFrame<'_>,
     texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     alpha: f32,

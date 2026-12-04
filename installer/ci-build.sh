@@ -13,7 +13,7 @@ apt-get update
 apt-get install -y --no-install-recommends \
     ca-certificates curl git build-essential pkg-config dpkg-dev desktop-file-utils \
     libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libudev-dev libinput-dev \
-    libseat-dev libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 libgtk-4-dev \
+    libseat-dev glslc libvulkan1 mesa-vulkan-drivers libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 libgtk-4-dev \
     libvte-2.91-gtk4-dev live-build debootstrap xorriso squashfs-tools \
     isolinux syslinux-common grub-pc-bin grub-efi-amd64-bin dosfstools mtools \
     rsync cpio file gpg debian-archive-keyring xvfb xauth python3-gi gir1.2-gtk-3.0
