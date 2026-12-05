@@ -1,12 +1,12 @@
 use crate::render_backend::{
-    FrameShaderExt, RendererShaderExt, SceneError, SceneRenderer, SceneTexture, TextureProgram,
-    finish_offscreen,
+    FrameShaderExt, RendererShaderExt, SceneError, SceneRenderer, SceneTexture, ShaderParameters,
+    TextureProgram, finish_offscreen,
 };
 use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Bind, Frame, Offscreen, Renderer, Texture,
+            Bind, Offscreen, Renderer, Texture,
             element::{Element, Id},
             gles::{Uniform, UniformName, UniformType},
             utils::{CommitCounter, draw_render_elements},
@@ -443,26 +443,26 @@ impl Glass {
                 source,
                 panel.bounds,
                 &[Rectangle::new(visible.loc - panel.bounds.loc, visible.size)],
-                &[],
-                Transform::Normal,
-                panel.opacity,
-                Some(&self.frost),
-                &[
-                    Uniform::new("panel_origin", (x as f32, y as f32)),
-                    Uniform::new("output_size", (size.w as f32, size.h as f32)),
-                    Uniform::new(
-                        "blur_texel",
-                        (1.0 / low_size.w as f32, 1.0 / low_size.h as f32),
-                    ),
-                    Uniform::new("corner_radius", panel.radius),
-                    Uniform::new("surface_color", (r as f32, g as f32, b as f32)),
-                    Uniform::new("daylight", daylight),
-                    Uniform::new("full_quality", f32::from(style.full_effects)),
-                    Uniform::new(
-                        "panel_size",
-                        (panel.bounds.size.w as f32, panel.bounds.size.h as f32),
-                    ),
-                ],
+                ShaderParameters {
+                    program: &self.frost,
+                    alpha: panel.opacity,
+                    uniforms: &[
+                        Uniform::new("panel_origin", (x as f32, y as f32)),
+                        Uniform::new("output_size", (size.w as f32, size.h as f32)),
+                        Uniform::new(
+                            "blur_texel",
+                            (1.0 / low_size.w as f32, 1.0 / low_size.h as f32),
+                        ),
+                        Uniform::new("corner_radius", panel.radius),
+                        Uniform::new("surface_color", (r as f32, g as f32, b as f32)),
+                        Uniform::new("daylight", daylight),
+                        Uniform::new("full_quality", f32::from(style.full_effects)),
+                        Uniform::new(
+                            "panel_size",
+                            (panel.bounds.size.w as f32, panel.bounds.size.h as f32),
+                        ),
+                    ],
+                },
             )?;
             finish_offscreen(frame)?;
             if let Some(mut entry) = entry {
@@ -573,20 +573,20 @@ fn blur_pass_region(
         Rectangle::from_size(source.size().to_f64()),
         bounds,
         &[region],
-        &[],
-        Transform::Normal,
-        1.0,
-        Some(shader),
-        &[
-            Uniform::new("direction", direction),
-            Uniform::new(
-                "texel",
-                (
-                    1.0_f32 / source.size().w as f32,
-                    1.0_f32 / source.size().h as f32,
+        ShaderParameters {
+            program: shader,
+            alpha: 1.0,
+            uniforms: &[
+                Uniform::new("direction", direction),
+                Uniform::new(
+                    "texel",
+                    (
+                        1.0_f32 / source.size().w as f32,
+                        1.0_f32 / source.size().h as f32,
+                    ),
                 ),
-            ),
-        ],
+            ],
+        },
     )?;
     finish_offscreen(frame)?;
     Ok(())

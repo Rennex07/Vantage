@@ -1,6 +1,6 @@
 use crate::render_backend::{
     FrameShaderExt, PixelProgram, RendererShaderExt, SceneError, SceneFrame, SceneRenderer,
-    SceneTarget, SceneTexture,
+    SceneTarget, SceneTexture, ShaderParameters,
 };
 use std::{
     error::Error,
@@ -1688,17 +1688,19 @@ fn draw_launch_card(
         let rgb = |(r, g, b): crate::palette::Color| (r as f32, g as f32, b as f32);
         let size = (rect.size.w, rect.size.h).into();
         frame.render_shell_pixel(
-            program,
             Rectangle::from_size((f64::from(rect.size.w), f64::from(rect.size.h)).into()),
             rect,
             size,
             Some(&[Rectangle::new(visible.loc - rect.loc, visible.size)]),
-            opacity,
-            &[
-                Uniform::new("accent", rgb(colors.accent)),
-                Uniform::new("surface", rgb(colors.surface)),
-                Uniform::new("raised", rgb(colors.raised)),
-            ],
+            ShaderParameters {
+                program,
+                alpha: opacity,
+                uniforms: &[
+                    Uniform::new("accent", rgb(colors.accent)),
+                    Uniform::new("surface", rgb(colors.surface)),
+                    Uniform::new("raised", rgb(colors.raised)),
+                ],
+            },
         )?;
     }
     Ok(())

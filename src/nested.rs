@@ -45,7 +45,7 @@ fn surface_handle(window: &Window) -> Result<VulkanSurfaceHandle, Box<dyn Error>
             }
             (RawDisplayHandle::Xlib(d), RawWindowHandle::Xlib(w)) => VulkanSurfaceHandle::Xlib {
                 display: d.display.ok_or("Missing Xlib display")?.as_ptr(),
-                window: w.window as u64,
+                window: w.window,
             },
             (RawDisplayHandle::Xcb(d), RawWindowHandle::Xcb(w)) => VulkanSurfaceHandle::Xcb {
                 connection: d.connection.ok_or("Missing XCB connection")?.as_ptr(),
@@ -86,7 +86,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let app_exits = server.app_exits.clone();
     handle.insert_source(events, move |event, _, state| match event {
         WinitEvent::CloseRequested => state.closed = true,
-        WinitEvent::Redraw | WinitEvent::Resized { .. } => state.redraw = true,
+        WinitEvent::Redraw | WinitEvent::Resized => state.redraw = true,
         WinitEvent::Focus(focused) => state.host_focus(focused),
         WinitEvent::Input(event) => state.input(
             event,
@@ -152,7 +152,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     let mut texture = renderer.create_buffer(format, (size.w, size.h).into())?;
                     {
                         let mut target = renderer.bind(&mut texture)?;
-                        scene.draw(
+                        // WSI presents on the renderer's graphics queue, after this draw.
+                        let _completion = scene.draw(
                             &mut state,
                             &mut renderer,
                             &mut target,

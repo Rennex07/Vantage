@@ -1,6 +1,6 @@
 use crate::render_backend::{
     FrameShaderExt, RendererShaderExt, SceneError, SceneFrame, SceneRenderer, SceneTexture,
-    TextureProgram, finish_offscreen,
+    ShaderParameters, TextureProgram, finish_offscreen,
 };
 use std::{
     borrow::Cow,
@@ -278,11 +278,11 @@ impl Wallpaper {
                 cover(self.contours.size(), size),
                 bounds,
                 &[bounds],
-                &[],
-                Transform::Normal,
-                1.0,
-                Some(&self.shader),
-                &grade.uniforms(),
+                ShaderParameters {
+                    program: &self.shader,
+                    alpha: 1.0,
+                    uniforms: &grade.uniforms(),
+                },
             )?;
             if grade.light > 0.0 {
                 if grade.light_strength == 0.0 {
@@ -294,14 +294,14 @@ impl Wallpaper {
                         cover(self.opal.size(), size),
                         bounds,
                         &[bounds],
-                        &[],
-                        Transform::Normal,
-                        grade.light as f32,
-                        Some(&self.light_shader),
-                        &[
-                            Uniform::new("palette_tint", (r as f32, g as f32, b as f32)),
-                            Uniform::new("palette_strength", grade.light_strength as f32),
-                        ],
+                        ShaderParameters {
+                            program: &self.light_shader,
+                            alpha: grade.light as f32,
+                            uniforms: &[
+                                Uniform::new("palette_tint", (r as f32, g as f32, b as f32)),
+                                Uniform::new("palette_strength", grade.light_strength as f32),
+                            ],
+                        },
                     )?;
                 }
             }

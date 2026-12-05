@@ -8,7 +8,7 @@ use winit::{
 };
 
 use smithay::backend::input::{
-    self, AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device,
+    AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device,
     DeviceCapability, Event, InputBackend, KeyState, KeyboardKeyEvent, Keycode, PointerAxisEvent,
     PointerButtonEvent, PointerMotionAbsoluteEvent, TouchCancelEvent, TouchDownEvent, TouchEvent,
     TouchMotionEvent, TouchSlot, TouchUpEvent, UnusedEvent,
@@ -72,7 +72,10 @@ impl KeyboardKeyEvent<WinitInput> for WinitKeyboardInputEvent {
     }
 
     fn state(&self) -> KeyState {
-        self.state.into()
+        match self.state {
+            ElementState::Pressed => KeyState::Pressed,
+            ElementState::Released => KeyState::Released,
+        }
     }
 
     fn count(&self) -> u32 {
@@ -192,18 +195,44 @@ impl PointerButtonEvent<WinitInput> for WinitMouseInputEvent {
             WinitMouseButton::Middle => 0x112,
             WinitMouseButton::Forward => 0x115,
             WinitMouseButton::Back => 0x116,
-            WinitMouseButton::Other(b) => {
-                if self.is_x11 {
-                    input::xorg_mouse_to_libinput(b as u32)
-                } else {
-                    b as u32
-                }
-            }
+            WinitMouseButton::Other(button) if self.is_x11 => match button {
+                0 => 0,
+                1 => 0x110, // BTN_LEFT
+                2 => 0x112, // BTN_MIDDLE
+                3 => 0x111, // BTN_RIGHT
+                // X11 button 8 starts the extra buttons at Linux BTN_SIDE.
+                button => u32::from(button) + 0x113 - 8,
+            },
+            WinitMouseButton::Other(button) => u32::from(button),
         }
     }
 
     fn state(&self) -> ButtonState {
-        self.state.into()
+        match self.state {
+            ElementState::Pressed => ButtonState::Pressed,
+            ElementState::Released => ButtonState::Released,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_mouse_buttons_use_the_host_button_numbering() {
+        let mut event = WinitMouseInputEvent {
+            time: 0,
+            button: WinitMouseButton::Other(8),
+            state: ElementState::Pressed,
+            is_x11: true,
+        };
+        assert_eq!(event.button_code(), 0x113);
+        event.button = WinitMouseButton::Other(4);
+        assert_eq!(event.button_code(), 0x10f);
+        event.button = WinitMouseButton::Other(0x113);
+        event.is_x11 = false;
+        assert_eq!(event.button_code(), 0x113);
     }
 }
 
@@ -344,26 +373,6 @@ impl TouchCancelEvent<WinitInput> for WinitTouchCancelledEvent {}
 impl TouchEvent<WinitInput> for WinitTouchCancelledEvent {
     fn slot(&self) -> TouchSlot {
         Some(self.id as u32).into()
-    }
-}
-
-impl From<ElementState> for KeyState {
-    #[inline]
-    fn from(state: ElementState) -> Self {
-        match state {
-            ElementState::Pressed => KeyState::Pressed,
-            ElementState::Released => KeyState::Released,
-        }
-    }
-}
-
-impl From<ElementState> for ButtonState {
-    #[inline]
-    fn from(state: ElementState) -> Self {
-        match state {
-            ElementState::Pressed => ButtonState::Pressed,
-            ElementState::Released => ButtonState::Released,
-        }
     }
 }
 

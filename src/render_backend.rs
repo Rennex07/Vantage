@@ -5,7 +5,7 @@ use smithay::{
         Frame, Texture,
         gles::{Uniform, UniformName},
     },
-    utils::{Buffer, Physical, Rectangle, Size, Transform},
+    utils::{Buffer, Physical, Rectangle, Size},
 };
 use smithay_renderer_vulkan::custom_shader::Program;
 pub use smithay_renderer_vulkan::{
@@ -15,6 +15,13 @@ pub use smithay_renderer_vulkan::{
 use std::{collections::HashMap, sync::Arc};
 pub type TextureProgram = Arc<Program>;
 pub type PixelProgram = Arc<Program>;
+
+pub struct ShaderParameters<'a, 'uniform> {
+    pub program: &'a Arc<Program>,
+    pub alpha: f32,
+    pub uniforms: &'a [Uniform<'uniform>],
+}
+
 fn artifacts(source: &str) -> Result<(&'static str, &'static [u8]), SceneError> {
     macro_rules! shader {
         ($file:literal, $name:literal) => {
@@ -83,21 +90,15 @@ pub trait FrameShaderExt {
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
-        opaque: &[Rectangle<i32, Physical>],
-        transform: Transform,
-        alpha: f32,
-        program: Option<&TextureProgram>,
-        uniforms: &[Uniform<'_>],
+        shader: ShaderParameters<'_, '_>,
     ) -> Result<(), SceneError>;
     fn render_shell_pixel(
         &mut self,
-        program: &PixelProgram,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         size: Size<i32, Buffer>,
         damage: Option<&[Rectangle<i32, Physical>]>,
-        alpha: f32,
-        uniforms: &[Uniform<'_>],
+        shader: ShaderParameters<'_, '_>,
     ) -> Result<(), SceneError>;
 }
 fn normalized(src: Rectangle<f64, Buffer>, size: Size<i32, Buffer>) -> Rectangle<f64, Buffer> {
@@ -114,30 +115,16 @@ impl FrameShaderExt for SceneFrame<'_> {
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
-        opaque: &[Rectangle<i32, Physical>],
-        transform: Transform,
-        alpha: f32,
-        program: Option<&TextureProgram>,
-        uniforms: &[Uniform<'_>],
+        shader: ShaderParameters<'_, '_>,
     ) -> Result<(), SceneError> {
-        let Some(program) = program else {
-            return Frame::render_texture_from_to(
-                self, texture, src, dst, damage, opaque, transform, alpha,
-            );
-        };
-        if transform != Transform::Normal {
-            return Err(SceneError::Other(
-                "unsupported transformed shell material".into(),
-            ));
-        }
         if src.size.is_empty() || texture.size().is_empty() {
             return Ok(());
         }
         let textures = HashMap::from([("tex".to_owned(), texture.clone())]);
-        let mut values: Vec<_> = uniforms.iter().map(Uniform::to_owned).collect();
-        values.push(Uniform::new("alpha", alpha));
+        let mut values: Vec<_> = shader.uniforms.iter().map(Uniform::to_owned).collect();
+        values.push(Uniform::new("alpha", shader.alpha));
         self.draw_animation_shader(
-            program,
+            shader.program,
             &textures,
             &values,
             normalized(src, texture.size()),
@@ -147,23 +134,21 @@ impl FrameShaderExt for SceneFrame<'_> {
     }
     fn render_shell_pixel(
         &mut self,
-        program: &PixelProgram,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         size: Size<i32, Buffer>,
         damage: Option<&[Rectangle<i32, Physical>]>,
-        alpha: f32,
-        uniforms: &[Uniform<'_>],
+        shader: ShaderParameters<'_, '_>,
     ) -> Result<(), SceneError> {
         if size.is_empty() {
             return Ok(());
         }
-        let mut values: Vec<_> = uniforms.iter().map(Uniform::to_owned).collect();
-        values.push(Uniform::new("alpha", alpha));
+        let mut values: Vec<_> = shader.uniforms.iter().map(Uniform::to_owned).collect();
+        values.push(Uniform::new("alpha", shader.alpha));
         values.push(Uniform::new("size", (size.w as f32, size.h as f32)));
         let all = [Rectangle::from_size(dst.size)];
         self.draw_animation_shader(
-            program,
+            shader.program,
             &HashMap::new(),
             &values,
             normalized(src, size),

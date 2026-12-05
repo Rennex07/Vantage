@@ -1,6 +1,6 @@
 use crate::render_backend::{
     FrameShaderExt, RendererShaderExt, SceneError, SceneFrame, SceneRenderer, SceneTexture,
-    TextureProgram,
+    ShaderParameters, TextureProgram,
 };
 use std::{
     collections::HashMap,
@@ -336,24 +336,24 @@ impl Dock {
             region,
             panel,
             &[Rectangle::new(visible.loc - panel.loc, visible.size)],
-            &[],
-            Transform::Normal,
-            opacity,
-            Some(&self.shader),
-            &[
-                Uniform::new("wallpaper_origin", origin),
-                Uniform::new("wallpaper_step", step),
-                Uniform::new("panel_width", panel_width as f32),
-                Uniform::new("surface_color", gpu(colors.surface)),
-                Uniform::new("pressed", pressed.map_or(-1.0, |slot| slot as f32)),
-                Uniform::new("hovered", hovered.map_or(-1.0, |slot| slot as f32)),
-                Uniform::new("launching", view.launching),
-                Uniform::new("solid", if view.solid { 1.0_f32 } else { 0.0_f32 }),
-                Uniform::new(
-                    "reduce_motion",
-                    if view.reduce_motion { 1.0_f32 } else { 0.0_f32 },
-                ),
-            ],
+            ShaderParameters {
+                program: &self.shader,
+                alpha: opacity,
+                uniforms: &[
+                    Uniform::new("wallpaper_origin", origin),
+                    Uniform::new("wallpaper_step", step),
+                    Uniform::new("panel_width", panel_width as f32),
+                    Uniform::new("surface_color", gpu(colors.surface)),
+                    Uniform::new("pressed", pressed.map_or(-1.0, |slot| slot as f32)),
+                    Uniform::new("hovered", hovered.map_or(-1.0, |slot| slot as f32)),
+                    Uniform::new("launching", view.launching),
+                    Uniform::new("solid", if view.solid { 1.0_f32 } else { 0.0_f32 }),
+                    Uniform::new(
+                        "reduce_motion",
+                        if view.reduce_motion { 1.0_f32 } else { 0.0_f32 },
+                    ),
+                ],
+            },
         )?;
         let dragging = pressed
             .filter(|&slot| slot >= App::ALL.len() && slot < App::ALL.len() + self.icons.len())
@@ -422,7 +422,7 @@ impl Dock {
                 (size.w, size.h).into(),
             );
             if let Some(visible) = destination.intersection(bounds) {
-                frame.render_shell_texture(
+                frame.render_texture_from_to(
                     icon,
                     Rectangle::from_size(icon.size().to_f64()),
                     destination,
@@ -430,8 +430,6 @@ impl Dock {
                     &[],
                     Transform::Normal,
                     opacity,
-                    None,
-                    &[],
                 )?;
             }
         }
