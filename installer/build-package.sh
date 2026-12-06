@@ -25,7 +25,6 @@ install -Dm755 session/greeter/vantage-greeter "$pkg/usr/lib/vantage/vantage-gre
 install -Dm644 session/greeter/vantage-greeter.desktop "$pkg/usr/share/xgreeters/vantage-greeter.desktop"
 install -Dm644 session/greeter/greeter.css "$pkg/usr/share/vantage/greeter.css"
 install -Dm644 assets/contours.png "$pkg/usr/share/vantage/greeter-background.png"
-install -Dm644 session/plymouth/vantage/wordmark.png "$pkg/usr/share/vantage/greeter-wordmark.png"
 install -Dm644 session/pam/vantage-lock "$pkg/etc/pam.d/vantage-lock"
 install -Dm644 LICENSE "$pkg/usr/share/doc/vantage/copyright"
 install -Dm644 README.md "$pkg/usr/share/doc/vantage/README.md"

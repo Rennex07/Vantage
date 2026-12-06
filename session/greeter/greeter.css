@@ -28,9 +28,10 @@
     font-weight: 500;
 }
 
-.account-name {
-    color: #c6d9f8;
-    font-weight: 500;
+.wordmark {
+    font-size: 36px;
+    font-weight: 700;
+    letter-spacing: 1px;
 }
 
 .message {

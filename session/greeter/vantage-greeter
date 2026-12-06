@@ -37,11 +37,7 @@ class Greeter:
         center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         center.set_halign(Gtk.Align.CENTER)
         center.set_valign(Gtk.Align.CENTER)
-        wordmark = Gtk.Image.new_from_pixbuf(
-            GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                str(DATA / "greeter-wordmark.png"), 212, -1, True
-            )
-        )
+        wordmark = self.label("VANTAGE", "wordmark", align=0.5)
         wordmark.get_accessible().set_name("Vantage")
         center.pack_start(wordmark, False, False, 0)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13)
@@ -50,23 +46,15 @@ class Greeter:
         self.heading = self.label("Sign in", "heading")
         card.pack_start(self.heading, False, False, 0)
 
-        self.accounts = Gtk.ComboBoxText()
-        self.account_row = self.field(card, "Account", self.accounts)
-        self.accounts.connect("changed", self.account_changed)
         self.username = Gtk.Entry()
-        self.user_row = self.field(card, "Username", self.username)
-        self.username.connect("activate", self.submit)
-        self.account_name = self.label("", "account-name")
-        self.account_name.set_ellipsize(Pango.EllipsizeMode.END)
-        self.account_name.set_max_width_chars(34)
-        card.pack_start(self.account_name, False, False, 0)
+        self.field(card, "Username", self.username)
+        self.username.connect("activate", lambda _: self.response.grab_focus())
 
         self.response = Gtk.Entry()
         self.response.set_visibility(False)
         self.response.set_input_purpose(Gtk.InputPurpose.PASSWORD)
         self.response.connect("activate", self.submit)
-        self.prompt_row = self.field(card, "Password", self.response)
-        self.prompt_label = self.prompt_row.get_children()[0]
+        self.prompt_label = self.field(card, "Password", self.response)
         self.prompt_label.set_line_wrap(True)
         self.prompt_label.set_max_width_chars(39)
 
@@ -74,13 +62,11 @@ class Greeter:
         self.message.set_line_wrap(True)
         self.message.set_max_width_chars(39)
         card.pack_start(self.message, False, False, 0)
-        self.sessions = Gtk.ComboBoxText()
-        self.session_row = self.field(card, "Desktop session", self.sessions)
 
         actions = Gtk.Box(spacing=10)
         self.back = Gtk.Button(label="Back")
         self.back.connect("clicked", self.cancel)
-        self.submit_button = Gtk.Button(label="Continue")
+        self.submit_button = Gtk.Button(label="Sign in")
         self.submit_button.get_style_context().add_class("sign-in")
         self.submit_button.connect("clicked", self.submit)
         actions.pack_start(self.back, False, False, 0)
@@ -118,7 +104,7 @@ class Greeter:
         row.pack_start(label, False, False, 0)
         row.pack_start(widget, False, False, 0)
         box.pack_start(row, False, False, 0)
-        return row
+        return label
 
     def draw_wallpaper(self, area, cr):
         w = area.get_allocated_width()
@@ -166,98 +152,54 @@ class Greeter:
             raise RuntimeError("LightDM did not identify the locked session")
         if self.locked_user:
             self.heading.set_text("Unlock")
-        self.account_count = 0
-        if not self.locked_user and not self.daemon.get_hide_users_hint():
-            for user in LightDM.UserList.get_instance().get_users():
-                self.accounts.append(user.get_name(), user.get_display_name() or user.get_name())
-                self.account_count += 1
-        if self.account_count and self.daemon.get_show_manual_login_hint():
-            self.accounts.append(None, "Other account…")
-        self.accounts.set_active(0)
-        if self.account_count:
-            hint = self.daemon.get_select_user_hint()
-            if hint:
-                self.accounts.set_active_id(hint)
-        sessions = LightDM.get_sessions() if not self.locked_user else []
-        for session in sessions:
-            self.sessions.append(session.get_key(), session.get_name())
-        if len(sessions) > 1:
-            self.sessions.set_active(0)
-            default_session = self.daemon.get_default_session_hint()
-            if default_session:
-                if not self.sessions.set_active_id(default_session):
-                    self.sessions.prepend(None, "System default")
-                    self.sessions.set_active(0)
+        hint = self.locked_user or self.daemon.get_select_user_hint()
+        if hint:
+            self.username.set_text(hint)
         self.configure_power()
         self.update_clock()
         GLib.timeout_add_seconds(1, self.update_clock)
         self.fit_display()
         self.window.show_all()
-        self.session_row.set_visible(len(sessions) > 1)
         self.power.set_visible(self.power.get_popover() is not None)
         self.account_form()
         self.fit_display()
         self.window.present()
-        if self.locked_user or self.accounts.get_active_id():
-            self.submit()
 
     def account_form(self, message=""):
         self.authenticating = False
         self.cancelling = False
         self.prompts.clear()
+        self.pending_password = None
         self.response.set_text("")
-        self.prompt_row.hide()
-        self.account_name.hide()
+        self.response.set_visibility(False)
+        self.response.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+        self.response.set_sensitive(True)
+        self.prompt_label.set_text("Password")
         self.back.hide()
-        self.account_row.set_visible(self.account_count > 0)
-        self.username.set_sensitive(True)
-        self.submit_button.set_label("Continue")
+        self.username.set_sensitive(not self.locked_user)
+        self.submit_button.set_label("Unlock" if self.locked_user else "Sign in")
         self.submit_button.set_sensitive(True)
-        self.sessions.set_sensitive(True)
         self.message.set_text(message)
         self.message.set_visible(bool(message))
-        self.account_changed()
-
-    def account_changed(self, *_):
-        self.user_row.set_visible(not self.accounts.get_active_id() and not self.locked_user)
-        if self.user_row.get_visible():
-            self.username.grab_focus()
-        elif not self.authenticating:
-            self.submit_button.grab_focus()
+        focus = self.response if self.username.get_text() else self.username
+        focus.grab_focus()
 
     def submit(self, *_):
         if self.authenticating:
-            if not self.prompts or not self.response.get_sensitive():
-                return
-            answer = self.response.get_text()
-            self.response.set_text("")
-            self.response.set_sensitive(False)
-            self.submit_button.set_sensitive(False)
-            self.prompts.popleft()
-            try:
-                if self.daemon.respond(answer):
-                    self.present_prompt()
-                    return
-            except GLib.Error:
-                pass
-            self.cancel(message="The response could not be sent. Try again.")
+            if self.prompts and self.response.get_sensitive():
+                self.respond(self.response.get_text())
             return
 
-        account = self.locked_user or self.accounts.get_active_id() or self.username.get_text().strip()
+        account = self.locked_user or self.username.get_text().strip()
         if not account:
             self.username.grab_focus()
             return
         self.authenticating = True
-        self.account_row.hide()
-        self.user_row.hide()
-        display_name = self.accounts.get_active_text() if self.accounts.get_active_id() else account
-        self.account_name.set_text(display_name)
-        self.account_name.show()
-        self.back.set_sensitive(True)
-        self.back.show()
-        self.submit_button.set_label("Unlock" if self.locked_user else "Sign in")
+        self.pending_password = self.response.get_text()
+        self.response.set_text("")
+        self.response.set_sensitive(False)
+        self.username.set_sensitive(False)
         self.submit_button.set_sensitive(False)
-        self.sessions.set_sensitive(False)
         self.message.hide()
         try:
             if self.daemon.authenticate(account):
@@ -265,6 +207,19 @@ class Greeter:
         except GLib.Error:
             pass
         self.account_form("Sign-in could not start. Try again.")
+
+    def respond(self, answer):
+        self.prompts.popleft()
+        self.response.set_text("")
+        self.response.set_sensitive(False)
+        self.submit_button.set_sensitive(False)
+        try:
+            if self.daemon.respond(answer):
+                self.present_prompt()
+                return
+        except GLib.Error:
+            pass
+        self.cancel(message="The response could not be sent. Try again.")
 
     def show_prompt(self, _daemon, text, kind):
         if not self.authenticating or self.cancelling:
@@ -276,6 +231,11 @@ class Greeter:
     def present_prompt(self):
         if self.prompts:
             text, secret = self.prompts[0]
+            if secret and self.pending_password is not None:
+                password = self.pending_password
+                self.pending_password = None
+                self.respond(password)
+                return
             default = "Password" if secret else "Response"
             self.prompt_label.set_text(text.strip().rstrip(":") or default)
             self.response.set_visibility(not secret)
@@ -283,7 +243,8 @@ class Greeter:
                 Gtk.InputPurpose.PASSWORD if secret else Gtk.InputPurpose.FREE_FORM
             )
             self.response.set_sensitive(True)
-            self.prompt_row.show()
+            self.back.set_sensitive(True)
+            self.back.show()
             self.submit_button.set_sensitive(True)
             self.response.grab_focus()
 
@@ -295,6 +256,7 @@ class Greeter:
     def authentication_complete(self, daemon):
         if not self.authenticating:
             return
+        self.pending_password = None
         self.response.set_text("")
         if self.cancelling:
             self.account_form(self.cancel_message)
@@ -307,7 +269,7 @@ class Greeter:
         self.submit_button.set_sensitive(False)
         self.back.set_sensitive(False)
         try:
-            if daemon.start_session_sync(self.sessions.get_active_id()):
+            if daemon.start_session_sync("vantage"):
                 return
         except GLib.Error:
             pass
@@ -317,6 +279,7 @@ class Greeter:
         if not self.authenticating or self.cancelling:
             return
         self.cancelling = True
+        self.pending_password = None
         self.cancel_message = message
         self.response.set_text("")
         self.response.set_sensitive(False)
@@ -387,9 +350,10 @@ if __name__ == "__main__":
 
         gi.require_foreign("cairo")
         gi.require_version("Gdk", "3.0")
+        gi.require_version("GdkPixbuf", "2.0")
         gi.require_version("Gtk", "3.0")
         gi.require_version("LightDM", "1")
-        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, LightDM, Pango
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, LightDM
 
         Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
         greeter = Greeter()

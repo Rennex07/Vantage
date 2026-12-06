@@ -2,15 +2,83 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 import runpy
 import unittest
 
 import gi
 
+gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk
+from gi.repository import GdkPixbuf, Gtk
 
 GREETER = Path(__file__).resolve().parents[1] / "session/greeter/vantage-greeter"
+SECRET = object()
+
+
+class SignInTests(unittest.TestCase):
+    def setUp(self):
+        self.daemon = Mock()
+        self.daemon.get_lock_hint.return_value = False
+        self.daemon.get_select_user_hint.return_value = None
+        greeter_class = runpy.run_path(str(GREETER))["Greeter"]
+        greeter_class.__init__.__globals__.update(
+            Gtk=Gtk,
+            LightDM=SimpleNamespace(
+                Greeter=lambda: self.daemon, PromptType=SimpleNamespace(SECRET=SECRET)
+            ),
+            DATA=GREETER.parent,
+            GdkPixbuf=SimpleNamespace(
+                Pixbuf=SimpleNamespace(
+                    new_from_file=lambda _: GdkPixbuf.Pixbuf.new(
+                        GdkPixbuf.Colorspace.RGB, False, 8, 1, 1
+                    )
+                )
+            ),
+        )
+        self.greeter = greeter_class()
+        self.addCleanup(self.greeter.window.destroy)
+        self.greeter.locked_user = None
+        self.greeter.window.show_all()
+        self.greeter.account_form()
+
+    def enter_credentials(self):
+        self.greeter.username.set_text("demo")
+        self.greeter.response.set_text("test-password")
+        self.greeter.submit()
+        self.daemon.authenticate.assert_called_once_with("demo")
+        self.greeter.show_prompt(self.daemon, "Password: ", SECRET)
+        self.daemon.respond.assert_called_once_with("test-password")
+
+    def test_both_fields_are_visible_and_submit_starts_vantage(self):
+        self.assertTrue(self.greeter.username.get_visible())
+        self.assertTrue(self.greeter.response.get_visible())
+        self.assertFalse(self.greeter.response.get_visibility())
+        self.assertEqual(self.greeter.submit_button.get_label(), "Sign in")
+        self.enter_credentials()
+        self.greeter.authentication_complete(self.daemon)
+        self.daemon.start_session_sync.assert_called_once_with("vantage")
+        self.assertEqual(self.greeter.response.get_text(), "")
+
+    def test_rejected_password_can_be_retried_with_the_same_username(self):
+        self.enter_credentials()
+        self.daemon.get_is_authenticated.return_value = False
+        self.greeter.authentication_complete(self.daemon)
+        self.daemon.start_session_sync.assert_not_called()
+        self.assertEqual(self.greeter.username.get_text(), "demo")
+        self.assertEqual(self.greeter.response.get_text(), "")
+        self.assertTrue(self.greeter.response.get_sensitive())
+        self.assertTrue(self.greeter.message.get_visible())
+
+    def test_an_additional_secret_prompt_requires_a_new_response(self):
+        self.enter_credentials()
+        self.greeter.show_prompt(self.daemon, "Verification code:", SECRET)
+        self.daemon.respond.assert_called_once()
+        self.assertEqual(self.greeter.prompt_label.get_text(), "Verification code")
+        self.assertTrue(self.greeter.response.get_sensitive())
+        self.greeter.response.set_text("123456")
+        self.greeter.submit()
+        self.daemon.respond.assert_called_with("123456")
 
 
 class PowerMenuTests(unittest.TestCase):

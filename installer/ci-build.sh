@@ -94,8 +94,6 @@ unsquashfs -cat "$squash" usr/share/xgreeters/vantage-greeter.desktop > /work/is
 cmp /work/source/session/greeter/vantage-greeter.desktop /work/iso-check/vantage-greeter.desktop
 unsquashfs -cat "$squash" usr/share/vantage/greeter.css > /work/iso-check/greeter.css
 cmp /work/source/session/greeter/greeter.css /work/iso-check/greeter.css
-unsquashfs -cat "$squash" usr/share/vantage/greeter-wordmark.png > /work/iso-check/greeter-wordmark.png
-cmp /work/source/session/plymouth/vantage/wordmark.png /work/iso-check/greeter-wordmark.png
 unsquashfs -cat "$squash" etc/lightdm/lightdm-gtk-greeter.conf > /work/iso-check/greeter.conf
 cmp /work/source/installer/vantage-greeter.conf /work/iso-check/greeter.conf
 unsquashfs -cat "$squash" usr/share/vantage/greeter-background.png > /work/iso-check/greeter-background.png
