@@ -2289,6 +2289,7 @@ name = "vantage"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "drm-ffi",
  "image",
  "libc",
  "serde_json",

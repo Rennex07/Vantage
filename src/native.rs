@@ -1,8 +1,9 @@
-use crate::render_backend::SceneRenderer;
+use crate::render_backend::{SceneRenderer, SceneTexture};
 use std::{
     cmp::Reverse,
     error::Error,
     io,
+    os::fd::AsFd,
     os::unix::net::UnixStream,
     path::Path,
     process::Command,
@@ -16,14 +17,15 @@ use signal_hook::{
 use smithay::{
     backend::{
         allocator::{
-            Fourcc,
+            Buffer, Format, Fourcc, Modifier,
+            dmabuf::{Dmabuf, DmabufSyncFlags},
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmEventTime, GbmBufferedSurface,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::Bind,
+        renderer::{Bind, ExportMem, Offscreen, Texture},
         session::{
             Event as SessionEvent, Session,
             libseat::{LibSeatSession, LibSeatSessionNotifier},
@@ -39,9 +41,12 @@ use smithay::{
         },
         drm::control::{Device, Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::Libinput,
-        rustix::fs::OFlags,
+        rustix::{
+            fs::{OFlags, SeekFrom, seek},
+            mm::{MapFlags, ProtFlags, mmap, munmap},
+        },
     },
-    utils::DeviceFd,
+    utils::{DeviceFd, Rectangle},
 };
 
 use crate::{
@@ -628,6 +633,81 @@ struct Kms {
     name: String,
     dimensions: (i32, i32),
     renderer_name: String,
+    virtual_display: bool,
+    copy_scanout: Option<CopyScanout>,
+}
+
+#[derive(Default)]
+struct CopyScanout {
+    texture: Option<SceneTexture>,
+}
+
+impl CopyScanout {
+    fn write_frame(
+        drm: &DrmDeviceFd,
+        renderer: &mut SceneRenderer,
+        texture: &SceneTexture,
+        buffer: &Dmabuf,
+    ) -> Result<()> {
+        let format = buffer.format().code;
+        let size = texture.size();
+        let mapping = renderer.copy_texture(texture, Rectangle::from_size(size), format)?;
+        let pixels = renderer.map_texture(&mapping)?;
+        let stride = buffer.strides().next().ok_or("Missing scanout stride")? as usize;
+        let row_size = size.w as usize * 4;
+        let height = size.h as usize;
+        let plane = buffer.handles().next().ok_or("Missing scanout plane")?;
+        let plane_offset = buffer.offsets().next().ok_or("Missing scanout offset")? as usize;
+        let length = plane_offset + stride * height;
+        if buffer.num_planes() != 1
+            || stride < row_size
+            || seek(plane, SeekFrom::End(0))? < length as u64
+            || pixels.len() != row_size * height
+        {
+            return Err("Invalid linear scanout buffer layout".into());
+        }
+        // GBM allocated the buffer on this DRM file. PRIME looks up the
+        // existing handle, which is still owned by the GBM swapchain.
+        let handle = drm.prime_fd_to_buffer(plane)?;
+        // GBM can export a read-only DMA-BUF. Map its backing object through
+        // the DRM device, which has write access to the scanout buffer.
+        let mapping = drm_ffi::mode::dumbbuffer::map(drm.as_fd(), handle.into(), 0, 0)?;
+        buffer.sync_plane(0, DmabufSyncFlags::START | DmabufSyncFlags::WRITE)?;
+        // SAFETY: The driver supplied this object's mapping offset on the DRM fd.
+        let result = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                length,
+                ProtFlags::WRITE,
+                MapFlags::SHARED,
+                drm,
+                mapping.offset,
+            )
+        };
+        let address = match result {
+            Ok(address) => address,
+            Err(error) => {
+                let _ = buffer.sync_plane(0, DmabufSyncFlags::END | DmabufSyncFlags::WRITE);
+                return Err(error.into());
+            }
+        };
+        // SAFETY: The swapchain reserves the buffer until it is handed to KMS.
+        // The single-plane layout and mapping length cover each destination row.
+        let output = unsafe {
+            std::slice::from_raw_parts_mut(address.cast::<u8>().add(plane_offset), stride * height)
+        };
+        for (dst, src) in output
+            .chunks_exact_mut(stride)
+            .zip(pixels.chunks_exact(row_size))
+        {
+            dst[..row_size].copy_from_slice(src);
+        }
+        // SAFETY: The mapped slice is no longer in use.
+        let unmapped = unsafe { munmap(address, length) };
+        buffer.sync_plane(0, DmabufSyncFlags::END | DmabufSyncFlags::WRITE)?;
+        unmapped?;
+        Ok(())
+    }
 }
 
 impl Kms {
@@ -641,15 +721,6 @@ impl Kms {
         let (mut drm, events) = DrmDevice::new(fd.clone(), false)?;
         let gbm = GbmDevice::new(fd)?;
 
-        let (mut renderer, renderer_name) = {
-            use smithay::backend::drm::DrmNode;
-            use smithay_renderer_vulkan::{NativeRenderer, VulkanRenderer};
-            let node = DrmNode::from_path(path)?;
-            let mut vulkan = VulkanRenderer::new();
-            vulkan.init_from_drm_node(Some(&node))?;
-            let name = format!("Vulkan: {}", vulkan.info.device_name);
-            (NativeRenderer::new(vulkan)?, name)
-        };
         let driver = path
             .file_name()
             .and_then(|card| {
@@ -661,12 +732,52 @@ impl Kms {
                     .map(|name| name.to_string_lossy().into_owned())
             })
             .unwrap_or_else(|| "unknown".into());
+        let virtual_display = driver == "vmwgfx" || driver == "vboxvideo";
+        let (mut renderer, renderer_name, copy_scanout) = {
+            use smithay::backend::drm::DrmNode;
+            use smithay_renderer_vulkan::VulkanRenderer;
+            let node = DrmNode::from_path(path)?;
+            let mut vulkan = VulkanRenderer::new();
+            let copy_scanout = match vulkan.init_from_drm_node(Some(&node)) {
+                Ok(()) => false,
+                Err(error) if virtual_display => {
+                    eprintln!(
+                        "Virtual display has no usable direct Vulkan rendering ({error}); using copied scanout"
+                    );
+                    vulkan.init_from_drm_node(None)?;
+                    true
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let name = format!("Vulkan: {}", vulkan.info.device_name);
+            let mut renderer = SceneRenderer::new(vulkan)?;
+            if copy_scanout {
+                renderer.set_completion_export_required(false);
+            }
+            (renderer, name, copy_scanout.then(CopyScanout::default))
+        };
         let profile = Profile::from_environment();
         let safe_graphics = profile.safe(&driver, &renderer_name);
         let scene = Scene::new(&mut renderer, true, safe_graphics)?;
 
-        let formats = <SceneRenderer as Bind<smithay::backend::allocator::dmabuf::Dmabuf>>::supported_formats(&renderer)
-            .ok_or("Vulkan renderer did not advertise DMA-BUF render targets")?;
+        let colors = [Fourcc::Xrgb8888, Fourcc::Argb8888];
+        let mut gbm_flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+        let formats: Vec<Format> = if copy_scanout.is_some() {
+            gbm_flags |= GbmBufferFlags::LINEAR;
+            colors
+                .into_iter()
+                .map(|code| Format {
+                    code,
+                    modifier: Modifier::Linear,
+                })
+                .collect()
+        } else {
+            <SceneRenderer as Bind<Dmabuf>>::supported_formats(&renderer)
+                .ok_or("Vulkan renderer did not advertise DMA-BUF render targets")?
+                .iter()
+                .copied()
+                .collect()
+        };
         let mut failure = None;
         for (connector, crtc, mode) in connected_outputs(&drm, requested_size)? {
             let surface = match drm.create_surface(crtc, mode, &[connector.handle()]) {
@@ -676,16 +787,8 @@ impl Kms {
                     continue;
                 }
             };
-            let allocator = GbmAllocator::new(
-                gbm.clone(),
-                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-            );
-            match GbmBufferedSurface::new(
-                surface,
-                allocator,
-                &[Fourcc::Xrgb8888, Fourcc::Argb8888],
-                formats.iter().copied(),
-            ) {
+            let allocator = GbmAllocator::new(gbm.clone(), gbm_flags);
+            match GbmBufferedSurface::new(surface, allocator, &colors, formats.iter().copied()) {
                 Ok(scanout) => {
                     let name = format!(
                         "{}-{}",
@@ -723,6 +826,8 @@ impl Kms {
                             name,
                             dimensions,
                             renderer_name,
+                            virtual_display,
+                            copy_scanout,
                         },
                         events,
                     ));
@@ -753,15 +858,34 @@ impl Kms {
         let start = metrics.start();
         let (mut buffer, age) = self.scanout.next_buffer()?;
 
-        {
-            use smithay::backend::allocator::Buffer;
-            self.renderer.prepare_output_format(buffer.format().code)?;
-        }
+        let copying = self.copy_scanout.is_some();
+        let format = if copying {
+            Fourcc::Argb8888
+        } else {
+            buffer.format().code
+        };
+        self.renderer.prepare_output_format(format)?;
         self.renderer.begin_scene();
-        let mut target = self.renderer.bind(&mut buffer)?;
         let draw_start = metrics.start();
         let size = Mode::from(self.mode).size;
-        let shell_scale = (f64::from(size.h) / 1080.0).clamp(1.0, 2.0);
+        let shell_scale = if self.virtual_display {
+            1.0
+        } else {
+            (f64::from(size.h) / 1080.0).clamp(1.0, 2.0)
+        };
+        let mut target = if let Some(copy) = &mut self.copy_scanout {
+            let texture_size = (size.w, size.h).into();
+            if copy
+                .texture
+                .as_ref()
+                .is_none_or(|texture| texture.size() != texture_size)
+            {
+                copy.texture = Some(self.renderer.create_buffer(format, texture_size)?);
+            }
+            self.renderer.bind(copy.texture.as_mut().unwrap())?
+        } else {
+            self.renderer.bind(&mut buffer)?
+        };
         let sync = self.scene.draw_native(
             state,
             &mut self.renderer,
@@ -769,7 +893,7 @@ impl Kms {
             size,
             shell_scale,
             NativeDamage {
-                age,
+                age: if copying { 0 } else { age },
                 cursor_only,
                 animating,
             },
@@ -782,7 +906,19 @@ impl Kms {
             .into());
         }
         let submit_start = metrics.start();
-        self.scanout.queue_buffer(Some(sync), None, ())?;
+        let sync = if let Some(copy) = &self.copy_scanout {
+            sync.wait()?;
+            CopyScanout::write_frame(
+                self.drm.device_fd(),
+                &mut self.renderer,
+                copy.texture.as_ref().unwrap(),
+                &buffer,
+            )?;
+            None
+        } else {
+            Some(sync)
+        };
+        self.scanout.queue_buffer(sync, None, ())?;
         metrics.submitted(start, draw_start, submit_start);
         Ok(())
     }

@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 smithay-renderer-vulkan = { version = "=0.1.2", path = "vendor/smithay-renderer-vulkan" }
 ash = "0.38"
+drm-ffi = "0.9"
 tracing = "0.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "0.2"
