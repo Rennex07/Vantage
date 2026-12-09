@@ -72,20 +72,31 @@ Settings, and Power. Use **Tab** or the arrow keys to move between controls,
 **Left** and **Right** to adjust a focused slider, and **Enter** to choose. Use **Super+Space** to
 search installed apps and jump to Settings categories such as Sound or Display.
 Use arrow keys to select a result, **Enter** to open it, and **Esc** to close search.
-Use **Settings → Appearance → Presets** to preview Contours or Opal, apply the matching
-wallpaper and palette, and undo the last preset in that Settings window.
-Save a personal preset to reuse your palette, wallpapers, and lock clock.
-Use **Wallpaper** on the same page to choose the desktop and lock artwork
-independently. Wallpaper mode on the always-on display uses the lock artwork.
-Choose a clock face in **Settings → Lock Screen** for the lock and ambient views.
-Use **Date & Time** to change the system time zone. **Appearance** offers six Light and seven Dark palettes with matching wallpaper and glass, as well as effects, solid
-surfaces, and reduced motion under **Accessibility**. Appearance changes apply to the shell, Settings,
-app search, and Console as they run. Files uses the palette at launch.
+Settings opens as a single window; opening it again from search, the dock, or
+Control Center brings that window forward on the requested page. Settings save
+as soon as you change them.
+**Appearance** offers six Light and seven Dark palettes with matching wallpaper
+and glass, desktop and lock wallpapers (including your own PNG or JPEG image),
+live wallpaper, and glass effects. Under **Appearance → Advanced**, schedule
+automatic light and dark mode, preview and apply the Contours or Opal presets,
+save a personal preset, and open or export theme files. Wallpaper mode on the
+always-on display uses the lock artwork.
+Choose a clock face, the always-on display, and its timing in **Settings → Lock Screen**.
+Use **Date & Time** to change the system time zone, automatic time, and the top bar clock.
+**Accessibility** offers reduced transparency, reduced motion, and larger text.
+Appearance changes apply to the shell, Settings, app search, and Console as they run.
+Files uses the palette at launch.
 **Sound** adjusts volume, mute, and the default output
 device directly, with **Advanced mixer** for input devices and per-app volume.
-**Display** shows the current mode and adjusts software brightness for the
-Vantage session. **Connectivity** opens NetworkManager for Wi-Fi and Blueman
-for Bluetooth. The top panel reports battery and USB storage status when available.
+**Display** adjusts the screen backlight where Linux exposes one, or dims the
+picture in software otherwise, and previews other screen modes in a native session.
+**Network** turns Wi-Fi on and off and joins open and password-protected
+networks, with saved networks you can connect, disconnect, or forget.
+**Bluetooth** pairs devices that need no PIN, connects, disconnects, and forgets
+them; Bluetooth Manager handles devices that ask for a code.
+**Power** shows battery charge, switches Battery Saver, and sets automatic lock.
+**About** lists the Vantage, Debian, and hardware details.
+The top panel reports battery and USB storage status when available.
 
 In a native Vantage session, laptop media keys control speaker volume and mute,
 microphone mute, display brightness, keyboard backlight, and playback when Linux
