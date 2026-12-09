@@ -175,7 +175,24 @@ impl State {
         });
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(display, "Vantage");
-        let keyboard = seat.add_keyboard(XkbConfig::default(), 250, 30)?;
+        let keyboard_file = std::fs::read_to_string("/etc/default/keyboard").unwrap_or_default();
+        let [model, layout, variant, options] = keyboard_settings(&keyboard_file);
+        let keyboard = seat
+            .add_keyboard(
+                XkbConfig {
+                    model: &model,
+                    layout: &layout,
+                    variant: &variant,
+                    options: (!options.is_empty()).then_some(options),
+                    ..XkbConfig::default()
+                },
+                250,
+                30,
+            )
+            .or_else(|error| {
+                eprintln!("Could not use the system keyboard layout {layout:?}: {error}");
+                seat.add_keyboard(XkbConfig::default(), 250, 30)
+            })?;
         let pointer = seat.add_pointer();
         ViewporterState::new::<Self>(display);
         let mut state = Self {
@@ -678,3 +695,35 @@ delegate_compositor!(State);
 delegate_output!(State);
 delegate_shm!(State);
 delegate_viewporter!(State);
+
+/// Reads XKB model, layout, variant and options from Debian's keyboard(5) file.
+fn keyboard_settings(file: &str) -> [String; 4] {
+    let mut values: [String; 4] = Default::default();
+    for line in file.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let index = match key.trim() {
+            "XKBMODEL" => 0,
+            "XKBLAYOUT" => 1,
+            "XKBVARIANT" => 2,
+            "XKBOPTIONS" => 3,
+            _ => continue,
+        };
+        values[index] = value.trim().trim_matches(['"', '\'']).to_owned();
+    }
+    values
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn keyboard_settings_follow_the_installed_layout() {
+        let file = "# KEYBOARD CONFIGURATION FILE\nXKBMODEL=\"pc105\"\nXKBLAYOUT=\"de,us\"\nXKBVARIANT=\"nodeadkeys,\"\nXKBOPTIONS='grp:alt_shift_toggle'\nBACKSPACE=\"guess\"\n";
+        assert_eq!(
+            super::keyboard_settings(file),
+            ["pc105", "de,us", "nodeadkeys,", "grp:alt_shift_toggle"].map(String::from)
+        );
+        assert_eq!(super::keyboard_settings(""), <[String; 4]>::default());
+    }
+}
