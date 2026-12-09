@@ -144,7 +144,10 @@ high-resolution outputs. On startup it
 reports the DRM device, output, GLES renderer, logical CPUs available
 to the process, and Wayland socket. Hardware rendering depends on the
 installed driver and graphics device. A renderer line containing `llvmpipe`
-indicates software rendering.
+indicates software rendering. If the display's GPU has no usable Vulkan
+device, Vantage renders with another Vulkan device, usually `llvmpipe`, and
+copies each frame to the display. This keeps the desktop usable on unsupported
+GPUs but is slower than hardware rendering.
 
 Native mode selects solid shell material on known software renderers by
 default. Accelerated SVGA3D retains compositor GLES frost. On systems with

@@ -765,14 +765,15 @@ impl Kms {
             let mut vulkan = VulkanRenderer::new();
             let copy_scanout = match vulkan.init_from_drm_node(Some(&node)) {
                 Ok(()) => false,
-                Err(error) if virtual_display => {
+                Err(error) => {
+                    // Without a matching Vulkan device, render on any Vulkan device
+                    // (usually llvmpipe) and copy frames to the display.
                     eprintln!(
-                        "Virtual display has no usable direct Vulkan rendering ({error}); using copied scanout"
+                        "{driver} display has no usable direct Vulkan rendering ({error}); using copied scanout"
                     );
                     vulkan.init_from_drm_node(None)?;
                     true
                 }
-                Err(error) => return Err(error.into()),
             };
             let name = format!("Vulkan: {}", vulkan.info.device_name);
             let mut renderer = SceneRenderer::new(vulkan)?;
