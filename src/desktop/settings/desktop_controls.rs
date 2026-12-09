@@ -1,196 +1,321 @@
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use vte4::gtk::{self, prelude::*};
 
-use crate::preferences::{self, DesktopControls, DockAlignment, DockSize, HotCorner};
+use crate::preferences::{self, ControlTile, DesktopControls, DockAlignment, DockSize, HotCorner};
 
-use super::{label, section};
+use super::{io_message, on_preferences_changed, widgets};
 
-fn show_tiles(list: &gtk::ListBox, controls: &Rc<RefCell<DesktopControls>>, selected: i32) {
-    while let Some(row) = list.row_at_index(0) {
-        list.remove(&row);
+/// Saves a change to the latest stored controls, skipping the write when nothing changes.
+fn save(change: impl Fn(&mut DesktopControls)) -> Result<(), String> {
+    let mut controls = preferences::desktop_controls();
+    let before = controls.clone();
+    change(&mut controls);
+    if controls == before {
+        return Ok(());
     }
-    for (tile, visible) in controls.borrow().tiles {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_top(6);
-        row.set_margin_bottom(6);
-        row.set_margin_start(8);
-        row.set_margin_end(8);
-        let title = label(tile.label());
-        title.set_hexpand(true);
-        row.append(&title);
-        let toggle = gtk::Switch::builder()
-            .active(visible)
-            .sensitive(!tile.required())
-            .valign(gtk::Align::Center)
-            .build();
-        toggle.update_property(&[gtk::accessible::Property::Label(tile.label())]);
-        toggle.connect_active_notify({
-            let controls = controls.clone();
-            move |toggle| {
-                if let Some((_, visible)) = controls
-                    .borrow_mut()
-                    .tiles
-                    .iter_mut()
-                    .find(|(entry, _)| *entry == tile)
-                {
-                    *visible = toggle.is_active();
-                }
-            }
-        });
-        row.append(&toggle);
-        list.append(&row);
-    }
-    list.select_row(list.row_at_index(selected).as_ref());
+    preferences::set_desktop_controls(&controls)
+        .map_err(|error| format!("Could not save this setting. {}", io_message(&error)))
+}
+
+fn move_tile(tiles: &mut [(ControlTile, bool)], tile: ControlTile, offset: isize) -> bool {
+    let Some(from) = tiles.iter().position(|(entry, _)| *entry == tile) else {
+        return false;
+    };
+    let Some(to) = from
+        .checked_add_signed(offset)
+        .filter(|to| *to < tiles.len())
+    else {
+        return false;
+    };
+    tiles.swap(from, to);
+    true
+}
+
+fn index_of<T: PartialEq>(items: &[T], value: &T, fallback: usize) -> u32 {
+    items
+        .iter()
+        .position(|item| item == value)
+        .unwrap_or(fallback) as u32
+}
+
+struct TileRow {
+    tile: ControlTile,
+    row: widgets::Row,
+    visible: gtk::Switch,
+    up: gtk::Button,
+    down: gtk::Button,
 }
 
 pub(super) fn page() -> gtk::Box {
-    let content = super::page("Desktop Controls");
-    let controls = Rc::new(RefCell::new(preferences::desktop_controls()));
-    let tiles = section(&content, "Control Center tiles");
-    tiles.append(&label(
-        "Select a tile to move it. Turn off tiles you want to hide.",
-    ));
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
-        .css_classes(["boxed-list"])
-        .build();
-    list.update_property(&[gtk::accessible::Property::Label(
-        "Control Center tile order",
-    )]);
-    tiles.append(&list);
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    for (title, offset) in [("Move up", -1), ("Move down", 1)] {
-        let button = gtk::Button::with_label(title);
-        button.connect_clicked({
-            let list = list.clone();
-            let controls = controls.clone();
-            move |_| {
-                let Some(row) = list.selected_row() else {
-                    return;
+    let content = widgets::page("Desktop Controls");
+    let current = preferences::desktop_controls();
+
+    let tiles_list = widgets::group(&content, Some("Control Center tiles"));
+    widgets::group_note(
+        &tiles_list,
+        "Turn off tiles you don't need and use the arrows to change their order.",
+    );
+    let mut tile_rows = Vec::new();
+    for (tile, visible) in current.tiles {
+        let row = widgets::row(
+            &tiles_list,
+            tile.label(),
+            tile.required().then_some("Always shown"),
+        );
+        let up = gtk::Button::builder()
+            .icon_name("go-up-symbolic")
+            .tooltip_text(format!("Move {} up", tile.label()))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let down = gtk::Button::builder()
+            .icon_name("go-down-symbolic")
+            .tooltip_text(format!("Move {} down", tile.label()))
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let switch = gtk::Switch::builder()
+            .active(visible || tile.required())
+            .sensitive(!tile.required())
+            .valign(gtk::Align::Center)
+            .build();
+        row.label_control(&switch);
+        row.add(&up);
+        row.add(&down);
+        row.add(&switch);
+        tile_rows.push(TileRow {
+            tile,
+            row,
+            visible: switch,
+            up,
+            down,
+        });
+    }
+    let tile_rows = Rc::new(tile_rows);
+    let sync_tiles = {
+        let tile_rows = Rc::downgrade(&tile_rows);
+        let list = tiles_list.downgrade();
+        move |controls: &DesktopControls| {
+            let (Some(rows), Some(list)) = (tile_rows.upgrade(), list.upgrade()) else {
+                return false;
+            };
+            let last = controls.tiles.len().saturating_sub(1);
+            for (index, (tile, visible)) in controls.tiles.iter().enumerate() {
+                let Some(entry) = rows.iter().find(|entry| entry.tile == *tile) else {
+                    continue;
                 };
-                let to = row.index() + offset;
-                if (0..controls.borrow().tiles.len() as i32).contains(&to) {
-                    controls
-                        .borrow_mut()
-                        .tiles
-                        .swap(row.index() as usize, to as usize);
-                    show_tiles(&list, &controls, to);
+                if entry.row.row.index() != index as i32 {
+                    let focused = [&entry.up, &entry.down]
+                        .into_iter()
+                        .find(|button| button.has_focus())
+                        .cloned();
+                    list.remove(&entry.row.row);
+                    list.insert(&entry.row.row, index as i32);
+                    if let Some(button) = focused {
+                        button.grab_focus();
+                    }
                 }
+                entry.visible.set_active(*visible || tile.required());
+                entry.up.set_sensitive(index > 0);
+                entry.down.set_sensitive(index < last);
+            }
+            if let Some(focus) = rows
+                .iter()
+                .flat_map(|entry| [&entry.up, &entry.down])
+                .find(|button| button.has_focus() && !button.is_sensitive())
+            {
+                let sibling = rows
+                    .iter()
+                    .find(|entry| entry.up == *focus || entry.down == *focus)
+                    .map(|entry| {
+                        if entry.up == *focus {
+                            &entry.down
+                        } else {
+                            &entry.up
+                        }
+                    });
+                if let Some(sibling) = sibling {
+                    sibling.grab_focus();
+                }
+            }
+            true
+        }
+    };
+    for entry in tile_rows.iter() {
+        let tile = entry.tile;
+        let status = entry.row.status.clone();
+        entry.visible.connect_active_notify({
+            let status = status.clone();
+            move |switch| {
+                let visible = switch.is_active();
+                let result = save(|controls| {
+                    if let Some((_, shown)) =
+                        controls.tiles.iter_mut().find(|(entry, _)| *entry == tile)
+                    {
+                        *shown = visible || tile.required();
+                    }
+                });
+                if result.is_err() {
+                    switch.set_active(!visible);
+                }
+                status.error(result.err().as_deref());
             }
         });
-        buttons.append(&button);
-    }
-    tiles.append(&buttons);
-    show_tiles(&list, &controls, 0);
-
-    let gestures = section(&content, "Touchpad gestures");
-    let current = controls.borrow();
-    let workspace = gtk::CheckButton::with_label("Three-finger swipe between workspaces");
-    workspace.set_active(current.workspace_swipe);
-    let pinch = gtk::CheckButton::with_label("Pinch for window overview");
-    pinch.set_active(current.overview_pinch);
-    let panel =
-        gtk::CheckButton::with_label("Three-finger swipe between Control Center and Alerts");
-    panel.set_active(current.panel_swipe);
-    gestures.append(&workspace);
-    gestures.append(&pinch);
-    gestures.append(&panel);
-
-    let corners = section(&content, "Window overview hot corner");
-    let corner = gtk::DropDown::from_strings(&HotCorner::LABELS);
-    corner.update_property(&[gtk::accessible::Property::Label(
-        "Window overview hot corner",
-    )]);
-    corner.set_selected(
-        HotCorner::ALL
-            .iter()
-            .position(|&value| value == current.overview_corner)
-            .unwrap_or(0) as u32,
-    );
-    let dock = section(&content, "Dock");
-    let alignment = gtk::DropDown::from_strings(&DockAlignment::LABELS);
-    let size = gtk::DropDown::from_strings(&DockSize::LABELS);
-    for (title, choices) in [("Dock position", &alignment), ("Dock size", &size)] {
-        choices.update_property(&[gtk::accessible::Property::Label(title)]);
-        dock.append(&label(title));
-        dock.append(choices);
-    }
-    alignment.set_selected(
-        DockAlignment::ALL
-            .iter()
-            .position(|&item| item == current.dock_alignment)
-            .unwrap_or(1) as u32,
-    );
-    size.set_selected(
-        DockSize::ALL
-            .iter()
-            .position(|&item| item == current.dock_size)
-            .unwrap_or(1) as u32,
-    );
-    drop(current);
-    corners.append(&corner);
-
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let reset = gtk::Button::with_label("Restore defaults");
-    let apply = gtk::Button::with_label("Apply controls");
-    apply.add_css_class("suggested-action");
-    actions.append(&apply);
-    actions.append(&reset);
-    let status = label("");
-    status.update_property(&[gtk::accessible::Property::Label("Desktop controls status")]);
-    apply.connect_clicked({
-        let (controls, workspace, pinch, panel, corner, alignment, size, status) = (
-            controls.clone(),
-            workspace.clone(),
-            pinch.clone(),
-            panel.clone(),
-            corner.clone(),
-            alignment.clone(),
-            size.clone(),
-            status.clone(),
-        );
-        move |_| {
-            let mut controls = controls.borrow_mut();
-            controls.workspace_swipe = workspace.is_active();
-            controls.overview_pinch = pinch.is_active();
-            controls.panel_swipe = panel.is_active();
-            controls.overview_corner = HotCorner::ALL
-                .get(corner.selected() as usize)
-                .copied()
-                .unwrap_or_default();
-            controls.dock_alignment = DockAlignment::ALL
-                .get(alignment.selected() as usize)
-                .copied()
-                .unwrap_or_default();
-            controls.dock_size = DockSize::ALL
-                .get(size.selected() as usize)
-                .copied()
-                .unwrap_or_default();
-            match preferences::set_desktop_controls(&controls) {
-                Ok(()) => status.set_label("Desktop controls saved."),
-                Err(error) => {
-                    status.set_label(&format!("Could not save desktop controls. {error}"))
-                }
-            }
+        for (button, offset) in [(&entry.up, -1), (&entry.down, 1)] {
+            let (status, sync) = (status.clone(), sync_tiles.clone());
+            button.connect_clicked(move |_| {
+                let result = save(|controls| {
+                    move_tile(&mut controls.tiles, tile, offset);
+                });
+                status.error(result.err().as_deref());
+                sync(&preferences::desktop_controls());
+            });
         }
-    });
+    }
+    sync_tiles(&current);
+
+    let gestures = widgets::group(&content, Some("Touchpad gestures"));
+    let (_, workspace) = widgets::switch_row(
+        &gestures,
+        "Switch workspaces",
+        Some("Swipe left or right with three fingers."),
+        current.workspace_swipe,
+        |active| save(|controls| controls.workspace_swipe = active),
+    );
+    let (_, pinch) = widgets::switch_row(
+        &gestures,
+        "Show all windows",
+        Some("Pinch with three or more fingers to open the window overview."),
+        current.overview_pinch,
+        |active| save(|controls| controls.overview_pinch = active),
+    );
+    let (_, panel) = widgets::switch_row(
+        &gestures,
+        "Switch panels",
+        Some("Swipe with three fingers over Control Center to reach Alerts."),
+        current.panel_swipe,
+        |active| save(|controls| controls.panel_swipe = active),
+    );
+
+    let overview = widgets::group(&content, Some("Window overview"));
+    let (_, corner) = widgets::dropdown_row(
+        &overview,
+        "Hot corner",
+        Some("Move the pointer into this corner to show all windows."),
+        &HotCorner::LABELS,
+        index_of(&HotCorner::ALL, &current.overview_corner, 0),
+        |index| {
+            let choice = HotCorner::ALL
+                .get(index as usize)
+                .copied()
+                .unwrap_or_default();
+            save(|controls| controls.overview_corner = choice)
+        },
+    );
+
+    let dock = widgets::group(&content, Some("Dock"));
+    let (_, alignment) = widgets::dropdown_row(
+        &dock,
+        "Position",
+        None,
+        &DockAlignment::LABELS,
+        index_of(&DockAlignment::ALL, &current.dock_alignment, 1),
+        |index| {
+            let choice = DockAlignment::ALL
+                .get(index as usize)
+                .copied()
+                .unwrap_or_default();
+            save(|controls| controls.dock_alignment = choice)
+        },
+    );
+    let (_, size) = widgets::dropdown_row(
+        &dock,
+        "Size",
+        None,
+        &DockSize::LABELS,
+        index_of(&DockSize::ALL, &current.dock_size, 1),
+        |index| {
+            let choice = DockSize::ALL
+                .get(index as usize)
+                .copied()
+                .unwrap_or_default();
+            save(|controls| controls.dock_size = choice)
+        },
+    );
+
+    let reset_group = widgets::group(&content, None);
+    let reset_row = widgets::row(
+        &reset_group,
+        "Restore defaults",
+        Some("Shows every tile in the original order and resets gestures and the dock."),
+    );
+    let reset = widgets::button("Restore");
+    reset_row.add(&reset);
     reset.connect_clicked({
-        let status = status.clone();
+        let status = reset_row.status.clone();
         move |_| {
-            let defaults = DesktopControls::default();
-            workspace.set_active(defaults.workspace_swipe);
-            pinch.set_active(defaults.overview_pinch);
-            panel.set_active(defaults.panel_swipe);
-            corner.set_selected(0);
-            alignment.set_selected(1);
-            size.set_selected(1);
-            *controls.borrow_mut() = defaults;
-            show_tiles(&list, &controls, 0);
-            status.set_label("Apply controls to save the defaults.");
+            let result = preferences::set_desktop_controls(&DesktopControls::default())
+                .map_err(|error| format!("Could not restore the defaults. {}", io_message(&error)));
+            status.error(result.err().as_deref());
         }
     });
-    content.append(&actions);
-    content.append(&status);
+
+    let sync_all = {
+        let (workspace, pinch, panel, corner, alignment, size) = (
+            workspace.downgrade(),
+            pinch.downgrade(),
+            panel.downgrade(),
+            corner.downgrade(),
+            alignment.downgrade(),
+            size.downgrade(),
+        );
+        move || {
+            let controls = preferences::desktop_controls();
+            if !sync_tiles(&controls) {
+                return false;
+            }
+            if let (
+                Some(workspace),
+                Some(pinch),
+                Some(panel),
+                Some(corner),
+                Some(alignment),
+                Some(size),
+            ) = (
+                workspace.upgrade(),
+                pinch.upgrade(),
+                panel.upgrade(),
+                corner.upgrade(),
+                alignment.upgrade(),
+                size.upgrade(),
+            ) {
+                workspace.set_active(controls.workspace_swipe);
+                pinch.set_active(controls.overview_pinch);
+                panel.set_active(controls.panel_swipe);
+                corner.set_selected(index_of(&HotCorner::ALL, &controls.overview_corner, 0));
+                alignment.set_selected(index_of(&DockAlignment::ALL, &controls.dock_alignment, 1));
+                size.set_selected(index_of(&DockSize::ALL, &controls.dock_size, 1));
+            }
+            true
+        }
+    };
+    on_preferences_changed(sync_all);
+    super::keep_alive(&content, tile_rows);
     content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_move_within_bounds() {
+        let mut tiles = DesktopControls::default().tiles;
+        assert!(move_tile(&mut tiles, ControlTile::Brightness, -1));
+        assert_eq!(tiles[0].0, ControlTile::Brightness);
+        assert!(!move_tile(&mut tiles, ControlTile::Brightness, -1));
+        let last = tiles[tiles.len() - 1].0;
+        assert!(!move_tile(&mut tiles, last, 1));
+    }
 }
