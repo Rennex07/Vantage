@@ -737,6 +737,27 @@ fn backlight() -> Option<Backlight> {
         .map(|(_, device)| device)
 }
 
+/// The current hardware backlight level, if Linux exposes one.
+pub fn backlight_level() -> Option<u8> {
+    backlight().map(|device| backlight_percent(&device))
+}
+
+/// Sets the hardware backlight through logind. Blocks; call it off the UI thread.
+pub fn set_backlight_level(value: u8) -> bool {
+    set_backlight_percent(value)
+}
+
+/// Whether power-profiles-daemon is in its power-saver profile.
+pub fn battery_saver() -> Option<bool> {
+    power_saver()
+}
+
+/// Switches between the power-saver and balanced profiles. Blocks briefly.
+pub fn set_battery_saver(enabled: bool) -> bool {
+    let profile = if enabled { "power-saver" } else { "balanced" };
+    control_command("powerprofilesctl", &["set", profile]).is_some()
+}
+
 fn backlight_percent(device: &Backlight) -> u8 {
     (u64::from(device.current) * 100 / u64::from(device.max)) as u8
 }
