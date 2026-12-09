@@ -1,14 +1,58 @@
-use std::{cell::RefCell, ffi::OsStr, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::OsStr,
+    rc::Rc,
+};
 
 use vte4::gtk::{self, gio, glib, prelude::*};
 
-use super::{error_label, label, section, set_error};
+use super::{follow_appearance, save_appearance, widgets};
+use crate::preferences;
 
 pub(super) fn page() -> gtk::Box {
-    let content = super::page("Date & Time");
-    let current = label("Reading system time zone…");
-    let description = label("The system time zone controls the desktop and lock screen clocks.");
-    description.add_css_class("dim-label");
+    let content = widgets::page("Date & Time");
+    let system = widgets::group(&content, Some("System clock"));
+    let automatic = widgets::row(
+        &system,
+        "Automatic time",
+        Some("Keeps the clock set using network time servers."),
+    );
+    let ntp = gtk::Switch::builder()
+        .valign(gtk::Align::Center)
+        .sensitive(false)
+        .build();
+    automatic.label_control(&ntp);
+    automatic.add(&ntp);
+    let updating = Rc::new(Cell::new(true));
+    ntp.connect_active_notify({
+        let (updating, status) = (updating.clone(), automatic.status.clone());
+        move |ntp| {
+            if updating.get() {
+                return;
+            }
+            let enabled = ntp.is_active();
+            ntp.set_sensitive(false);
+            status.pending("Applying…");
+            let (ntp, updating, status) = (ntp.downgrade(), updating.clone(), status.clone());
+            glib::spawn_future_local(async move {
+                let result =
+                    timedatectl(&["set-ntp", if enabled { "true" } else { "false" }]).await;
+                let Some(ntp) = ntp.upgrade() else { return };
+                match result {
+                    Ok(_) => status.clear(),
+                    Err(reason) => {
+                        status.error(Some(&reason));
+                        updating.set(true);
+                        ntp.set_active(!enabled);
+                        updating.set(false);
+                    }
+                }
+                ntp.set_sensitive(true);
+            });
+        }
+    });
+
+    let zone_row = widgets::row(&system, "Time zone", Some("Reading the system time zone…"));
     let zone_name = gtk::PropertyExpression::new(
         gtk::StringObject::static_type(),
         None::<&gtk::Expression>,
@@ -18,66 +62,18 @@ pub(super) fn page() -> gtk::Box {
         .expression(&zone_name)
         .enable_search(true)
         .search_match_mode(gtk::StringFilterMatchMode::Substring)
+        .valign(gtk::Align::Center)
+        .sensitive(false)
         .build();
-    zones.update_property(&[gtk::accessible::Property::Label("Time zone")]);
-    zones.set_sensitive(false);
-    let apply = gtk::Button::with_label("Apply time zone");
-    apply.set_halign(gtk::Align::Start);
+    zone_row.label_control(&zones);
+    let apply = widgets::button("Apply");
     apply.set_sensitive(false);
-    let error = error_label();
-    let time_zone = section(&content, "Time zone");
-    time_zone.append(&current);
-    time_zone.append(&description);
-    time_zone.append(&zones);
-    time_zone.append(&apply);
-    time_zone.append(&error);
-    let clock = section(&content, "Clock appearance");
-    let prefs = crate::preferences::appearance();
-    let format = gtk::DropDown::from_strings(&["24-hour", "12-hour (AM/PM)"]);
-    format.set_selected(u32::from(prefs.clock_12_hour));
-    format.update_property(&[gtk::accessible::Property::Label("Clock format")]);
-    clock.append(&label("Time format"));
-    clock.append(&format);
-    let clock_error = error_label();
-    format.connect_selected_notify({
-        let error = clock_error.clone();
-        move |format| {
-            let mut prefs = crate::preferences::appearance();
-            prefs.clock_12_hour = format.selected() == 1;
-            set_error(
-                &error,
-                crate::preferences::set_appearance(prefs)
-                    .err()
-                    .map(|e| e.to_string())
-                    .as_deref(),
-            );
-        }
-    });
-    for (title, field, update) in [
-        ("Show seconds", prefs.clock_seconds, 0),
-        ("Show date in top bar", prefs.clock_date, 1),
-    ] {
-        let toggle = gtk::CheckButton::with_label(title);
-        toggle.set_active(field);
-        let error = clock_error.clone();
-        toggle.connect_toggled(move |toggle| {
-            let mut prefs = crate::preferences::appearance();
-            if update == 0 {
-                prefs.clock_seconds = toggle.is_active();
-            } else {
-                prefs.clock_date = toggle.is_active();
-            }
-            set_error(
-                &error,
-                crate::preferences::set_appearance(prefs)
-                    .err()
-                    .map(|e| e.to_string())
-                    .as_deref(),
-            );
-        });
-        clock.append(&toggle);
-    }
-    clock.append(&clock_error);
+    zone_row.add(&zones);
+    zone_row.add(&apply);
+    widgets::group_note(
+        &system,
+        "The time zone sets the desktop and lock screen clocks for everyone on this computer.",
+    );
 
     let active = Rc::new(RefCell::new(String::new()));
     zones.connect_selected_item_notify({
@@ -91,50 +87,91 @@ pub(super) fn page() -> gtk::Box {
         }
     });
     apply.connect_clicked({
-        let apply = apply.downgrade();
         let zones = zones.clone();
-        let current = current.clone();
-        let error = error.clone();
+        let row = zone_row.clone();
         let active = Rc::clone(&active);
-        move |_| {
+        move |apply| {
             let Some(zone) = selected_zone(&zones) else {
                 return;
             };
-            let Some(apply) = apply.upgrade() else { return };
-            set_error(&error, None);
             apply.set_sensitive(false);
             zones.set_sensitive(false);
-            current.set_label("Applying time zone…");
-            let (zones, current, error, active) = (
+            row.status.pending("Applying…");
+            let (zones, row, active, apply) = (
                 zones.clone(),
-                current.clone(),
-                error.clone(),
+                row.clone(),
                 Rc::clone(&active),
+                apply.downgrade(),
             );
             glib::spawn_future_local(async move {
                 match timedatectl(&["set-timezone", zone.as_str()]).await {
                     Ok(_) => {
-                        current.set_label(&format!("Current time zone: {zone}"));
+                        row.set_subtitle(&format!("Currently {zone}"));
+                        row.status.clear();
                         active.replace(zone.into());
                     }
-                    Err(reason) => {
-                        current.set_label(&format!("Current time zone: {}", active.borrow()));
-                        set_error(&error, Some(&reason));
-                    }
+                    Err(reason) => row.status.error(Some(&reason)),
                 }
                 zones.set_sensitive(true);
-                apply.set_sensitive(
-                    selected_zone(&zones)
-                        .is_some_and(|zone| zone.as_str() != active.borrow().as_str()),
-                );
+                if let Some(apply) = apply.upgrade() {
+                    apply.set_sensitive(
+                        selected_zone(&zones)
+                            .is_some_and(|zone| zone.as_str() != active.borrow().as_str()),
+                    );
+                }
             });
         }
     });
 
+    let clock = widgets::group(&content, Some("Clock"));
+    let prefs = preferences::appearance();
+    let (_, format) = widgets::dropdown_row(
+        &clock,
+        "Time format",
+        None,
+        &["24-hour", "12-hour (AM/PM)"],
+        u32::from(prefs.clock_12_hour),
+        |index| save_appearance(|appearance| appearance.clock_12_hour = index == 1),
+    );
+    let (_, seconds) = widgets::switch_row(
+        &clock,
+        "Show seconds",
+        Some("In the top bar clock."),
+        prefs.clock_seconds,
+        |active| save_appearance(|appearance| appearance.clock_seconds = active),
+    );
+    let (_, date) = widgets::switch_row(
+        &clock,
+        "Show date in the top bar",
+        None,
+        prefs.clock_date,
+        |active| save_appearance(|appearance| appearance.clock_date = active),
+    );
+    follow_appearance(&content, {
+        let (format, seconds, date) = (format.downgrade(), seconds.downgrade(), date.downgrade());
+        move |appearance| {
+            if let (Some(format), Some(seconds), Some(date)) =
+                (format.upgrade(), seconds.upgrade(), date.upgrade())
+            {
+                format.set_selected(u32::from(appearance.clock_12_hour));
+                seconds.set_active(appearance.clock_seconds);
+                date.set_active(appearance.clock_date);
+            }
+        }
+    });
+
     glib::spawn_future_local(async move {
+        match timedatectl(&["show", "--property=NTP", "--value"]).await {
+            Ok(value) => {
+                ntp.set_active(value.trim() == "yes");
+                ntp.set_sensitive(true);
+                updating.set(false);
+            }
+            Err(reason) => automatic.status.error(Some(&reason)),
+        }
         match load_zones().await {
             Ok((system_zone, names)) => {
-                current.set_label(&format!("Current time zone: {system_zone}"));
+                zone_row.set_subtitle(&format!("Currently {system_zone}"));
                 let selected = names.iter().position(|zone| *zone == system_zone);
                 active.replace(system_zone);
                 let values: Vec<_> = names.iter().map(String::as_str).collect();
@@ -146,8 +183,8 @@ pub(super) fn page() -> gtk::Box {
                 apply.set_sensitive(false);
             }
             Err(reason) => {
-                current.set_label("System time zone unavailable");
-                set_error(&error, Some(&reason));
+                zone_row.set_subtitle("Unavailable");
+                zone_row.status.error(Some(&reason));
             }
         }
     });
@@ -170,6 +207,21 @@ async fn load_zones() -> Result<(String, Vec<String>), String> {
     ))
 }
 
+fn time_failure(detail: &str) -> String {
+    if detail.contains("Interactive authentication required")
+        || detail.contains("Access denied")
+        || detail.contains("not authorized")
+    {
+        "You don't have permission to change the system clock.".into()
+    } else if detail.contains("NTP not supported") {
+        "Automatic time isn't available on this system.".into()
+    } else if detail.contains("Invalid or not installed time zone") {
+        "That time zone isn't installed.".into()
+    } else {
+        "The system time service didn't accept the change.".into()
+    }
+}
+
 async fn timedatectl(args: &[&str]) -> Result<String, String> {
     let command: Vec<_> = ["timedatectl", "--no-pager"]
         .into_iter()
@@ -180,18 +232,30 @@ async fn timedatectl(args: &[&str]) -> Result<String, String> {
         &command,
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
     )
-    .map_err(|reason| reason.to_string())?;
+    .map_err(|_| "The system time service is unavailable.".to_owned())?;
     let (out, err) = process
         .communicate_utf8_future(None)
         .await
-        .map_err(|reason| reason.to_string())?;
+        .map_err(|_| "The system time service did not respond.".to_owned())?;
     if !process.is_successful() {
-        return Err(err
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .unwrap_or("The system time service is unavailable.")
-            .to_owned());
+        return Err(time_failure(err.as_deref().unwrap_or_default()));
     }
     Ok(out.unwrap_or_default().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::time_failure;
+
+    #[test]
+    fn time_errors_are_explained() {
+        assert_eq!(
+            time_failure("Failed to set time zone: Interactive authentication required."),
+            "You don't have permission to change the system clock."
+        );
+        assert_eq!(
+            time_failure("Failed to set ntp: NTP not supported"),
+            "Automatic time isn't available on this system."
+        );
+    }
 }
