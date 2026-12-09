@@ -42,8 +42,9 @@ const CONFIRM_ROW: f64 = 88.0;
 const CANCEL_ROW: f64 = CONFIRM_ROW + ROW_HEIGHT;
 const SLIDER_X: f64 = INSET + 16.0;
 const SLIDER_WIDTH: f64 = PANEL_WIDTH as f64 - 2.0 * SLIDER_X;
-pub const POWER_ROWS: [(Action, &str, &str); 3] = [
+pub const POWER_ROWS: [(Action, &str, &str); 4] = [
     (Action::Lock, "Lock screen", "F9"),
+    (Action::Logout, "Log out", "Return to sign-in"),
     (Action::Shutdown, "Shut down", "Power off"),
     (Action::Cancel, "Back", "Control Center"),
 ];
@@ -2096,9 +2097,10 @@ mod tests {
         };
         let row = |index: f64| FIRST_ROW + index * ROW_HEIGHT + ROW_TARGET_HEIGHT / 2.0;
         assert_eq!(at(Panel::Power, row(0.0), true), Some(Action::Lock));
-        assert_eq!(at(Panel::Power, row(1.0), true), Some(Action::Shutdown));
-        assert_eq!(at(Panel::Power, row(2.0), true), Some(Action::Cancel));
-        assert_eq!(at(Panel::Power, row(3.0), true), None);
+        assert_eq!(at(Panel::Power, row(1.0), true), Some(Action::Logout));
+        assert_eq!(at(Panel::Power, row(2.0), true), Some(Action::Shutdown));
+        assert_eq!(at(Panel::Power, row(3.0), true), Some(Action::Cancel));
+        assert_eq!(at(Panel::Power, row(4.0), true), None);
         assert_eq!(
             at(Panel::Power, FIRST_ROW + ROW_TARGET_HEIGHT + 2.0, true),
             None
