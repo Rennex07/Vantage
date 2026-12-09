@@ -139,13 +139,33 @@ pub fn run_launcher() -> glib::ExitCode {
     app.run_with_args(&["vantage-apps"])
 }
 
-pub fn run_settings(page: &'static str) -> glib::ExitCode {
-    let app = gtk::Application::builder()
+/// Opens Settings, or raises the running window. `None` keeps its current page.
+pub fn run_settings(page: Option<&'static str>) -> glib::ExitCode {
+    let flags = gio::ApplicationFlags::HANDLES_COMMAND_LINE;
+    let mut app = gtk::Application::builder()
         .application_id("org.vantage.Settings")
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .flags(flags)
         .build();
-    app.connect_activate(move |app| settings::show(app, page));
-    app.run_with_args(&["vantage-settings"])
+    if let Err(error) = app.register(gio::Cancellable::NONE) {
+        eprintln!("Settings could not register as a single window: {error}");
+        app = gtk::Application::builder()
+            .application_id("org.vantage.Settings")
+            .flags(flags | gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+    }
+    // A second launch forwards its page to the running Settings window.
+    app.connect_command_line(|app, command| {
+        let page = command
+            .arguments()
+            .get(1)
+            .and_then(|page| page.to_str())
+            .and_then(settings::page_id);
+        settings::present(app, page);
+        glib::ExitCode::SUCCESS
+    });
+    let mut args = vec!["vantage-settings"];
+    args.extend(page);
+    app.run_with_args(&args)
 }
 
 pub fn run_notes(note: Option<&str>) -> glib::ExitCode {
@@ -202,7 +222,7 @@ fn launcher_entries() -> Vec<LauncherEntry> {
                 id.as_deref().unwrap_or_default()
             );
             let icon = if id.as_deref() == Some(SETTINGS_APP_ID) {
-                Some(gio::ThemedIcon::new("emblem-system-symbolic").upcast())
+                Some(gio::ThemedIcon::new("preferences-system-symbolic").upcast())
             } else {
                 app.icon()
             };
@@ -847,7 +867,7 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
             "window.vantage-backdrop:not(.fullscreen) {{ background: transparent; }}
              window.vantage-backdrop:not(.fullscreen) .settings-navigation,
              window.vantage-backdrop:not(.fullscreen) .boxed-list,
-             window.vantage-backdrop:not(.fullscreen) .settings-section {{
+             window.vantage-backdrop:not(.fullscreen) .settings-group {{
                  background: alpha({surface}, 0.43);
              }}"
         )
@@ -857,49 +877,88 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     style.load_from_string(&format!(
         "{chrome}
          window {{ background: {base}; color: {text}; }}
+         window.settings-surface {{ font-size: 11pt; }}
          .title-1, .title-2 {{ font-weight: 700; }}
          popover contents, dropdown listview, .boxed-list {{ background: {surface}; color: {text}; }}
          button, entry, searchentry {{
              background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
-             border-radius: 8px; box-shadow: none; text-shadow: none;
+             border-radius: 10px; box-shadow: none; text-shadow: none;
          }}
+         .settings-surface button, .settings-surface entry, .settings-surface searchentry {{
+             min-height: 34px;
+         }}
+         .settings-surface button {{ padding: 2px 14px; }}
+         .settings-surface button.image-button {{ padding: 2px 8px; }}
          entry, searchentry {{ border-color: alpha({text}, 0.55); }}
          button, row, flowboxchild {{ transition: background-color {duration}ms ease-out; }}
          button.flat {{ background: transparent; border-color: transparent; }}
+         button.suggested-action {{ background: {accent}; color: {base}; border-color: {accent}; }}
          button:hover, .boxed-list row:hover, dropdown row:hover {{
              background-color: {raised};
          }}
+         button.suggested-action:hover {{ background-color: alpha({accent}, 0.85); }}
          button:active, button:checked {{ background-color: {selected}; }}
          button:disabled, entry:disabled, searchentry:disabled {{ color: {muted}; opacity: 0.65; }}
          button:focus-visible, entry:focus-within, searchentry:focus-within,
          .boxed-list row:focus:focus-visible, .settings-navigation row:focus:focus-visible,
          .color-grid flowboxchild:focus-visible,
-         .vantage-settings scale:focus-visible {{
+         .settings-surface scale:focus-visible {{
              outline: 2px solid {accent}; outline-offset: -2px;
          }}
-         checkbutton:focus-visible check {{ outline: 2px solid {accent}; outline-offset: 2px; }}
-         .settings-row {{ padding: 10px 12px; }}
-         .settings-section {{
-             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.14);
-             border-radius: 10px; padding: 14px;
+         checkbutton:focus-visible check, switch:focus-visible {{
+             outline: 2px solid {accent}; outline-offset: 2px;
          }}
+         switch {{ background: alpha({text}, 0.24); border: none; }}
+         switch:checked {{ background: {accent}; }}
+         switch > slider {{
+             background: #f7f8fb; border: none; box-shadow: 0 1px 2px alpha(black, 0.35);
+         }}
+         switch:disabled {{ opacity: 0.5; }}
+         .settings-page-title {{ font-size: 19pt; font-weight: 700; }}
+         .settings-group-title {{ font-weight: 700; margin: 0 4px; }}
+         .settings-group-note, .settings-row-subtitle {{ color: {muted}; font-size: 10pt; }}
+         .settings-group-note {{ margin: 2px 4px 0 4px; }}
+         .settings-row-status {{ font-size: 10pt; }}
+         .settings-pending {{ color: {muted}; }}
+         list.settings-group {{
+             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.14);
+             border-radius: 12px;
+         }}
+         list.settings-group > row {{ padding: 0; background: transparent; }}
+         list.settings-group > row:first-child {{
+             border-top-left-radius: 12px; border-top-right-radius: 12px;
+         }}
+         list.settings-group > row:last-child {{
+             border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
+         }}
+         list.settings-group > row:not(:last-child) {{
+             border-bottom: 1px solid alpha({text}, 0.16);
+         }}
+         .settings-row {{ min-height: 40px; padding: 7px 16px; }}
+         .settings-row-wide {{ padding: 14px 16px; }}
+         .settings-row-title {{ font-weight: 500; }}
+         .settings-thumbnail {{ border-radius: 8px; border: 1px solid alpha({text}, 0.14); }}
+         expander-widget.settings-advanced > box > title {{ padding: 6px 0; }}
          .settings-navigation {{
              background: {surface}; padding: 12px; border-right: 1px solid alpha({text}, 0.16);
          }}
          .settings-navigation list {{ background: transparent; color: {text}; }}
          .settings-navigation row {{
-             padding: 8px 10px; margin: 2px 0; border-radius: 8px;
+             padding: 9px 12px; margin: 2px 0; border-radius: 10px;
          }}
          .settings-navigation row:hover {{ background-color: {raised}; }}
          .boxed-list row:selected, .settings-navigation row:selected, dropdown row:selected {{
              background-color: {selected}; color: {text};
          }}
+         .settings-navigation row:selected {{ font-weight: 600; }}
          .color-grid flowboxchild {{
              background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
-             border-radius: 8px; padding: 8px;
+             border-radius: 10px; padding: 8px;
          }}
          .color-grid flowboxchild:hover {{ background-color: {raised}; }}
-         .color-grid flowboxchild:selected {{ background-color: {selected}; border-color: {accent}; }}
+         .color-grid flowboxchild.chosen {{
+             background-color: {selected}; border: 2px solid {accent}; padding: 7px;
+         }}
          checkbutton check {{
              background: {surface}; color: {text}; border-color: alpha({text}, 0.55);
              box-shadow: none;
@@ -909,8 +968,8 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
              background-color: {accent}; color: {base}; border-color: {accent};
          }}
          checkbutton:disabled {{ color: {muted}; opacity: 0.65; }}
-         .vantage-settings scale trough {{ background: {raised}; }}
-         .vantage-settings scale highlight, .vantage-settings scale slider {{ background: {accent}; }}
+         .settings-surface scale trough {{ background: {raised}; }}
+         .settings-surface scale highlight, .settings-surface scale slider {{ background: {accent}; }}
          .dim-label {{ color: {muted}; opacity: 1; }}
          .error {{ color: {warning}; }}
          {backdrop}"

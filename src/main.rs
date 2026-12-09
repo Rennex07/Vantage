@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .to_str()
             .and_then(desktop::settings_page)
             .ok_or("Unknown Settings page")?;
-        std::process::exit(i32::from(desktop::run_settings(page).get()));
+        std::process::exit(i32::from(desktop::run_settings(Some(page)).get()));
     }
     if backend.as_deref() == Some(std::ffi::OsStr::new("--open-note")) {
         let id = arguments.next().ok_or("Missing note ID")?;
@@ -76,17 +76,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             std::process::exit(code);
         }
-        Some("--network") => std::process::exit(i32::from(desktop::run_settings("network").get())),
+        Some("--network") => {
+            std::process::exit(i32::from(desktop::run_settings(Some("network")).get()))
+        }
         Some("--bluetooth") => {
-            std::process::exit(i32::from(desktop::run_settings("bluetooth").get()))
+            std::process::exit(i32::from(desktop::run_settings(Some("bluetooth")).get()))
         }
         Some("--apps") => std::process::exit(i32::from(desktop::run_launcher().get())),
         Some("--notes") => std::process::exit(i32::from(desktop::run_notes(None).get())),
         Some("--first-run") => std::process::exit(i32::from(desktop::run_first_run().get())),
-        Some("--settings") => {
-            std::process::exit(i32::from(desktop::run_settings("appearance").get()))
+        Some("--settings") => std::process::exit(i32::from(desktop::run_settings(None).get())),
+        Some("--sound") => {
+            std::process::exit(i32::from(desktop::run_settings(Some("sound")).get()))
         }
-        Some("--sound") => std::process::exit(i32::from(desktop::run_settings("sound").get())),
         Some("--nested") => nested::run(),
         None if backend.is_none() => nested::run(),
         Some("--help" | "-h") => {
