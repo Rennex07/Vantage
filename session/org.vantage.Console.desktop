@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Console
+GenericName=Terminal
+Comment=Run commands in a terminal
+Keywords=terminal;shell;command;prompt;
+Exec=vantage --console
+Icon=utilities-terminal
+Categories=System;TerminalEmulator;
+Terminal=false
+StartupNotify=true
