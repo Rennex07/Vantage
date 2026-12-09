@@ -92,7 +92,8 @@ microphone mute, display brightness, keyboard backlight, and playback when Linux
 exposes the corresponding keys and devices. Use the laptop's Fn or Fn Lock mode
 to select the printed shortcut functions.
 The native session uses the keyboard layout chosen during installation, from
-`/etc/default/keyboard`.
+`/etc/default/keyboard`. Touchpads use tap-to-click, natural scrolling, and
+disable-while-typing when the device supports them.
 
 Open **Control Center → Power** to lock, log out, or shut down. **F9** and **Super+L**
 also lock the session. Native startup requires a local password and the installed Vantage PAM configuration, and starts at the authenticated lock screen. After 30 seconds on startup (three seconds after a normal lock or ambient wake), the wallpaper dims. While the always-on display is active, press a key or

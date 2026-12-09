@@ -40,7 +40,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Device, Mode as DrmMode, ModeTypeFlags, connector, crtc},
-        input::Libinput,
+        input::{Device as InputDevice, Libinput},
         rustix::{
             fs::{OFlags, SeekFrom, seek},
             mm::{MapFlags, ProtFlags, mmap, munmap},
@@ -90,6 +90,28 @@ fn wait_for_seat(
     }
     handle.remove(token);
     Ok(dispatcher.into_source_inner())
+}
+
+fn configure_touchpad(mut device: InputDevice) {
+    if device.config_tap_finger_count() == 0 {
+        return;
+    }
+    let results = [
+        device.config_tap_set_enabled(true),
+        if device.config_dwt_is_available() {
+            device.config_dwt_set_enabled(true)
+        } else {
+            Ok(())
+        },
+        if device.config_scroll_has_natural_scroll() {
+            device.config_scroll_set_natural_scroll_enabled(true)
+        } else {
+            Ok(())
+        },
+    ];
+    if results.iter().any(|result| result.is_err()) {
+        eprintln!("Could not apply all touchpad defaults to {}", device.name());
+    }
 }
 
 pub fn run() -> Result<()> {
@@ -275,6 +297,9 @@ pub fn run() -> Result<()> {
     let socket = server.socket.clone();
     let app_exits = server.app_exits.clone();
     handle.insert_source(LibinputInputBackend::new(input), move |event, _, native| {
+        if let smithay::backend::input::InputEvent::DeviceAdded { device } = &event {
+            configure_touchpad(device.clone());
+        }
         if !native.session.is_active() {
             return;
         }
