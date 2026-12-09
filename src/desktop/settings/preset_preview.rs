@@ -1,4 +1,4 @@
-use vte4::gtk::{self, gdk, glib, prelude::*};
+use vte4::gtk::{self, prelude::*};
 
 use crate::preferences::{Aod, AppearancePreset, LockClock};
 
@@ -37,8 +37,9 @@ impl Preview {
             let group = gtk::Box::new(gtk::Orientation::Vertical, 5);
             let frame = gtk::Overlay::new();
             frame.set_height_request(92);
-            frame.set_width_request(105);
+            frame.set_width_request(150);
             frame.set_overflow(gtk::Overflow::Hidden);
+            frame.add_css_class("settings-thumbnail");
             frame.add_overlay(&pictures[index]);
             if index != 0 {
                 let shade = if index == 2 {
@@ -83,10 +84,7 @@ impl Preview {
                 .iter()
                 .zip([preset.desktop, preset.lock, preset.lock])
         {
-            let bytes =
-                glib::Bytes::from_owned(crate::wallpaper::art_for(choice, preset.theme.mode));
-            let texture = gdk::Texture::from_bytes(&bytes).ok();
-            picture.set_paintable(texture.as_ref());
+            super::thumbnails::load(picture, choice, preset.theme.mode, 240);
         }
         if aod == Aod::Wallpaper {
             self.ambient_shade.remove_css_class("preset-black");

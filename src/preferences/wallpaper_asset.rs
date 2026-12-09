@@ -35,15 +35,15 @@ impl AssetId {
     }
 
     pub fn bytes(self) -> io::Result<Vec<u8>> {
-        read_png_file(&self.path()?)
+        read_image_file(&self.path()?)
     }
 }
 
-pub fn read_png_file(file: &Path) -> io::Result<Vec<u8>> {
+pub fn read_image_file(file: &Path) -> io::Result<Vec<u8>> {
     if !fs::metadata(file)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Choose a regular PNG image file.",
+            "Choose a regular image file.",
         ));
     }
     let mut bytes = Vec::new();
@@ -53,7 +53,7 @@ pub fn read_png_file(file: &Path) -> io::Result<Vec<u8>> {
     if bytes.len() as u64 > MAX_SOURCE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "The PNG exceeds 32 MiB.",
+            "The image exceeds 32 MiB.",
         ));
     }
     Ok(bytes)

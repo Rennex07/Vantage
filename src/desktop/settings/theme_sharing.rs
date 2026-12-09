@@ -1,10 +1,20 @@
 use std::{cell::Cell, rc::Rc};
 
-use vte4::gtk::{self, gdk, gio, glib, prelude::*};
+use vte4::gtk::{self, gio, glib, prelude::*};
 
 use crate::preferences::{self, Appearance, AppearancePreset, LockClock, theme_file::ThemeParts};
 
-use super::{label, section};
+use super::{
+    io_message, label, thumbnails,
+    widgets::{self, Status},
+};
+
+const PARTS: [&str; 4] = [
+    "Color palette",
+    "Desktop wallpaper",
+    "Lock wallpaper",
+    "Lock clock",
+];
 
 fn selected(options: &[gtk::CheckButton; 4]) -> [bool; 4] {
     std::array::from_fn(|index| options[index].is_active())
@@ -14,14 +24,39 @@ fn current() -> AppearancePreset {
     preferences::appearance().into()
 }
 
-fn apply(parts: ThemeParts) -> std::io::Result<()> {
+fn apply(parts: ThemeParts) -> Result<(), String> {
     preferences::update_appearance(|appearance| {
         parts.merge((*appearance).into()).apply(appearance);
         Ok(())
     })
+    .map_err(|error| io_message(&error))
 }
 
-fn preview(parts: ThemeParts, pictures: &[gtk::Picture; 2], status: &gtk::Label) {
+fn describe(parts: ThemeParts) -> String {
+    let mut details = Vec::new();
+    if let Some(theme) = parts.theme {
+        details.push(if theme.mode == crate::palette::Mode::Dark {
+            crate::palette::DARK_COLORS[theme.dark_index()].name
+        } else {
+            crate::palette::LIGHT_COLORS[theme.light_index()].name
+        });
+    }
+    if parts.desktop.is_some() || parts.lock.is_some() {
+        details.push("wallpaper");
+    }
+    if let Some(clock) = parts.clock
+        && let Some(index) = LockClock::ALL.iter().position(|&style| style == clock)
+    {
+        details.push(LockClock::LABELS[index]);
+    }
+    if details.is_empty() {
+        "Theme loaded.".into()
+    } else {
+        format!("Loaded {}.", details.join(", "))
+    }
+}
+
+fn preview(parts: ThemeParts, pictures: &[gtk::Picture; 2]) {
     let result = parts.merge(current());
     for ((picture, chosen), wallpaper) in pictures
         .iter()
@@ -30,132 +65,154 @@ fn preview(parts: ThemeParts, pictures: &[gtk::Picture; 2], status: &gtk::Label)
     {
         picture.set_visible(chosen.is_some());
         if chosen.is_some() {
-            let bytes =
-                glib::Bytes::from_owned(crate::wallpaper::art_for(wallpaper, result.theme.mode));
-            if let Ok(texture) = gdk::Texture::from_bytes(&bytes) {
-                picture.set_paintable(Some(&texture));
-            }
+            thumbnails::load(picture, wallpaper, result.theme.mode, 240);
         }
     }
-    let mut details = Vec::new();
-    if let Some(theme) = parts.theme {
-        let colors = if theme.mode == crate::palette::Mode::Dark {
-            crate::palette::DARK_COLORS[theme.dark_index()].name
-        } else {
-            crate::palette::LIGHT_COLORS[theme.light_index()].name
-        };
-        details.push(colors);
-    }
-    if let Some(clock) = parts.clock
-        && let Some(index) = LockClock::ALL.iter().position(|&style| style == clock)
-    {
-        details.push(LockClock::LABELS[index]);
-    }
-    status.set_label(&if details.is_empty() {
-        "Theme loaded. Select components to apply.".into()
-    } else {
-        format!(
-            "Theme loaded with {}. Select components to apply.",
-            details.join(" and ")
-        )
-    });
 }
 
 pub(super) fn append(content: &gtk::Box) {
-    let group = section(content, "Theme sharing");
-    let options = [
-        "Color palette",
-        "Desktop wallpaper",
-        "Lock wallpaper",
-        "Lock clock",
-    ]
-    .map(gtk::CheckButton::with_label);
+    let list = widgets::group(content, Some("Theme sharing"));
+    widgets::group_note(
+        &list,
+        "Theme files can carry wallpapers, the color palette and the lock clock.",
+    );
+    let parts_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let parts_title = label("Components");
+    parts_title.add_css_class("settings-row-subtitle");
+    let flow = gtk::FlowBox::builder()
+        .max_children_per_line(4)
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    let options = PARTS.map(gtk::CheckButton::with_label);
     for option in &options {
         option.set_active(true);
-        group.append(option);
+        flow.append(option);
     }
-    let files = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let import = gtk::Button::with_label("Open theme file");
-    let export = gtk::Button::with_label("Export selected");
-    files.append(&import);
-    files.append(&export);
-    group.append(&files);
+    parts_box.append(&parts_title);
+    parts_box.append(&flow);
+    widgets::wide_row(&list, &parts_box);
 
+    let export_row = widgets::row(
+        &list,
+        "Export",
+        Some("Saves the selected components of your current look to a file."),
+    );
+    let export = widgets::button("Export…");
+    export_row.add(&export);
+
+    let open_row = widgets::row(
+        &list,
+        "Open a theme",
+        Some("Preview a theme file before applying it."),
+    );
+    let import = widgets::button("Open…");
+    open_row.add(&import);
     let previews = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let pictures = ["Imported desktop wallpaper", "Imported lock wallpaper"].map(|name| {
+    let pictures = ["Theme desktop wallpaper", "Theme lock wallpaper"].map(|name| {
         gtk::Picture::builder()
             .alternative_text(name)
             .can_shrink(true)
             .content_fit(gtk::ContentFit::Cover)
             .height_request(92)
-            .width_request(100)
-            .hexpand(true)
+            .width_request(150)
+            .overflow(gtk::Overflow::Hidden)
+            .css_classes(["settings-thumbnail"])
             .visible(false)
             .build()
     });
     for picture in &pictures {
         previews.append(picture);
     }
-    group.append(&previews);
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let use_import = gtk::Button::with_label("Apply selected");
+    let preview_row = widgets::wide_row(&list, &previews);
+    preview_row.set_visible(false);
+
+    let apply_row = widgets::row(
+        &list,
+        "Apply",
+        Some("Uses the selected components from the opened theme."),
+    );
+    let use_import = widgets::button("Apply");
     use_import.set_sensitive(false);
-    let reset = gtk::Button::with_label("Reset selected");
-    let undo = gtk::Button::with_label("Undo");
+    let undo = widgets::button("Undo");
     undo.set_sensitive(false);
-    actions.append(&use_import);
-    actions.append(&reset);
-    actions.append(&undo);
-    group.append(&actions);
-    let status = label("Theme files can share wallpapers, the color palette, and the lock clock.");
-    group.append(&status);
+    apply_row.add(&undo);
+    apply_row.add(&use_import);
+
+    let reset_row = widgets::row(
+        &list,
+        "Reset",
+        Some("Returns the selected components to the Vantage defaults."),
+    );
+    let reset = widgets::button("Reset");
+    reset_row.add(&reset);
 
     let loaded = Rc::new(Cell::new(ThemeParts::default()));
     import.connect_clicked({
-        let (loaded, pictures, status, use_import) = (
+        let (loaded, pictures, status, use_import, preview_row) = (
             loaded.clone(),
             pictures.clone(),
-            status.clone(),
+            open_row.status.clone(),
             use_import.clone(),
+            preview_row.clone(),
         );
         move |button| {
             let parent = button.root().and_downcast::<gtk::Window>();
             let dialog = gtk::FileDialog::builder()
                 .title("Open Vantage theme")
                 .build();
-            let (loaded, pictures, status, use_import) = (
+            let (loaded, pictures, status, use_import, preview_row, button) = (
                 loaded.clone(),
                 pictures.clone(),
                 status.clone(),
                 use_import.clone(),
+                preview_row.clone(),
+                button.downgrade(),
             );
             dialog.open(
                 parent.as_ref(),
                 gio::Cancellable::NONE,
                 move |result| match result {
                     Ok(file) => {
-                        let parts = file
-                            .path()
-                            .ok_or_else(|| std::io::Error::other("Choose a local theme file."))
-                            .and_then(|path| ThemeParts::read(&path));
-                        match parts {
-                            Ok(parts) => {
-                                loaded.set(parts);
-                                preview(parts, &pictures, &status);
-                                use_import.set_sensitive(true);
-                            }
-                            Err(error) => {
-                                loaded.set(ThemeParts::default());
-                                use_import.set_sensitive(false);
-                                for picture in &pictures {
-                                    picture.set_visible(false);
-                                }
-                                status.set_label(&format!("Could not open the theme. {error}"));
-                            }
+                        let Some(path) = file.path() else {
+                            status.error(Some("Choose a theme file stored on this computer."));
+                            return;
+                        };
+                        status.pending("Opening the theme…");
+                        if let Some(button) = button.upgrade() {
+                            button.set_sensitive(false);
                         }
+                        glib::spawn_future_local(async move {
+                            let parts = gio::spawn_blocking(move || {
+                                ThemeParts::read(&path).map_err(|error| error.to_string())
+                            })
+                            .await
+                            .unwrap_or_else(|_| Err("The theme could not be read.".into()));
+                            if let Some(button) = button.upgrade() {
+                                button.set_sensitive(true);
+                            }
+                            match parts {
+                                Ok(parts) => {
+                                    loaded.set(parts);
+                                    preview(parts, &pictures);
+                                    preview_row.set_visible(
+                                        parts.desktop.is_some() || parts.lock.is_some(),
+                                    );
+                                    use_import.set_sensitive(true);
+                                    status.pending(&describe(parts));
+                                }
+                                Err(reason) => {
+                                    loaded.set(ThemeParts::default());
+                                    use_import.set_sensitive(false);
+                                    preview_row.set_visible(false);
+                                    status.error(Some(&format!(
+                                        "Could not open the theme. {reason}"
+                                    )));
+                                }
+                            }
+                        });
                     }
                     Err(error) if !error.matches(gtk::DialogError::Dismissed) => {
-                        status.set_label(&format!("Could not open the theme picker. {error}"));
+                        status.error(Some("Could not open the file chooser."));
                     }
                     Err(_) => (),
                 },
@@ -163,54 +220,20 @@ pub(super) fn append(content: &gtk::Box) {
         }
     });
     export.connect_clicked({
-        let (options, status) = (options.clone(), status.clone());
-        move |button| {
-            let bytes = match ThemeParts::from_preset(current(), selected(&options)).encode() {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    status.set_label(&error.to_string());
-                    return;
-                }
-            };
-            let parent = button.root().and_downcast::<gtk::Window>();
-            let dialog = gtk::FileDialog::builder()
-                .title("Export Vantage theme")
-                .initial_name("Vantage-theme.json")
-                .build();
-            let status = status.clone();
-            dialog.save(
-                parent.as_ref(),
-                gio::Cancellable::NONE,
-                move |result| match result {
-                    Ok(file) => match file.replace_contents(
-                        &bytes,
-                        None,
-                        false,
-                        gio::FileCreateFlags::PRIVATE,
-                        gio::Cancellable::NONE,
-                    ) {
-                        Ok(_) => status.set_label("Theme exported."),
-                        Err(error) => {
-                            status.set_label(&format!("Could not export the theme. {error}"))
-                        }
-                    },
-                    Err(error) if !error.matches(gtk::DialogError::Dismissed) => {
-                        status.set_label(&format!("Could not open the export picker. {error}"));
-                    }
-                    Err(_) => (),
-                },
-            );
-        }
+        let (options, status) = (options.clone(), export_row.status.clone());
+        move |button| export_theme(button, selected(&options), &status)
     });
 
     let previous = Rc::new(Cell::new(None));
-    for (button, from_import) in [(use_import, true), (reset, false)] {
-        let (options, loaded, undo, previous, status) = (
+    for (button, from_import, status) in [
+        (use_import, true, apply_row.status.clone()),
+        (reset, false, reset_row.status.clone()),
+    ] {
+        let (options, loaded, undo, previous) = (
             options.clone(),
             loaded.clone(),
             undo.clone(),
             previous.clone(),
-            status.clone(),
         );
         button.connect_clicked(move |_| {
             let selection = selected(&options);
@@ -221,35 +244,97 @@ pub(super) fn append(content: &gtk::Box) {
             };
             let before = parts.matching(current());
             if parts == ThemeParts::default() {
-                status.set_label("Select at least one available theme component.");
+                status.error(Some(
+                    "Select at least one component that the theme contains.",
+                ));
             } else if parts == before {
-                status.set_label("The selected components are already applied.");
+                status.pending("These components are already in use.");
             } else {
                 match apply(parts) {
                     Ok(()) => {
                         previous.set(Some((before, parts)));
                         undo.set_sensitive(true);
-                        status.set_label("Theme components applied.");
+                        status.pending("Applied.");
                     }
-                    Err(error) => status.set_label(&format!("Could not apply the theme. {error}")),
+                    Err(reason) => {
+                        status.error(Some(&format!("Could not apply the theme. {reason}")))
+                    }
                 }
             }
         });
     }
+    let status = apply_row.status.clone();
     undo.connect_clicked(move |button| {
         let Some((before, applied)) = previous.get() else {
             return;
         };
         if applied.matching(current()) == applied {
-            if let Err(error) = apply(before) {
-                status.set_label(&format!("Could not undo the theme. {error}"));
+            if let Err(reason) = apply(before) {
+                status.error(Some(&format!("Could not undo. {reason}")));
                 return;
             }
-            status.set_label("Previous theme components restored.");
+            status.pending("Restored your previous look.");
         } else {
-            status.set_label("Theme components changed after this action.");
+            status.pending("The look changed after this action, so nothing was undone.");
         }
         previous.set(None);
         button.set_sensitive(false);
     });
+}
+
+fn export_theme(button: &gtk::Button, selection: [bool; 4], status: &Status) {
+    let parent = button.root().and_downcast::<gtk::Window>();
+    let dialog = gtk::FileDialog::builder()
+        .title("Export Vantage theme")
+        .initial_name("Vantage-theme.json")
+        .build();
+    let (status, button) = (status.clone(), button.downgrade());
+    dialog.save(
+        parent.as_ref(),
+        gio::Cancellable::NONE,
+        move |result| match result {
+            Ok(file) => {
+                status.pending("Exporting…");
+                if let Some(button) = button.upgrade() {
+                    button.set_sensitive(false);
+                }
+                glib::spawn_future_local(async move {
+                    let preset = current();
+                    let bytes = gio::spawn_blocking(move || {
+                        ThemeParts::from_preset(preset, selection)
+                            .encode()
+                            .map_err(|error| error.to_string())
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("The theme could not be prepared.".into()));
+                    let written = match bytes {
+                        Ok(bytes) => file
+                            .replace_contents_future(
+                                bytes,
+                                None,
+                                false,
+                                gio::FileCreateFlags::PRIVATE,
+                            )
+                            .await
+                            .map(|_| ())
+                            .map_err(|(_, error)| error.message().to_owned()),
+                        Err(reason) => Err(reason),
+                    };
+                    match written {
+                        Ok(()) => status.pending("Theme exported."),
+                        Err(reason) => {
+                            status.error(Some(&format!("Could not export the theme. {reason}")))
+                        }
+                    }
+                    if let Some(button) = button.upgrade() {
+                        button.set_sensitive(true);
+                    }
+                });
+            }
+            Err(error) if !error.matches(gtk::DialogError::Dismissed) => {
+                status.error(Some("Could not open the file chooser."));
+            }
+            Err(_) => (),
+        },
+    );
 }
