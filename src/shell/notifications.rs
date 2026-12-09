@@ -16,28 +16,34 @@ use super::{
 
 pub const SIZE: (i32, i32) = (status::PANEL_WIDTH, status::CENTER_HEIGHT);
 pub const BANNER_SIZE: (i32, i32) = (342, 88);
-type Rect = (f64, f64, f64, f64);
-const FIRST_ROW: f64 = 86.0;
-const ROW_HEIGHT: f64 = 79.0;
-const SWITCH: Rect = (224.0, 8.0, 106.0, 31.0);
-const QUIET: Rect = (12.0, 45.0, 194.0, 32.0);
-const CLEAR: Rect = (212.0, 45.0, 118.0, 32.0);
-const NEWER: Rect = (12.0, 412.0, 78.0, 30.0);
-const OLDER: Rect = (252.0, 412.0, 78.0, 30.0);
-const UNMUTE: Rect = (100.0, 412.0, 142.0, 30.0);
+type Rect = status::Rect;
+const WIDTH: f64 = SIZE.0 as f64;
+const INSET: f64 = 16.0;
+const FIRST_ROW: f64 = 108.0;
+const ROW_HEIGHT: f64 = 82.0;
+const ROW_WIDTH: f64 = WIDTH - 2.0 * INSET;
+const SWITCH: Rect = status::SWITCH_RECT;
+const CLEAR: Rect = (WIDTH - INSET - 118.0, 60.0, 118.0, 36.0);
+const QUIET: Rect = (INSET, 60.0, CLEAR.0 - INSET - 8.0, 36.0);
+const FOOTER: f64 = FIRST_ROW + 4.0 * ROW_HEIGHT + 12.0;
+const NEWER: Rect = (INSET, FOOTER, 84.0, 32.0);
+const OLDER: Rect = (WIDTH - INSET - 84.0, FOOTER, 84.0, 32.0);
+const UNMUTE: Rect = (WIDTH / 2.0 - 75.0, FOOTER, 150.0, 32.0);
 
 fn row_buttons(y: f64, actions: usize) -> [Rect; 5] {
+    let right = INSET + ROW_WIDTH - 6.0;
+    let half = (ROW_WIDTH - 12.0 - 6.0) / 2.0;
     [
-        (296.0, y + 4.0, 30.0, 29.0),
-        (232.0, y + 4.0, 60.0, 29.0),
-        (154.0, y + 4.0, 74.0, 29.0),
+        (right - 30.0, y + 5.0, 30.0, 29.0),
+        (right - 30.0 - 4.0 - 62.0, y + 5.0, 62.0, 29.0),
+        (right - 30.0 - 4.0 - 62.0 - 4.0 - 78.0, y + 5.0, 78.0, 29.0),
         (
-            18.0,
-            y + 46.0,
-            if actions == 1 { 306.0 } else { 149.0 },
-            25.0,
+            INSET + 6.0,
+            y + 47.0,
+            if actions == 1 { ROW_WIDTH - 12.0 } else { half },
+            26.0,
         ),
-        (175.0, y + 46.0, 149.0, 25.0),
+        (INSET + 6.0 + half + 6.0, y + 47.0, half, 26.0),
     ]
 }
 
@@ -139,15 +145,12 @@ pub fn panel(
         theme::frost_surface(
             context,
             (1.0, 1.0, f64::from(w - 2), f64::from(h - 2)),
-            22.0,
+            f64::from(status::PANEL_RADIUS),
             colors.base,
             colors.text,
             if solid { 1.0 } else { 0.26 },
         )?;
-        theme::font(context, 19.0, FontWeight::Bold);
-        theme::ink(context, colors.text, 1.0);
-        context.move_to(17.0, 29.0);
-        context.show_text("Alerts")?;
+        status::panel_header(context, theme, "Alerts");
         status::switch_button(
             context,
             theme,
@@ -155,10 +158,10 @@ pub fn panel(
             focused == Some(Action::ControlsFromAlerts),
             hovered == Some(Action::ControlsFromAlerts),
         )?;
-        let draw_button = |rect, label: &str, action| {
+        let draw_button = |rect: Rect, label: &str, action| {
             button(context, colors, rect, label)?;
             if focused == Some(action) {
-                status::focus_ring(context, rect, colors.accent)?;
+                status::focus_ring(context, rect, 9.0, colors.accent)?;
             }
             Ok::<(), CairoError>(())
         };
@@ -180,13 +183,13 @@ pub fn panel(
             let title = "No notifications";
             context.move_to(
                 (f64::from(w) - context.text_extents(title)?.x_advance()) / 2.0,
-                250.0,
+                260.0,
             );
             context.show_text(title)?;
         }
         for (row, entry) in center.visible(page).take(VISIBLE_ROWS).enumerate() {
             let y = FIRST_ROW + row as f64 * ROW_HEIGHT;
-            theme::rounded(context, (12.0, y, 318.0, ROW_HEIGHT - 4.0), 11.0);
+            theme::rounded(context, (INSET, y, ROW_WIDTH, ROW_HEIGHT - 6.0), 14.0);
             theme::ink(context, colors.surface, if solid { 1.0 } else { 0.88 });
             context.fill()?;
             let hidden = center.preview_hidden(&entry.app);
@@ -194,8 +197,12 @@ pub fn panel(
                 context,
                 colors,
                 if hidden { &entry.app } else { &entry.summary },
-                (19.0, y + 22.0),
-                if entry.app.is_empty() { 265.0 } else { 130.0 },
+                (INSET + 10.0, y + 24.0),
+                if entry.app.is_empty() {
+                    ROW_WIDTH - 60.0
+                } else {
+                    ROW_WIDTH - 210.0
+                },
                 true,
             )?;
             let detail = if hidden {
@@ -207,7 +214,14 @@ pub fn panel(
             } else {
                 format!("{} · {}", entry.app, entry.body)
             };
-            text(context, colors, &detail, (19.0, y + 42.0), 302.0, false)?;
+            text(
+                context,
+                colors,
+                &detail,
+                (INSET + 10.0, y + 43.0),
+                ROW_WIDTH - 20.0,
+                false,
+            )?;
             let rects = row_buttons(y, entry.actions.len());
             draw_button(rects[0], "×", Action::NotificationDismiss(entry.id))?;
             if !entry.app.is_empty() {

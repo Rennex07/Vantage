@@ -17,19 +17,38 @@ use crate::preferences::{ControlTile, DesktopControls};
 use super::{theme, workspaces::WORKSPACE_COUNT};
 
 pub const BAR_HEIGHT: f64 = 42.0;
-pub const PANEL_WIDTH: i32 = 342;
-pub const CENTER_HEIGHT: i32 = 502;
+pub const PANEL_WIDTH: i32 = 380;
+pub const CENTER_HEIGHT: i32 = 510;
 pub const SWITCH_DURATION: Duration = vantage::ui_motion::NAVIGATION;
-const PANEL_RADIUS: f32 = 22.0;
-const FIRST_ROW: f64 = 43.0;
-const ROW_HEIGHT: f64 = 43.0;
-const ROW_TARGET_HEIGHT: f64 = 40.0;
-const ROW_X: f64 = 12.0;
-const ROW_WIDTH: f64 = PANEL_WIDTH as f64 - 2.0 * ROW_X;
-const CONFIRM_ROW: f64 = 105.0;
-const CANCEL_ROW: f64 = 151.0;
-const SLIDER_X: f64 = 25.0;
+pub type Rect = (f64, f64, f64, f64);
+pub const PANEL_RADIUS: f32 = 24.0;
+const INSET: f64 = 16.0;
+const INNER_WIDTH: f64 = PANEL_WIDTH as f64 - 2.0 * INSET;
+const HEADER_HEIGHT: f64 = 60.0;
+const GAP: f64 = 10.0;
+const CARD_RADIUS: f64 = 14.0;
+const SLIDER_HEIGHT: f64 = 64.0;
+const TILE_WIDTH: f64 = (INNER_WIDTH - GAP) / 2.0;
+const TILE_HEIGHT: f64 = 68.0;
+const FOOTER_BUTTON: f64 = 38.0;
+const FOOTER_Y: f64 = CENTER_HEIGHT as f64 - INSET - FOOTER_BUTTON;
+pub const SWITCH_RECT: Rect = (PANEL_WIDTH as f64 - INSET - 112.0, 14.0, 112.0, 32.0);
+const FIRST_ROW: f64 = HEADER_HEIGHT;
+const ROW_HEIGHT: f64 = 50.0;
+const ROW_TARGET_HEIGHT: f64 = 44.0;
+const ROW_X: f64 = INSET;
+const ROW_WIDTH: f64 = INNER_WIDTH;
+const CONFIRM_ROW: f64 = 88.0;
+const CANCEL_ROW: f64 = CONFIRM_ROW + ROW_HEIGHT;
+const SLIDER_X: f64 = INSET + 16.0;
 const SLIDER_WIDTH: f64 = PANEL_WIDTH as f64 - 2.0 * SLIDER_X;
+pub const POWER_ROWS: [(Action, &str, &str); 3] = [
+    (Action::Lock, "Lock screen", "F9"),
+    (Action::Shutdown, "Shut down", "Power off"),
+    (Action::Cancel, "Back", "Control Center"),
+];
+const CONTROLS_ROW: f64 = HEADER_HEIGHT + 2.0 * (SLIDER_HEIGHT + GAP);
+const MEDIA_ROW: f64 = CONTROLS_ROW + ROW_HEIGHT + 30.0;
 const WORKSPACE_X: f64 = 177.0;
 const WORKSPACE_STEP: f64 = 35.0;
 const WORKSPACE_WIDTH: f64 = 34.0;
@@ -139,6 +158,122 @@ pub fn control_rows(layout: &DesktopControls, native: bool) -> impl Iterator<Ite
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Slider,
+    Tile,
+    Footer,
+}
+
+fn slot(action: Action) -> Slot {
+    match action {
+        Action::Slider(_) => Slot::Slider,
+        Action::Launch(Tool::Settings) | Action::Power | Action::Controls => Slot::Footer,
+        _ => Slot::Tile,
+    }
+}
+
+/// Control Center targets in visual and keyboard order: slider cards, the tile
+/// grid, then the round footer buttons.
+pub fn center_layout(layout: &DesktopControls, native: bool) -> Vec<(Action, Rect)> {
+    let actions: Vec<_> = control_rows(layout, native).collect();
+    let of = |kind| actions.iter().copied().filter(move |&a| slot(a) == kind);
+    let mut placed = Vec::with_capacity(actions.len());
+    let mut y = HEADER_HEIGHT;
+    for action in of(Slot::Slider) {
+        placed.push((action, (INSET, y, INNER_WIDTH, SLIDER_HEIGHT)));
+        y += SLIDER_HEIGHT + GAP;
+    }
+    let tiles = of(Slot::Tile).count();
+    for (index, action) in of(Slot::Tile).enumerate() {
+        let row = (index / 2) as f64;
+        let left = INSET + (index % 2) as f64 * (TILE_WIDTH + GAP);
+        let width = if index % 2 == 0 && index + 1 == tiles {
+            INNER_WIDTH
+        } else {
+            TILE_WIDTH
+        };
+        placed.push((
+            action,
+            (left, y + row * (TILE_HEIGHT + GAP), width, TILE_HEIGHT),
+        ));
+    }
+    let buttons = of(Slot::Footer).count() as f64;
+    let mut x = f64::from(PANEL_WIDTH) - INSET - buttons * (FOOTER_BUTTON + 8.0) + 8.0;
+    for action in of(Slot::Footer) {
+        placed.push((action, (x, FOOTER_Y, FOOTER_BUTTON, FOOTER_BUTTON)));
+        x += FOOTER_BUTTON + 8.0;
+    }
+    placed
+}
+
+pub fn control_order(layout: &DesktopControls, native: bool) -> impl Iterator<Item = Action> {
+    center_layout(layout, native)
+        .into_iter()
+        .map(|(action, _)| action)
+}
+
+fn controls_layout() -> [(Action, Rect); 8] {
+    use crate::system_controls::Action as Sys;
+    let media = (INNER_WIDTH - 2.0 * 8.0) / 3.0;
+    let media_rect = |index: f64| {
+        (
+            INSET + index * (media + 8.0),
+            MEDIA_ROW,
+            media,
+            ROW_TARGET_HEIGHT,
+        )
+    };
+    [
+        (
+            Action::Slider(SliderKind::Brightness),
+            (INSET, HEADER_HEIGHT, INNER_WIDTH, SLIDER_HEIGHT),
+        ),
+        (
+            Action::Slider(SliderKind::Volume),
+            (
+                INSET,
+                HEADER_HEIGHT + SLIDER_HEIGHT + GAP,
+                INNER_WIDTH,
+                SLIDER_HEIGHT,
+            ),
+        ),
+        (
+            Action::System(Sys::Mute),
+            (INSET, CONTROLS_ROW, INNER_WIDTH, ROW_TARGET_HEIGHT),
+        ),
+        (Action::System(Sys::Previous), media_rect(0.0)),
+        (Action::System(Sys::PlayPause), media_rect(1.0)),
+        (Action::System(Sys::Next), media_rect(2.0)),
+        (
+            Action::Tray,
+            (
+                INSET,
+                MEDIA_ROW + ROW_HEIGHT + 6.0,
+                INNER_WIDTH,
+                ROW_TARGET_HEIGHT,
+            ),
+        ),
+        (
+            Action::QuickBack,
+            (
+                INSET,
+                MEDIA_ROW + 2.0 * ROW_HEIGHT + 6.0,
+                INNER_WIDTH,
+                ROW_TARGET_HEIGHT,
+            ),
+        ),
+    ]
+}
+
+fn contains((left, top, width, height): Rect, x: f64, y: f64) -> bool {
+    (left..left + width).contains(&x) && (top..top + height).contains(&y)
+}
+
+const fn list_height(rows: usize, extra: f64) -> i32 {
+    (FIRST_ROW + rows as f64 * ROW_HEIGHT + extra) as i32
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Panel {
     #[default]
@@ -169,11 +304,15 @@ impl Panel {
     pub(super) fn size(self) -> (i32, i32) {
         match self {
             Self::Settings => (PANEL_WIDTH, CENTER_HEIGHT),
-            Self::Controls => (PANEL_WIDTH, 394),
-            Self::Tray => (PANEL_WIDTH, 450),
-            Self::TrayMenu => (PANEL_WIDTH, 490),
+            Self::Controls => (
+                PANEL_WIDTH,
+                (MEDIA_ROW + 3.0 * ROW_HEIGHT + 6.0 + INSET) as i32,
+            ),
+            Self::Tray => (PANEL_WIDTH, list_height(9, 10.0)),
+            Self::TrayMenu => (PANEL_WIDTH, list_height(10, 10.0)),
             Self::Notifications => super::notifications::SIZE,
-            _ => (PANEL_WIDTH, 202),
+            Self::Power => (PANEL_WIDTH, list_height(POWER_ROWS.len(), 26.0)),
+            _ => (PANEL_WIDTH, (CANCEL_ROW + ROW_TARGET_HEIGHT + INSET) as i32),
         }
     }
 }
@@ -482,7 +621,9 @@ impl StatusBar {
             .as_ref()
             .is_some_and(|(old_view, _)| old_view == view)
         {
-            let texture = theme::texture(renderer, view.panel.size().into(), |context| {
+            let (width, height) = view.panel.size();
+            let texture = theme::texture(renderer, (width * 2, height * 2).into(), |context| {
+                context.scale(2.0, 2.0);
                 paint_panel(context, view)
             })?;
             self.panel = Some((view.clone(), texture));
@@ -572,8 +713,20 @@ pub fn action_at(
         let (panel_w, panel_h) = panel.size();
         let x = (point.x - f64::from(popup.loc.x)) * f64::from(panel_w) / f64::from(popup.size.w);
         let y = (point.y - f64::from(popup.loc.y)) * f64::from(panel_h) / f64::from(popup.size.h);
-        if panel == Panel::Settings && (224.0..330.0).contains(&x) && (8.0..39.0).contains(&y) {
-            return Some(Action::Notifications);
+        if panel == Panel::Settings {
+            if contains(SWITCH_RECT, x, y) {
+                return Some(Action::Notifications);
+            }
+            return center_layout(layout, native)
+                .into_iter()
+                .find(|&(_, rect)| contains(rect, x, y))
+                .map(|(action, _)| action);
+        }
+        if panel == Panel::Controls {
+            return controls_layout()
+                .into_iter()
+                .find(|&(_, rect)| contains(rect, x, y))
+                .map(|(action, _)| action);
         }
         if (ROW_X..ROW_X + ROW_WIDTH).contains(&x) {
             let offset = y - FIRST_ROW;
@@ -594,26 +747,8 @@ pub fn action_at(
             }
             if offset >= 0.0 && offset % ROW_HEIGHT < ROW_TARGET_HEIGHT {
                 return match (panel, (offset / ROW_HEIGHT) as usize) {
-                    (Panel::Power, 0) if native => Some(Action::Lock),
-                    (Panel::Power, 1) if native => Some(Action::Shutdown),
-                    (Panel::Power, 2) if native => Some(Action::Cancel),
-                    (Panel::Settings, row) => control_rows(layout, native).nth(row),
-                    (Panel::Controls, 0) => Some(Action::Slider(SliderKind::Brightness)),
-                    (Panel::Controls, 1) => Some(Action::Slider(SliderKind::Volume)),
-                    (Panel::Controls, 2) => {
-                        Some(Action::System(crate::system_controls::Action::Mute))
-                    }
-                    (Panel::Controls, 3) => {
-                        Some(Action::System(crate::system_controls::Action::Previous))
-                    }
-                    (Panel::Controls, 4) => {
-                        Some(Action::System(crate::system_controls::Action::PlayPause))
-                    }
-                    (Panel::Controls, 5) => {
-                        Some(Action::System(crate::system_controls::Action::Next))
-                    }
-                    (Panel::Controls, 6) => Some(Action::Tray),
-                    (Panel::Controls, 7) | (Panel::Tray, 8) => Some(Action::QuickBack),
+                    (Panel::Power, row) if native => POWER_ROWS.get(row).map(|entry| entry.0),
+                    (Panel::Tray, 8) => Some(Action::QuickBack),
                     (Panel::Tray, row) if row < 8 => Some(Action::TrayRow(row)),
                     (Panel::TrayMenu, row) if row < 7 => Some(Action::TrayMenuRow(row)),
                     (Panel::TrayMenu, 7) => Some(Action::TrayPage(-1)),
@@ -908,52 +1043,73 @@ fn panel_row(
     label: &str,
     detail: &str,
 ) -> Result<(), CairoError> {
+    let rect = (ROW_X, y, ROW_WIDTH, ROW_TARGET_HEIGHT);
+    card(context, view, rect, action, false)?;
     let colors = view.theme.colors();
-    let hovered = view.hovered == Some(action);
-    theme::frost_surface(
-        context,
-        (ROW_X, y, ROW_WIDTH, ROW_TARGET_HEIGHT),
-        10.0,
-        if hovered {
-            colors.selected
-        } else {
-            colors.surface
-        },
-        colors.text,
-        if view.solid {
-            0.96
-        } else if hovered {
-            0.92
-        } else {
-            0.76
-        },
-    )?;
-    if view.focused == Some(action) {
-        focus_ring(
-            context,
-            (ROW_X, y, ROW_WIDTH, ROW_TARGET_HEIGHT),
-            colors.accent,
-        )?;
-    }
-    let left = ROW_X + 12.0;
-    let right = ROW_X + ROW_WIDTH - 12.0;
-    let baseline = y + 25.0;
+    let left = ROW_X + 16.0;
+    let right = ROW_X + ROW_WIDTH - 16.0;
+    let baseline = y + 27.0;
     let mut label_width = right - left;
     if !detail.is_empty() {
         theme::font(context, 14.0, FontWeight::Normal);
         theme::ink(context, colors.muted, 1.0);
-        let detail = theme::fit_text(context, detail, 150.0)?;
+        let detail = theme::fit_text(context, detail, 170.0)?;
         let advance = context.text_extents(&detail)?.x_advance();
         context.move_to(right - advance, baseline);
         context.show_text(&detail)?;
         // Tray rows with an icon use a blank detail to reserve space for the icon.
-        label_width -= advance.max(38.0) + 10.0;
+        label_width -= advance.max(38.0) + 12.0;
     }
     theme::font(context, 15.0, FontWeight::Bold);
     theme::ink(context, colors.text, 1.0);
     let label = theme::fit_text(context, label, label_width)?;
     context.move_to(left, baseline);
     context.show_text(&label)
+}
+
+fn card(
+    context: &Context,
+    view: &View,
+    rect: Rect,
+    action: Action,
+    active: bool,
+) -> Result<(), CairoError> {
+    let colors = view.theme.colors();
+    let hovered = view.hovered == Some(action);
+    let radius = if rect.3 > ROW_TARGET_HEIGHT {
+        CARD_RADIUS
+    } else {
+        12.0
+    };
+    let tint = if active {
+        crate::palette::mix(
+            colors.surface,
+            colors.accent,
+            if hovered { 0.34 } else { 0.24 },
+        )
+    } else if hovered {
+        colors.selected
+    } else {
+        colors.surface
+    };
+    theme::frost_surface(
+        context,
+        rect,
+        radius,
+        tint,
+        colors.text,
+        if view.solid {
+            0.96
+        } else if hovered || active {
+            0.92
+        } else {
+            0.76
+        },
+    )?;
+    if view.focused == Some(action) {
+        focus_ring(context, rect, radius, colors.accent)?;
+    }
+    Ok(())
 }
 
 fn slider_row(
@@ -966,29 +1122,28 @@ fn slider_row(
     error: bool,
 ) -> Result<(), CairoError> {
     let colors = view.theme.colors();
-    theme::frost_surface(
-        context,
-        (ROW_X, y, ROW_WIDTH, ROW_TARGET_HEIGHT),
-        10.0,
-        colors.surface,
-        colors.text,
-        if view.solid { 0.96 } else { 0.76 },
-    )?;
     let kind = if min == 0 {
         SliderKind::Volume
     } else {
         SliderKind::Brightness
     };
-    if view.focused == Some(Action::Slider(kind)) {
-        focus_ring(
-            context,
-            (ROW_X, y, ROW_WIDTH, ROW_TARGET_HEIGHT),
-            colors.accent,
-        )?;
-    }
+    card(
+        context,
+        view,
+        (INSET, y, INNER_WIDTH, SLIDER_HEIGHT),
+        Action::Slider(kind),
+        false,
+    )?;
+    let muted = kind == SliderKind::Volume && view.controls.muted == Some(true);
+    let icon = match kind {
+        SliderKind::Volume if muted || value == Some(0) => Icon::VolumeMuted,
+        SliderKind::Volume => Icon::Volume,
+        SliderKind::Brightness => Icon::Brightness,
+    };
+    draw_icon(context, icon, SLIDER_X + 9.0, y + 22.0, colors.text)?;
     theme::font(context, 14.0, FontWeight::Bold);
     theme::ink(context, colors.text, 1.0);
-    context.move_to(24.0, y + 16.0);
+    context.move_to(SLIDER_X + 28.0, y + 27.0);
     context.show_text(title)?;
     let detail = if error {
         "Control failed".into()
@@ -998,50 +1153,323 @@ fn slider_row(
             .is_some_and(|(dragged, _)| dragged == kind)
     {
         format!("{}% · Applying", value.unwrap_or_default())
+    } else if muted {
+        "Muted".into()
     } else {
         value.map_or_else(|| "Unavailable".into(), |n| format!("{n}%"))
     };
     theme::font(context, 14.0, FontWeight::Normal);
-    theme::ink(context, colors.muted, 1.0);
+    theme::ink(
+        context,
+        if error { colors.warning } else { colors.muted },
+        1.0,
+    );
     context.move_to(
         SLIDER_X + SLIDER_WIDTH - context.text_extents(&detail)?.x_advance(),
-        y + 16.0,
+        y + 27.0,
     );
     context.show_text(&detail)?;
-    let x = SLIDER_X;
-    let width = SLIDER_WIDTH;
-    theme::rounded(context, (x, y + 26.0, width, 6.0), 3.0);
+    let track = y + 41.0;
+    theme::rounded(context, (SLIDER_X, track, SLIDER_WIDTH, 6.0), 3.0);
     theme::ink(context, colors.muted, 0.28);
     context.fill()?;
     if let Some(value) = value {
-        let fill = width * f64::from(value.saturating_sub(min)) / f64::from(100 - min);
+        let fill = SLIDER_WIDTH * f64::from(value.saturating_sub(min)) / f64::from(100 - min);
         if fill > 0.0 {
-            theme::rounded(context, (x, y + 26.0, fill, 6.0), 3.0);
-            theme::ink(context, colors.accent, 1.0);
+            theme::rounded(context, (SLIDER_X, track, fill, 6.0), 3.0);
+            theme::ink(context, colors.accent, if muted { 0.45 } else { 1.0 });
             context.fill()?;
         }
         if view
             .slider_preview
             .is_some_and(|(dragged, _)| dragged == kind)
         {
-            theme::ink(context, colors.accent, 0.34);
-            theme::dot(context, x + fill, y + 29.0, 10.0)?;
+            theme::ink(context, colors.accent, 0.30);
+            theme::dot(context, SLIDER_X + fill, track + 3.0, 13.0)?;
         }
         theme::ink(context, colors.text, 1.0);
-        theme::dot(context, x + fill, y + 29.0, 6.0)?;
+        theme::dot(context, SLIDER_X + fill, track + 3.0, 8.0)?;
     }
     Ok(())
 }
 
 pub fn focus_ring(
     context: &Context,
-    (x, y, width, height): (f64, f64, f64, f64),
+    (x, y, width, height): Rect,
+    radius: f64,
     color: crate::palette::Color,
 ) -> Result<(), CairoError> {
-    theme::rounded(context, (x + 1.0, y + 1.0, width - 2.0, height - 2.0), 9.0);
+    theme::rounded(
+        context,
+        (x + 1.0, y + 1.0, width - 2.0, height - 2.0),
+        (radius - 1.0).max(1.0),
+    );
     theme::ink(context, color, 1.0);
     context.set_line_width(2.0);
     context.stroke()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Icon {
+    Volume,
+    VolumeMuted,
+    Brightness,
+    Wifi,
+    WifiOff,
+    Wired,
+    Bluetooth,
+    Headphones,
+    Moon,
+    Leaf,
+    Gear,
+    Power,
+    Sliders,
+}
+
+fn draw_icon(
+    context: &Context,
+    icon: Icon,
+    cx: f64,
+    cy: f64,
+    color: crate::palette::Color,
+) -> Result<(), CairoError> {
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+    context.save()?;
+    context.new_path();
+    context.set_line_cap(LineCap::Round);
+    context.set_line_join(vte4::gtk::cairo::LineJoin::Round);
+    context.set_line_width(1.8);
+    theme::ink(context, color, 1.0);
+    match icon {
+        Icon::Volume | Icon::VolumeMuted => {
+            context.move_to(cx - 8.0, cy - 3.0);
+            context.line_to(cx - 4.5, cy - 3.0);
+            context.line_to(cx, cy - 7.5);
+            context.line_to(cx, cy + 7.5);
+            context.line_to(cx - 4.5, cy + 3.0);
+            context.line_to(cx - 8.0, cy + 3.0);
+            context.close_path();
+            context.stroke()?;
+            if icon == Icon::Volume {
+                for radius in [4.0, 8.0] {
+                    context.new_sub_path();
+                    context.arc(cx + 0.5, cy, radius, -0.75, 0.75);
+                }
+            } else {
+                context.move_to(cx + 3.5, cy - 3.5);
+                context.rel_line_to(7.0, 7.0);
+                context.move_to(cx + 10.5, cy - 3.5);
+                context.rel_line_to(-7.0, 7.0);
+            }
+        }
+        Icon::Brightness => {
+            context.arc(cx, cy, 3.8, 0.0, TAU);
+            for index in 0..8 {
+                let angle = f64::from(index) * FRAC_PI_4;
+                context.move_to(cx + 6.8 * angle.cos(), cy + 6.8 * angle.sin());
+                context.line_to(cx + 9.0 * angle.cos(), cy + 9.0 * angle.sin());
+            }
+        }
+        Icon::Wifi | Icon::WifiOff => {
+            if icon == Icon::WifiOff {
+                theme::ink(context, color, 0.55);
+            }
+            for radius in [4.5, 8.5, 12.5] {
+                context.new_sub_path();
+                context.arc(cx, cy + 6.0, radius, -2.36, -0.78);
+            }
+            context.stroke()?;
+            theme::dot(context, cx, cy + 6.0, 1.4)?;
+            if icon == Icon::WifiOff {
+                theme::ink(context, color, 1.0);
+                context.move_to(cx - 8.0, cy - 7.0);
+                context.line_to(cx + 8.0, cy + 8.0);
+            }
+        }
+        Icon::Wired => {
+            theme::rounded(context, (cx - 7.0, cy - 6.0, 14.0, 9.0), 2.0);
+            context.move_to(cx - 3.0, cy + 7.0);
+            context.line_to(cx + 3.0, cy + 7.0);
+            context.move_to(cx, cy + 3.0);
+            context.line_to(cx, cy + 7.0);
+        }
+        Icon::Bluetooth => {
+            context.move_to(cx - 4.5, cy - 4.0);
+            context.line_to(cx + 4.5, cy + 4.0);
+            context.line_to(cx, cy + 8.0);
+            context.line_to(cx, cy - 8.0);
+            context.line_to(cx + 4.5, cy - 4.0);
+            context.line_to(cx - 4.5, cy + 4.0);
+        }
+        Icon::Headphones => {
+            context.arc(cx, cy + 1.0, 7.5, PI, TAU);
+            context.move_to(cx - 7.5, cy + 1.0);
+            context.line_to(cx - 7.5, cy + 6.0);
+            context.move_to(cx + 7.5, cy + 1.0);
+            context.line_to(cx + 7.5, cy + 6.0);
+            context.stroke()?;
+            theme::rounded(context, (cx - 9.5, cy + 2.0, 4.5, 7.0), 1.5);
+            theme::rounded(context, (cx + 5.0, cy + 2.0, 4.5, 7.0), 1.5);
+            context.fill()?;
+        }
+        Icon::Moon => {
+            // The outer disc meets the cut-out circle at angles 0.28 and -1.57.
+            context.arc(cx, cy, 7.5, 0.28, TAU - 1.567);
+            context.arc_negative(cx + 4.0, cy - 3.0, 6.0, -2.293, 1.006);
+            context.close_path();
+            context.fill()?;
+        }
+        Icon::Leaf => {
+            context.move_to(cx - 7.0, cy + 7.0);
+            context.curve_to(cx - 8.0, cy - 6.0, cx + 2.0, cy - 8.0, cx + 8.0, cy - 8.0);
+            context.curve_to(cx + 8.0, cy - 1.0, cx + 5.0, cy + 8.0, cx - 7.0, cy + 7.0);
+            context.close_path();
+            context.move_to(cx - 7.0, cy + 7.0);
+            context.line_to(cx + 2.0, cy - 2.0);
+        }
+        Icon::Gear => {
+            context.arc(cx, cy, 2.8, 0.0, TAU);
+            context.new_sub_path();
+            context.arc(cx, cy, 6.6, 0.0, TAU);
+            for index in 0..8 {
+                let angle = f64::from(index) * FRAC_PI_4;
+                context.move_to(cx + 6.8 * angle.cos(), cy + 6.8 * angle.sin());
+                context.line_to(cx + 9.2 * angle.cos(), cy + 9.2 * angle.sin());
+            }
+        }
+        Icon::Power => {
+            context.arc(cx, cy + 1.0, 7.5, -FRAC_PI_2 + 0.75, 3.0 * FRAC_PI_2 - 0.75);
+            context.move_to(cx, cy - 8.0);
+            context.line_to(cx, cy + 0.5);
+        }
+        Icon::Sliders => {
+            for (row, knob) in [(-5.0, 3.0), (0.0, -3.0), (5.0, 2.0)] {
+                context.move_to(cx - 8.0, cy + row);
+                context.line_to(cx + 8.0, cy + row);
+                context.stroke()?;
+                theme::dot(context, cx + knob, cy + row, 2.3)?;
+            }
+        }
+    }
+    context.stroke()?;
+    context.restore()
+}
+
+fn tile(
+    context: &Context,
+    view: &View,
+    action: Action,
+    rect: Rect,
+    (icon, title, detail, active): (Icon, &str, &str, bool),
+) -> Result<(), CairoError> {
+    let colors = view.theme.colors();
+    card(context, view, rect, action, active)?;
+    let (x, y, w, h) = rect;
+    let bubble = (x + 14.0 + 17.0, y + h / 2.0);
+    if active {
+        theme::ink(context, colors.accent, 1.0);
+    } else {
+        theme::ink(context, colors.text, 0.10);
+    }
+    theme::dot(context, bubble.0, bubble.1, 17.0)?;
+    draw_icon(
+        context,
+        icon,
+        bubble.0,
+        bubble.1,
+        if active { colors.base } else { colors.text },
+    )?;
+    let left = x + 60.0;
+    let width = w - 60.0 - 12.0;
+    theme::font(context, 14.0, FontWeight::Bold);
+    theme::ink(context, colors.text, 1.0);
+    context.move_to(left, y + 30.0);
+    context.show_text(&theme::fit_text(context, title, width)?)?;
+    theme::font(context, 13.0, FontWeight::Normal);
+    theme::ink(context, colors.muted, 1.0);
+    context.move_to(left, y + 49.0);
+    context.show_text(&theme::fit_text(context, detail, width)?)
+}
+
+fn footer_button(
+    context: &Context,
+    view: &View,
+    action: Action,
+    (x, y, w, h): Rect,
+    icon: Icon,
+) -> Result<(), CairoError> {
+    let colors = view.theme.colors();
+    let hovered = view.hovered == Some(action);
+    theme::frost_surface(
+        context,
+        (x, y, w, h),
+        w / 2.0,
+        if hovered {
+            colors.selected
+        } else {
+            colors.surface
+        },
+        colors.text,
+        if view.solid || hovered { 0.96 } else { 0.80 },
+    )?;
+    if view.focused == Some(action) {
+        focus_ring(context, (x, y, w, h), w / 2.0, colors.accent)?;
+    }
+    draw_icon(context, icon, x + w / 2.0, y + h / 2.0, colors.text)
+}
+
+fn media_button(
+    context: &Context,
+    view: &View,
+    action: Action,
+    rect: Rect,
+) -> Result<(), CairoError> {
+    use crate::system_controls::Action as Sys;
+    card(context, view, rect, action, false)?;
+    let colors = view.theme.colors();
+    let (x, y, w, h) = rect;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    theme::ink(
+        context,
+        if view.controls.player.is_some() {
+            colors.text
+        } else {
+            colors.muted
+        },
+        1.0,
+    );
+    let triangle = |left: f64, direction: f64| {
+        context.move_to(left, cy - 6.0);
+        context.line_to(left + 8.0 * direction, cy);
+        context.line_to(left, cy + 6.0);
+        context.close_path();
+    };
+    match action {
+        Action::System(Sys::Previous) => {
+            triangle(cx + 1.0, -1.0);
+            triangle(cx + 9.0, -1.0);
+            context.rectangle(cx - 9.0, cy - 6.0, 2.0, 12.0);
+        }
+        Action::System(Sys::Next) => {
+            triangle(cx - 9.0, 1.0);
+            triangle(cx - 1.0, 1.0);
+            context.rectangle(cx + 7.0, cy - 6.0, 2.0, 12.0);
+        }
+        _ if view.controls.playing => {
+            context.rectangle(cx - 5.0, cy - 6.5, 3.5, 13.0);
+            context.rectangle(cx + 1.5, cy - 6.5, 3.5, 13.0);
+        }
+        _ => triangle(cx - 3.5, 1.2),
+    }
+    context.fill()
+}
+
+pub fn panel_header(context: &Context, theme: crate::palette::Theme, title: &str) {
+    theme::font(context, 19.0, FontWeight::Bold);
+    theme::ink(context, theme.colors().text, 1.0);
+    context.move_to(INSET + 4.0, 37.0);
+    let _ = theme::fit_text(context, title, SWITCH_RECT.0 - INSET - 12.0)
+        .and_then(|title| context.show_text(&title));
 }
 
 pub const TRAY_PAGE_SIZE: usize = 7;
@@ -1076,6 +1504,206 @@ pub fn tray_entries<'a>(
     ))
 }
 
+fn slider_value_for(view: &View, kind: SliderKind) -> (&'static str, Option<u8>, u8, bool) {
+    let (title, current, minimum, failed) = match kind {
+        SliderKind::Volume => (
+            "Volume",
+            view.controls.volume,
+            0,
+            view.controls.volume_error,
+        ),
+        SliderKind::Brightness => match view.controls.backlight {
+            Some(value) => ("Brightness", Some(value), 5, view.controls.backlight_error),
+            None => ("Desktop brightness", Some(view.brightness), 35, false),
+        },
+    };
+    let value = view
+        .slider_preview
+        .filter(|(dragged, _)| *dragged == kind)
+        .map(|(_, value)| value)
+        .or(view.slider_pending[kind.index()])
+        .or(current);
+    (title, value, minimum, failed)
+}
+
+fn tile_content(view: &View, action: Action) -> (Icon, &'static str, &str, bool) {
+    match action {
+        Action::Launch(Tool::Network) => match view.status.network {
+            "Wired connection" => (Icon::Wired, "Ethernet", "Connected", true),
+            "Wi-Fi connected" => (Icon::Wifi, "Wi-Fi", "Connected", true),
+            "Wi-Fi disconnected" if view.controls.wifi_enabled == Some(false) => {
+                (Icon::WifiOff, "Wi-Fi", "Off", false)
+            }
+            "Wi-Fi disconnected" => (Icon::Wifi, "Wi-Fi", "Not connected", false),
+            _ => (Icon::WifiOff, "Network", "Offline", false),
+        },
+        Action::Launch(Tool::Bluetooth) => match view.controls.bluetooth_powered {
+            Some(true) => (Icon::Bluetooth, "Bluetooth", "On", true),
+            Some(false) => (Icon::Bluetooth, "Bluetooth", "Off", false),
+            None if view.status.bluetooth == "Manage devices" => {
+                (Icon::Bluetooth, "Bluetooth", "Manage devices", false)
+            }
+            None => (Icon::Bluetooth, "Bluetooth", "No adapter", false),
+        },
+        Action::Launch(Tool::Sound) => (
+            Icon::Headphones,
+            "Sound",
+            view.controls.output.as_deref().unwrap_or("Output settings"),
+            false,
+        ),
+        Action::NotificationQuiet => (
+            Icon::Moon,
+            "Do Not Disturb",
+            if !view.notifications {
+                "Unavailable"
+            } else if view.quiet {
+                "On"
+            } else {
+                "Off"
+            },
+            view.notifications && view.quiet,
+        ),
+        Action::System(crate::system_controls::Action::BatterySaver) => (
+            Icon::Leaf,
+            "Battery saver",
+            if view.controls.battery_saver_error {
+                "Control failed"
+            } else {
+                match view.controls.battery_saver {
+                    Some(true) => "On",
+                    Some(false) => "Off",
+                    None => "Unavailable",
+                }
+            },
+            view.controls.battery_saver == Some(true),
+        ),
+        _ => unreachable!("unknown Control Center tile"),
+    }
+}
+
+fn paint_center(context: &Context, view: &View) -> Result<(), CairoError> {
+    let colors = view.theme.colors();
+    panel_header(context, view.theme, "Control Center");
+    if view.notifications {
+        switch_button(
+            context,
+            view.theme,
+            "Alerts",
+            view.focused == Some(Action::Notifications),
+            view.hovered == Some(Action::Notifications),
+        )?;
+        if view.unread {
+            theme::ink(context, colors.accent, 1.0);
+            theme::dot(
+                context,
+                SWITCH_RECT.0 + SWITCH_RECT.2 - 12.0,
+                SWITCH_RECT.1 + SWITCH_RECT.3 / 2.0,
+                3.5,
+            )?;
+        }
+    }
+    let layout = center_layout(&view.desktop_controls, view.native);
+    for &(action, rect) in &layout {
+        match action {
+            Action::Slider(kind) => {
+                let (title, value, minimum, failed) = slider_value_for(view, kind);
+                slider_row(context, view, rect.1, title, value, minimum, failed)?;
+            }
+            Action::Launch(Tool::Settings) => {
+                footer_button(context, view, action, rect, Icon::Gear)?
+            }
+            Action::Power => footer_button(context, view, action, rect, Icon::Power)?,
+            Action::Controls => footer_button(context, view, action, rect, Icon::Sliders)?,
+            _ => tile(context, view, action, rect, tile_content(view, action))?,
+        }
+    }
+    let first_button = layout
+        .iter()
+        .filter(|(action, _)| slot(*action) == Slot::Footer)
+        .map(|(_, rect)| rect.0)
+        .fold(f64::from(PANEL_WIDTH) - INSET, f64::min);
+    theme::ink(context, colors.text, 0.10);
+    context.rectangle(INSET, FOOTER_Y - 10.0, INNER_WIDTH, 1.0);
+    context.fill()?;
+    let detail = view.status.battery.map(|(level, charging)| {
+        if charging {
+            format!("Battery {level}% · Charging")
+        } else {
+            format!("Battery {level}%")
+        }
+    });
+    let detail = match (detail, view.status.usb_storage) {
+        (Some(battery), true) => format!("{battery} · USB storage"),
+        (Some(battery), false) => battery,
+        (None, true) => "USB storage connected".into(),
+        (None, false) => String::new(),
+    };
+    theme::font(context, 13.0, FontWeight::Normal);
+    theme::ink(
+        context,
+        if view.error.is_some() {
+            colors.warning
+        } else {
+            colors.muted
+        },
+        1.0,
+    );
+    context.move_to(INSET + 4.0, FOOTER_Y + FOOTER_BUTTON / 2.0 + 5.0);
+    context.show_text(&theme::fit_text(
+        context,
+        view.error.unwrap_or(&detail),
+        first_button - INSET - 16.0,
+    )?)
+}
+
+fn paint_controls(context: &Context, view: &View) -> Result<(), CairoError> {
+    use crate::system_controls::Action as Sys;
+    let colors = view.theme.colors();
+    panel_header(context, view.theme, "Audio and media");
+    for (action, rect) in controls_layout() {
+        match action {
+            Action::Slider(kind) => {
+                let (title, value, minimum, failed) = slider_value_for(view, kind);
+                let failed =
+                    failed && (kind != SliderKind::Brightness || view.controls.backlight.is_some());
+                slider_row(context, view, rect.1, title, value, minimum, failed)?;
+            }
+            Action::System(Sys::Mute) => panel_row(
+                context,
+                view,
+                rect.1,
+                action,
+                "Mute",
+                match view.controls.muted {
+                    Some(true) => "On",
+                    Some(false) => "Off",
+                    None => "Unavailable",
+                },
+            )?,
+            Action::System(Sys::Previous | Sys::PlayPause | Sys::Next) => {
+                media_button(context, view, action, rect)?
+            }
+            Action::Tray => panel_row(
+                context,
+                view,
+                rect.1,
+                action,
+                "System tray",
+                "Background apps",
+            )?,
+            _ => panel_row(context, view, rect.1, action, "Back", "Control Center")?,
+        }
+    }
+    theme::font(context, 13.0, FontWeight::Normal);
+    theme::ink(context, colors.muted, 1.0);
+    context.move_to(INSET + 4.0, MEDIA_ROW - 10.0);
+    let player = view.controls.player.as_deref().map_or_else(
+        || "No media playing".into(),
+        |player| format!("Now playing · {player}"),
+    );
+    context.show_text(&theme::fit_text(context, &player, INNER_WIDTH - 8.0)?)
+}
+
 fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
     let colors = view.theme.colors();
     let (width, height) = view.panel.size();
@@ -1087,20 +1715,25 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
         colors.text,
         if view.solid { 1.0 } else { 0.26 },
     )?;
-    theme::font(context, 19.0, FontWeight::Bold);
-    theme::ink(context, colors.text, 1.0);
-    context.move_to(17.0, 29.0);
     if matches!(view.panel, Panel::Logout | Panel::Shutdown) {
         let shutdown = view.panel == Panel::Shutdown;
-        context.show_text(if shutdown {
-            "Shut down this computer?"
-        } else {
-            "Log out of Vantage?"
-        })?;
+        panel_header(
+            context,
+            view.theme,
+            if shutdown {
+                "Shut down this computer?"
+            } else {
+                "Log out of Vantage?"
+            },
+        );
         theme::font(context, 14.0, FontWeight::Normal);
         theme::ink(context, colors.muted, 1.0);
-        context.move_to(17.0, 63.0);
-        let detail = theme::fit_text(context, "Save your work before ending this session.", 278.0)?;
+        context.move_to(INSET + 4.0, 66.0);
+        let detail = theme::fit_text(
+            context,
+            "Save your work before ending this session.",
+            INNER_WIDTH - 8.0,
+        )?;
         context.show_text(&detail)?;
         panel_row(
             context,
@@ -1121,15 +1754,8 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
         return panel_row(context, view, CANCEL_ROW, Action::Cancel, "Cancel", "");
     }
     if view.panel == Panel::Power {
-        context.show_text("Power")?;
-        for (index, (action, label, detail)) in [
-            (Action::Lock, "Lock screen", "F9"),
-            (Action::Shutdown, "Shut down", "Power off"),
-            (Action::Cancel, "Back", "Control Center"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        panel_header(context, view.theme, "Power");
+        for (index, (action, label, detail)) in POWER_ROWS.into_iter().enumerate() {
             panel_row(
                 context,
                 view,
@@ -1142,94 +1768,20 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
         if let Some(error) = view.error {
             theme::font(context, 14.0, FontWeight::Normal);
             theme::ink(context, colors.warning, 1.0);
-            context.move_to(17.0, 190.0);
-            context.show_text(&theme::fit_text(context, error, 278.0)?)?;
+            context.move_to(
+                INSET + 4.0,
+                FIRST_ROW + POWER_ROWS.len() as f64 * ROW_HEIGHT + 16.0,
+            );
+            context.show_text(&theme::fit_text(context, error, INNER_WIDTH - 8.0)?)?;
         }
         return Ok(());
     }
     if view.panel == Panel::Controls {
-        use crate::system_controls::Action as Sys;
-        context.show_text("Audio and media")?;
-        let hardware = view.controls.backlight.is_some();
-        let current_brightness = view.controls.backlight.unwrap_or(view.brightness);
-        let brightness = view
-            .slider_preview
-            .filter(|(kind, _)| *kind == SliderKind::Brightness)
-            .map(|(_, value)| value)
-            .or(view.slider_pending[SliderKind::Brightness.index()])
-            .unwrap_or(current_brightness);
-        let volume = view
-            .slider_preview
-            .filter(|(kind, _)| *kind == SliderKind::Volume)
-            .map(|(_, value)| value)
-            .or(view.slider_pending[SliderKind::Volume.index()])
-            .or(view.controls.volume);
-        let player = view.controls.player.as_deref().unwrap_or("No player");
-        slider_row(
-            context,
-            view,
-            FIRST_ROW,
-            if hardware {
-                "Backlight"
-            } else {
-                "Desktop brightness"
-            },
-            Some(brightness),
-            if hardware { 5 } else { 35 },
-            view.controls.backlight_error && hardware,
-        )?;
-        slider_row(
-            context,
-            view,
-            FIRST_ROW + ROW_HEIGHT,
-            "Volume",
-            volume,
-            0,
-            view.controls.volume_error,
-        )?;
-        for (index, (action, title, detail)) in [
-            (
-                Action::System(Sys::Mute),
-                "Toggle mute",
-                if view.controls.muted == Some(true) {
-                    "Muted"
-                } else if view.controls.muted == Some(false) {
-                    "Unmuted"
-                } else {
-                    "Unavailable"
-                },
-            ),
-            (Action::System(Sys::Previous), "Previous track", ""),
-            (
-                Action::System(Sys::PlayPause),
-                if view.controls.playing {
-                    "Pause"
-                } else {
-                    "Play"
-                },
-                player,
-            ),
-            (Action::System(Sys::Next), "Next track", ""),
-            (Action::Tray, "System tray", "Background apps"),
-            (Action::QuickBack, "Back", "Control Center"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            panel_row(
-                context,
-                view,
-                FIRST_ROW + (index + 2) as f64 * ROW_HEIGHT,
-                action,
-                title,
-                detail,
-            )?;
-        }
-        return Ok(());
+        return paint_controls(context, view);
     }
     if view.panel == Panel::TrayMenu {
         use crate::system_controls::{TrayMenuToggle, TrayMenuToggleState};
-        context.show_text("Application menu")?;
+        panel_header(context, view.theme, "Application menu");
         if let Some((menu, entries)) =
             tray_entries(&view.controls, view.tray_request, &view.tray_path)
         {
@@ -1245,29 +1797,32 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
                 let y = FIRST_ROW + index as f64 * ROW_HEIGHT;
                 if entry.separator {
                     theme::ink(context, colors.muted, 0.4);
-                    context.rectangle(24.0, y + ROW_TARGET_HEIGHT / 2.0, 264.0, 1.0);
+                    context.rectangle(
+                        INSET + 12.0,
+                        y + ROW_TARGET_HEIGHT / 2.0,
+                        INNER_WIDTH - 24.0,
+                        1.0,
+                    );
                     context.fill()?;
                     continue;
                 }
                 let action =
                     Action::TrayEntry(menu.request_id, menu.generation, entry.id, entry.submenu);
-                let marker = match entry.toggle {
-                    Some(TrayMenuToggle::Checkmark(TrayMenuToggleState::On)) => "? ",
-                    Some(TrayMenuToggle::Radio(TrayMenuToggleState::On)) => "? ",
-                    Some(TrayMenuToggle::Checkmark(TrayMenuToggleState::Off)) => "? ",
-                    Some(TrayMenuToggle::Radio(TrayMenuToggleState::Off)) => "? ",
-                    Some(_) => "? ",
-                    None => "",
-                };
-                let text = format!("{marker}{}", entry.label);
                 let detail = if !entry.enabled {
                     "Disabled"
                 } else if entry.submenu {
-                    "?"
+                    "›"
                 } else {
-                    ""
+                    match entry.toggle {
+                        Some(TrayMenuToggle::Checkmark(TrayMenuToggleState::On)) => "On",
+                        Some(TrayMenuToggle::Radio(TrayMenuToggleState::On)) => "Selected",
+                        Some(TrayMenuToggle::Checkmark(TrayMenuToggleState::Off)) => "Off",
+                        Some(TrayMenuToggle::Radio(TrayMenuToggleState::Off)) => "",
+                        Some(_) => "Mixed",
+                        None => "",
+                    }
                 };
-                panel_row(context, view, y, action, &text, detail)?;
+                panel_row(context, view, y, action, &entry.label, detail)?;
             }
             if page > 0 {
                 panel_row(
@@ -1291,8 +1846,9 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
             }
         } else {
             theme::font(context, 14.0, FontWeight::Normal);
-            context.move_to(17.0, 64.0);
-            context.show_text("Opening application menu?")?;
+            theme::ink(context, colors.muted, 1.0);
+            context.move_to(INSET + 4.0, FIRST_ROW + 24.0);
+            context.show_text("Opening application menu…")?;
         }
         return panel_row(
             context,
@@ -1308,12 +1864,13 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
         );
     }
     if view.panel == Panel::Tray {
-        context.show_text("System tray")?;
+        panel_header(context, view.theme, "System tray");
         if view.controls.items.is_empty() {
             theme::font(context, 14.0, FontWeight::Normal);
-            context.move_to(17.0, 64.0);
+            theme::ink(context, colors.muted, 1.0);
+            context.move_to(INSET + 4.0, FIRST_ROW + 24.0);
             context.show_text(if view.controls.tray_available {
-                "No registered tray items"
+                "No background apps"
             } else {
                 "Tray watcher unavailable"
             })?;
@@ -1346,7 +1903,7 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
                 let scale = 24.0 / f64::from(icon.width.max(icon.height));
                 context.save()?;
                 context.translate(
-                    273.0 - f64::from(icon.width) * scale / 2.0,
+                    ROW_X + ROW_WIDTH - 16.0 - 12.0 - f64::from(icon.width) * scale / 2.0,
                     y + ROW_TARGET_HEIGHT / 2.0 - f64::from(icon.height) * scale / 2.0,
                 );
                 context.scale(scale, scale);
@@ -1364,125 +1921,7 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
             "Control Center",
         );
     }
-    context.show_text("Control Center")?;
-    if view.notifications {
-        switch_button(
-            context,
-            view.theme,
-            "Alerts",
-            view.focused == Some(Action::Notifications),
-            view.hovered == Some(Action::Notifications),
-        )?;
-    }
-    for (index, action) in control_rows(&view.desktop_controls, view.native).enumerate() {
-        let y = FIRST_ROW + index as f64 * ROW_HEIGHT;
-        let (label, detail) = match action {
-            Action::Slider(kind) => {
-                let (title, current, minimum, failed) = match kind {
-                    SliderKind::Volume => (
-                        "Volume",
-                        view.controls.volume,
-                        0,
-                        view.controls.volume_error,
-                    ),
-                    SliderKind::Brightness => match view.controls.backlight {
-                        Some(value) => {
-                            ("Brightness", Some(value), 5, view.controls.backlight_error)
-                        }
-                        None => ("Desktop brightness", Some(view.brightness), 35, false),
-                    },
-                };
-                let value = view
-                    .slider_preview
-                    .filter(|(dragged, _)| *dragged == kind)
-                    .map(|(_, value)| value)
-                    .or(view.slider_pending[kind.index()])
-                    .or(current);
-                slider_row(context, view, y, title, value, minimum, failed)?;
-                continue;
-            }
-            Action::Launch(Tool::Network) => (
-                "Network & Wi-Fi",
-                if view.controls.wifi_enabled == Some(false)
-                    && view.status.network != "Wired connection"
-                {
-                    "Wi-Fi off"
-                } else {
-                    view.status.network
-                },
-            ),
-            Action::Launch(Tool::Bluetooth) => (
-                "Bluetooth",
-                match view.controls.bluetooth_powered {
-                    Some(true) => "On · Manage devices",
-                    Some(false) => "Off",
-                    None => view.status.bluetooth,
-                },
-            ),
-            Action::Launch(Tool::Sound) => (
-                "Audio output",
-                view.controls.output.as_deref().unwrap_or("Sound settings"),
-            ),
-            Action::NotificationQuiet => (
-                "Do Not Disturb",
-                if !view.notifications {
-                    "Unavailable"
-                } else if view.quiet {
-                    "On"
-                } else {
-                    "Off"
-                },
-            ),
-            Action::System(crate::system_controls::Action::BatterySaver) => (
-                "Battery saver",
-                if view.controls.battery_saver_error {
-                    "Control failed"
-                } else {
-                    match view.controls.battery_saver {
-                        Some(true) => "On",
-                        Some(false) => "Off",
-                        None => "Unavailable",
-                    }
-                },
-            ),
-            Action::Launch(Tool::Settings) => ("Settings", ""),
-            Action::Power => ("Power", "Lock or shut down"),
-            Action::Controls => ("More controls", "Media and tray"),
-            _ => unreachable!("unknown Control Center row"),
-        };
-        panel_row(context, view, y, action, label, detail)?;
-    }
-    theme::font(context, 14.0, FontWeight::Normal);
-    theme::ink(
-        context,
-        if view.error.is_some() {
-            colors.warning
-        } else {
-            colors.muted
-        },
-        1.0,
-    );
-    let footer = FIRST_ROW
-        + control_rows(&view.desktop_controls, view.native).count() as f64 * ROW_HEIGHT
-        + 14.0;
-    context.move_to(17.0, footer);
-    let usb = if view.status.usb_storage {
-        "USB storage connected"
-    } else {
-        "No USB storage"
-    };
-    let detail = view.status.battery.map_or_else(
-        || usb.to_owned(),
-        |(level, charging)| {
-            let battery = if charging { "Charging" } else { "Battery" };
-            format!("{battery} {level}%    ·    {usb}")
-        },
-    );
-    context.show_text(&theme::fit_text(
-        context,
-        view.error.unwrap_or(&detail),
-        ROW_WIDTH - 18.0,
-    )?)
+    paint_center(context, view)
 }
 
 pub fn switch_button(
@@ -1493,11 +1932,11 @@ pub fn switch_button(
     hovered: bool,
 ) -> Result<(), CairoError> {
     let colors = theme.colors();
-    let rect = (224.0, 8.0, 106.0, 31.0);
+    let rect = SWITCH_RECT;
     theme::frost_surface(
         context,
         rect,
-        10.0,
+        rect.3 / 2.0,
         if hovered {
             colors.selected
         } else {
@@ -1507,11 +1946,11 @@ pub fn switch_button(
         0.92,
     )?;
     if focused {
-        focus_ring(context, rect, colors.accent)?;
+        focus_ring(context, rect, rect.3 / 2.0, colors.accent)?;
     }
     theme::font(context, 13.0, FontWeight::Bold);
     theme::ink(context, colors.text, 1.0);
-    centered(context, label, 277.0, 28.0)
+    centered(context, label, rect.0 + rect.2 / 2.0, rect.1 + 21.0)
 }
 
 #[cfg(test)]
@@ -1549,7 +1988,7 @@ mod tests {
             assert_eq!(
                 action_at(
                     hits,
-                    point(SLIDER_X, FIRST_ROW + 39.0),
+                    point(SLIDER_X, HEADER_HEIGHT + SLIDER_HEIGHT - 1.0),
                     Panel::Controls,
                     true,
                 ),
@@ -1558,11 +1997,20 @@ mod tests {
             assert_eq!(
                 action_at(
                     hits,
-                    point(SLIDER_X, FIRST_ROW + 41.0),
+                    point(SLIDER_X, HEADER_HEIGHT + SLIDER_HEIGHT + 1.0),
                     Panel::Controls,
                     true,
                 ),
                 None
+            );
+            assert_eq!(
+                action_at(
+                    hits,
+                    point(f64::from(PANEL_WIDTH) / 2.0, MEDIA_ROW + 20.0),
+                    Panel::Controls,
+                    true,
+                ),
+                Some(Action::System(crate::system_controls::Action::PlayPause))
             );
             assert_eq!(
                 slider_value(
@@ -1637,38 +2085,76 @@ mod tests {
     #[test]
     fn power_panel_and_shutdown_confirmation_use_visible_rows() {
         let bar = bounds(1280, 1.0);
-        let popup = panel_bounds((1280, 720).into(), bar, Panel::Power);
-        let hits = (bar, popup);
-        let point = |y: f64| {
-            (
-                f64::from(popup.loc.x) + 20.0 * f64::from(popup.size.w) / f64::from(PANEL_WIDTH),
-                f64::from(popup.loc.y)
-                    + y * f64::from(popup.size.h) / f64::from(Panel::Power.size().1),
+        let at = |panel: Panel, y: f64, native: bool| {
+            let popup = panel_bounds((1280, 720).into(), bar, panel);
+            let point = (
+                f64::from(popup.loc.x) + 30.0 * f64::from(popup.size.w) / f64::from(PANEL_WIDTH),
+                f64::from(popup.loc.y) + y * f64::from(popup.size.h) / f64::from(panel.size().1),
             )
-                .into()
+                .into();
+            action_at((bar, popup), point, panel, native)
         };
+        let row = |index: f64| FIRST_ROW + index * ROW_HEIGHT + ROW_TARGET_HEIGHT / 2.0;
+        assert_eq!(at(Panel::Power, row(0.0), true), Some(Action::Lock));
+        assert_eq!(at(Panel::Power, row(1.0), true), Some(Action::Shutdown));
+        assert_eq!(at(Panel::Power, row(2.0), true), Some(Action::Cancel));
+        assert_eq!(at(Panel::Power, row(3.0), true), None);
         assert_eq!(
-            action_at(hits, point(50.0), Panel::Power, true),
-            Some(Action::Lock)
+            at(Panel::Power, FIRST_ROW + ROW_TARGET_HEIGHT + 2.0, true),
+            None
         );
         assert_eq!(
-            action_at(hits, point(93.0), Panel::Power, true),
+            at(Panel::Shutdown, CONFIRM_ROW + 20.0, true),
             Some(Action::Shutdown)
         );
         assert_eq!(
-            action_at(hits, point(136.0), Panel::Power, true),
+            at(Panel::Shutdown, CANCEL_ROW + 20.0, true),
             Some(Action::Cancel)
         );
-        assert_eq!(action_at(hits, point(179.0), Panel::Power, true), None);
+        assert_eq!(at(Panel::Power, row(0.0), false), None);
+    }
+
+    #[test]
+    fn control_center_tiles_fit_without_overlap_and_follow_layout_order() {
+        let layout = DesktopControls::default();
+        let placed = center_layout(&layout, true);
+        assert_eq!(placed.len(), 10);
         assert_eq!(
-            action_at(hits, point(110.0), Panel::Shutdown, true),
-            Some(Action::Shutdown)
+            placed.iter().map(|(action, _)| *action).collect::<Vec<_>>(),
+            control_order(&layout, true).collect::<Vec<_>>()
         );
-        assert_eq!(
-            action_at(hits, point(160.0), Panel::Shutdown, true),
-            Some(Action::Cancel)
+        for (index, &(_, (x, y, w, h))) in placed.iter().enumerate() {
+            assert!(x >= INSET && x + w <= f64::from(PANEL_WIDTH) - INSET + 0.01);
+            assert!(y >= HEADER_HEIGHT && y + h <= f64::from(CENTER_HEIGHT) - INSET + 0.01);
+            for &(_, other) in &placed[index + 1..] {
+                let overlap = x < other.0 + other.2
+                    && other.0 < x + w
+                    && y < other.1 + other.3
+                    && other.1 < y + h;
+                assert!(!overlap, "Control Center targets overlap");
+            }
+        }
+        let tiles: Vec<_> = placed
+            .iter()
+            .filter(|(action, _)| slot(*action) == Slot::Tile)
+            .collect();
+        assert_eq!(tiles.len(), 5);
+        assert_eq!(tiles[4].1.2, INNER_WIDTH);
+        assert!(tiles[4].1.1 + tiles[4].1.3 < FOOTER_Y - 10.0);
+        assert_eq!(tiles[0].1.2, TILE_WIDTH);
+        assert!(
+            placed
+                .iter()
+                .filter(|(action, _)| slot(*action) == Slot::Footer)
+                .all(|(_, rect)| rect.1 == FOOTER_Y)
         );
-        assert_eq!(action_at(hits, point(50.0), Panel::Power, false), None);
+
+        let desktop = center_layout(&layout, false);
+        assert!(
+            desktop
+                .iter()
+                .all(|(action, _)| !matches!(action, Action::Slider(_) | Action::Power))
+        );
     }
 
     #[test]
@@ -1687,8 +2173,24 @@ mod tests {
             )
                 .into()
         };
-        let network = point(20.0, FIRST_ROW + ROW_HEIGHT * 2.0 + 16.0);
-        let power = point(20.0, FIRST_ROW + ROW_HEIGHT * 8.0 + 16.0);
+        let center = |target: Action| {
+            let (_, (x, y, w, h)) = center_layout(&DesktopControls::default(), true)
+                .into_iter()
+                .find(|&(action, _)| action == target)
+                .expect("default Control Center target");
+            point(x + w / 2.0, y + h / 2.0)
+        };
+        let network = center(Action::Launch(Tool::Network));
+        let power = center(Action::Power);
+        assert_eq!(
+            action_at(
+                hits,
+                point(SWITCH_RECT.0 + 10.0, SWITCH_RECT.1 + 10.0),
+                Panel::Settings,
+                true
+            ),
+            Some(Action::Notifications)
+        );
         let workspace = (
             (WORKSPACE_X + WORKSPACE_STEP + WORKSPACE_WIDTH / 2.0) * f64::from(bar.size.h)
                 / BAR_HEIGHT,

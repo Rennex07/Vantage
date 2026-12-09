@@ -1015,7 +1015,7 @@ impl State {
 
     fn status_actions(&self) -> Vec<Action> {
         match self.status_panel {
-            Panel::Settings => status::control_rows(&self.desktop_controls, self.native_session)
+            Panel::Settings => status::control_order(&self.desktop_controls, self.native_session)
                 .filter(|&action| {
                     status::control_action_available(
                         action,
@@ -1032,7 +1032,7 @@ impl State {
                 )
                 .collect(),
             Panel::Notifications => self.notification_hits.actions().collect(),
-            Panel::Power => vec![Action::Lock, Action::Shutdown, Action::Cancel],
+            Panel::Power => status::POWER_ROWS.map(|entry| entry.0).to_vec(),
             Panel::Shutdown => vec![Action::Shutdown, Action::Cancel],
             Panel::Logout => vec![Action::Logout, Action::Cancel],
             Panel::Controls => {
@@ -1099,27 +1099,15 @@ impl State {
                     }
                     return true;
                 }
-                return false;
+                return matches!(self.status_panel, Panel::Settings | Panel::Controls)
+                    && self.step_status_focus(key == keysyms::KEY_Left);
             }
             keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab | keysyms::KEY_Up | keysyms::KEY_Down => {
-                let actions = self.status_actions();
-                let backwards = key == keysyms::KEY_Up
-                    || key == keysyms::KEY_ISO_Left_Tab
-                    || (shift && key == keysyms::KEY_Tab);
-                let index = actions
-                    .iter()
-                    .position(|&action| Some(action) == self.status_focus);
-                self.status_focus = if backwards {
-                    index
-                        .and_then(|i| i.checked_sub(1))
-                        .and_then(|i| actions.get(i))
-                        .or(actions.last())
-                } else {
-                    index.and_then(|i| actions.get(i + 1)).or(actions.first())
-                }
-                .copied();
-                self.redraw = true;
-                return !actions.is_empty();
+                return self.step_status_focus(
+                    key == keysyms::KEY_Up
+                        || key == keysyms::KEY_ISO_Left_Tab
+                        || (shift && key == keysyms::KEY_Tab),
+                );
             }
             keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_space => {
                 if let Some(action) = self.status_focus {
@@ -1134,6 +1122,24 @@ impl State {
             _ => (),
         }
         false
+    }
+
+    fn step_status_focus(&mut self, backwards: bool) -> bool {
+        let actions = self.status_actions();
+        let index = actions
+            .iter()
+            .position(|&action| Some(action) == self.status_focus);
+        self.status_focus = if backwards {
+            index
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| actions.get(i))
+                .or(actions.last())
+        } else {
+            index.and_then(|i| actions.get(i + 1)).or(actions.first())
+        }
+        .copied();
+        self.redraw = true;
+        !actions.is_empty()
     }
 
     fn apply_status_action(&mut self, action: Action, open: impl FnOnce(Tool) -> io::Result<()>) {

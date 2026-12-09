@@ -65,8 +65,11 @@ greeter-session=lightdm-gtk-greeter
 ```
 
 Open **Control Center** from the top-right controls or with **Super+C**.
-Adjust volume and brightness there, open network or audio output details,
-and turn Do Not Disturb or Battery saver on and off. Use **Super+Space** to
+Drag the volume and brightness sliders, and use the tiles to open network,
+Bluetooth, or sound details and to turn Do Not Disturb or Battery saver on and
+off. The round buttons at the bottom open more audio and media controls,
+Settings, and Power. Use **Tab** or the arrow keys to move between controls,
+**Left** and **Right** to adjust a focused slider, and **Enter** to choose. Use **Super+Space** to
 search installed apps and jump to Settings categories such as Sound or Display.
 Use arrow keys to select a result, **Enter** to open it, and **Esc** to close search.
 Use **Settings → Appearance → Presets** to preview Contours or Opal, apply the matching
