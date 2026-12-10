@@ -51,7 +51,7 @@
 }
 
 #vantage-greeter entry.username {
-    letter-spacing: 1px;
+    font-family: "DejaVu Sans", sans-serif;
 }
 
 #vantage-greeter button.sign-in {
