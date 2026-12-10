@@ -79,6 +79,8 @@ unsquashfs -ll "$squash" > /output/live-files.log
 grep -Eq '/usr/bin/vantage$' /output/live-files.log
 grep -Eq '/usr/bin/vantage-console$' /output/live-files.log
 grep -Eq '/usr/share/wayland-sessions/vantage.desktop$' /output/live-files.log
+grep -Eq '/usr/share/applications/org.vantage.Notes.desktop$' /output/live-files.log
+grep -Eq '/usr/share/applications/org.vantage.Console.desktop$' /output/live-files.log
 grep -Eq '/etc/pam.d/vantage-lock$' /output/live-files.log
 grep -Eq '^-rwxr-xr-x .*/usr/lib/vantage/vantage-greeter$' /output/live-files.log
 grep -Eq '/usr/share/plymouth/themes/vantage/vantage.plymouth$' /output/live-files.log
