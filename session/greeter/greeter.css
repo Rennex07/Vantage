@@ -50,6 +50,10 @@
     text-shadow: none;
 }
 
+#vantage-greeter entry.username {
+    letter-spacing: 1px;
+}
+
 #vantage-greeter button.sign-in {
     min-height: 36px;
     font-weight: 700;

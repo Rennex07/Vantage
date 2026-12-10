@@ -47,6 +47,7 @@ class Greeter:
         card.pack_start(self.heading, False, False, 0)
 
         self.username = Gtk.Entry()
+        self.username.get_style_context().add_class("username")
         self.field(card, "Username", self.username)
         self.username.connect("activate", lambda _: self.response.grab_focus())
 
