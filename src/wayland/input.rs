@@ -985,6 +985,12 @@ impl State {
         use crate::system_controls::Action as Sys;
         let command = match kind {
             SliderKind::Brightness if self.control_snapshot.backlight.is_some() => {
+                // Any leftover software dimming would sit on top of the
+                // backlight and make the slider feel unresponsive.
+                if self.display_brightness < 100 && crate::preferences::set_brightness(100).is_ok()
+                {
+                    self.display_brightness = 100;
+                }
                 Sys::SetBacklight(value)
             }
             SliderKind::Brightness => {
