@@ -645,16 +645,15 @@ pub fn panel_bounds(
     output: Size<i32, Physical>,
     bar: Rectangle<i32, Physical>,
     panel: Panel,
+    display_scale: f64,
 ) -> Rectangle<i32, Physical> {
-    panel_bounds_for_size(output, bar, panel.size())
-}
-
-pub fn panel_bounds_for_size(
-    output: Size<i32, Physical>,
-    bar: Rectangle<i32, Physical>,
-    (panel_w, panel_h): (i32, i32),
-) -> Rectangle<i32, Physical> {
-    let scale = (f64::from(bar.size.h) / BAR_HEIGHT)
+    let (panel_w, panel_h) = panel.size();
+    let preferred_scale = if panel.is_center() {
+        display_scale
+    } else {
+        f64::from(bar.size.h) / BAR_HEIGHT
+    };
+    let scale = preferred_scale
         .min(f64::from(output.w - 16) / f64::from(panel_w))
         .min(f64::from(output.h - bar.size.h - 16) / f64::from(panel_h));
     let width = ((f64::from(panel_w) * scale).round() as i32).max(1);
@@ -1972,8 +1971,8 @@ mod tests {
         let output: Size<i32, Physical> = (1280, 720).into();
         for scale in [1.0, 1.5, 2.0] {
             let bar = bounds(output.w, scale);
-            let controls = panel_bounds(output, bar, Panel::Controls);
-            let tray = panel_bounds(output, bar, Panel::TrayMenu);
+            let controls = panel_bounds(output, bar, Panel::Controls, scale);
+            let tray = panel_bounds(output, bar, Panel::TrayMenu, scale);
             assert!(tray.loc.x >= 8);
             assert!(tray.loc.y + tray.size.h <= output.h - 8);
 
@@ -2087,7 +2086,7 @@ mod tests {
     fn power_panel_and_shutdown_confirmation_use_visible_rows() {
         let bar = bounds(1280, 1.0);
         let at = |panel: Panel, y: f64, native: bool| {
-            let popup = panel_bounds((1280, 720).into(), bar, panel);
+            let popup = panel_bounds((1280, 720).into(), bar, panel, 1.0);
             let point = (
                 f64::from(popup.loc.x) + 30.0 * f64::from(popup.size.w) / f64::from(PANEL_WIDTH),
                 f64::from(popup.loc.y) + y * f64::from(popup.size.h) / f64::from(panel.size().1),
@@ -2162,8 +2161,12 @@ mod tests {
     #[test]
     fn top_bar_workspaces_and_quick_settings_use_visible_bounds() {
         let output = (1280, 720).into();
+        let normal_bar = bounds(1280, 1.0);
+        let normal_popup = panel_bounds(output, normal_bar, Panel::Settings, 1.0);
+        assert_eq!(normal_popup.size, (PANEL_WIDTH, CENTER_HEIGHT).into());
         let bar = bounds(1280, 1.5);
-        let popup = panel_bounds(output, bar, Panel::Settings);
+        let popup = panel_bounds(output, bar, Panel::Settings, 1.5);
+        assert!(popup.loc.y + popup.size.h <= 712);
         let hits = (bar, popup);
         assert_eq!(bounds(1920, 1.0).size.h, 54);
         assert_eq!(bar.size.h, 81);

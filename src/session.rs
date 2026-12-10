@@ -955,7 +955,7 @@ impl Scene {
         self.panel_motion.switch.finish_frame(now);
         let mix = self.panel_motion.switch.value(now);
         state.panel_mix = mix;
-        let mut panel_bounds = status::panel_bounds(size, top, self.panel_motion.visible);
+        let mut panel_bounds = status::panel_bounds(size, top, self.panel_motion.visible, scale);
         panel_bounds.loc.y -= ((1.0 - panel_amount) * 8.0).round() as i32;
         state.status_hits = Some((
             if fullscreen {

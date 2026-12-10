@@ -362,8 +362,8 @@ mod size_tests {
         let bar = status::bounds(1280, 1.0);
         let output = (1280, 720).into();
         assert_eq!(
-            status::panel_bounds(output, bar, status::Panel::Settings),
-            status::panel_bounds(output, bar, status::Panel::Notifications)
+            status::panel_bounds(output, bar, status::Panel::Settings, 1.0),
+            status::panel_bounds(output, bar, status::Panel::Notifications, 1.0)
         );
         let mut hits = Hits::default();
         let popup = Rectangle::new((100, 50).into(), (SIZE.0 * 2, SIZE.1 * 2).into());
