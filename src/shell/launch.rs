@@ -182,6 +182,22 @@ pub fn run_files() -> io::Result<ExitStatus> {
     command.status()
 }
 
+// Match Thunar's own GTK panes to the compositor's effective glass mode.
+// A solid client surface is required when the blur pass is not available.
+fn files_material_opacity(
+    appearance: preferences::Appearance,
+    status: Option<(&str, preferences::Effects)>,
+) -> (f32, f32) {
+    if appearance.reduce_transparency || appearance.effects == preferences::Effects::Reduced {
+        return (1.0, 1.0);
+    }
+    match status {
+        Some(("available", preferences::Effects::Full)) => (0.32, 0.30),
+        Some(("available", preferences::Effects::Balanced)) => (0.72, 0.62),
+        _ => (1.0, 1.0),
+    }
+}
+
 fn files_profile(command: &mut Command, palette: Theme) -> io::Result<tempfile::TempDir> {
     let theme = tempfile::Builder::new()
         .prefix("vantage-theme-")
@@ -199,7 +215,7 @@ fn files_profile(command: &mut Command, palette: Theme) -> io::Result<tempfile::
     } else {
         ""
     };
-    let stylesheet = format!(
+    let mut stylesheet = format!(
         "@import url(\"resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained{variant}.css\");\n\
         @define-color theme_bg_color {};\n\
         @define-color theme_base_color {};\n\
@@ -221,6 +237,30 @@ fn files_profile(command: &mut Command, palette: Theme) -> io::Result<tempfile::
         hex(colors.raised),
         include_str!("files.css"),
     );
+    let (chrome_opacity, pane_opacity) = files_material_opacity(
+        preferences::appearance(),
+        crate::graphics::effects_status()
+            .as_ref()
+            .map(|(capability, effects)| (capability.as_str(), *effects)),
+    );
+    let window_background = if pane_opacity < 1.0 {
+        "transparent"
+    } else {
+        "@theme_bg_color"
+    };
+    // In Full, let the compositor's already-blurred background show through
+    // the large content panes, not just around the outside of the window.
+    stylesheet.push_str(&format!(
+        "\nwindow.thunar.background {{ background-color: {window_background}; }}\n\
+         window.thunar headerbar, window.thunar .titlebar,\n\
+         window.thunar headerbar:backdrop, window.thunar .titlebar:backdrop,\n\
+         window.thunar menubar, window.thunar toolbar, window.thunar statusbar,\n\
+         window.thunar treeview.view header button {{\n\
+             background-color: alpha(@theme_bg_color, {chrome_opacity});\n\
+         }}\n\
+         window.thunar .sidebar {{ background-color: alpha(@theme_bg_color, {pane_opacity}); }}\n\
+         window.thunar .view {{ background-color: alpha(@theme_base_color, {pane_opacity}); }}\n"
+    ));
     fs::write(gtk.join("gtk.css"), stylesheet)?;
     place_icons(theme.path())?;
     fs::write(
@@ -327,4 +367,44 @@ fn place_icons(profile: &Path) -> io::Result<()> {
         fs::write(root.join("index.theme"), index.to_data().as_bytes())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod files_material_tests {
+    use super::*;
+
+    #[test]
+    fn files_glass_tracks_effects_and_accessibility() {
+        let mut appearance = preferences::Appearance {
+            effects: preferences::Effects::Full,
+            ..Default::default()
+        };
+        assert_eq!(
+            files_material_opacity(appearance, Some(("available", preferences::Effects::Full))),
+            (0.32, 0.30)
+        );
+        assert_eq!(
+            files_material_opacity(
+                appearance,
+                Some(("available", preferences::Effects::Balanced))
+            ),
+            (0.72, 0.62)
+        );
+        assert_eq!(files_material_opacity(appearance, None), (1.0, 1.0));
+        assert_eq!(
+            files_material_opacity(appearance, Some(("failed", preferences::Effects::Reduced))),
+            (1.0, 1.0)
+        );
+        appearance.reduce_transparency = true;
+        assert_eq!(
+            files_material_opacity(appearance, Some(("available", preferences::Effects::Full))),
+            (1.0, 1.0)
+        );
+        appearance.reduce_transparency = false;
+        appearance.effects = preferences::Effects::Reduced;
+        assert_eq!(
+            files_material_opacity(appearance, Some(("available", preferences::Effects::Full))),
+            (1.0, 1.0)
+        );
+    }
 }

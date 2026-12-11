@@ -863,12 +863,17 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     // The compositor already tints the blurred backdrop. A second nearly
     // opaque fill here hides the material, even when the blur pass succeeds.
     let backdrop = if glass {
+        let group_tint = if appearance.effects == preferences::Effects::Full {
+            0.24
+        } else {
+            0.43
+        };
         format!(
             "window.vantage-backdrop:not(.fullscreen) {{ background: transparent; }}
              window.vantage-backdrop:not(.fullscreen) .settings-navigation,
              window.vantage-backdrop:not(.fullscreen) .boxed-list,
              window.vantage-backdrop:not(.fullscreen) .settings-group {{
-                 background: alpha({surface}, 0.43);
+                 background: alpha({surface}, {group_tint});
              }}"
         )
     } else {

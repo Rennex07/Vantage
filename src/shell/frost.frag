@@ -32,12 +32,20 @@ void main() {
     float coverage = 1.0 - smoothstep(-0.7, 0.5, edge);
     float rim = coverage - (1.0 - smoothstep(-0.7, 0.5, edge + 1.0));
     vec3 blurred = sample_blur(v_coords).rgb;
-    float luminance = dot(blurred, vec3(0.2126, 0.7152, 0.0722));
+    const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+    float luminance = dot(blurred, luminance_weights);
     vec3 material = mix(blurred, vec3(luminance), 0.55);
-    // Compress the backdrop into a readable range without flattening its
-    // highlights. Both dark and light glass preserve the backdrop's contrast.
     material = mix(vec3(0.03), vec3(0.54), material) + daylight * 0.44;
-    float transmission = mix(0.30, 0.52, full_quality);
+    float transmission = 0.30;
+    if (full_quality > 0.5) {
+        vec3 backdrop = mix(blurred, vec3(luminance), 0.10);
+        vec3 dark_glass = vec3(0.014) + backdrop * 0.90;
+        // Keep bright windows behind dark glass from washing out foreground labels.
+        dark_glass *= 0.34 / max(0.34, dot(dark_glass, luminance_weights));
+        vec3 light_glass = mix(vec3(0.64), vec3(0.98), backdrop);
+        material = mix(dark_glass, light_glass, daylight);
+        transmission = 0.84;
+    }
     vec3 color = mix(surface_color, material, transmission);
     vec3 edge_color = mix(vec3(1.0), vec3(0.28), daylight);
     float edge_strength = mix(0.10, 0.14, full_quality);
