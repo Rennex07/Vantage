@@ -138,7 +138,7 @@ pub struct Dock {
 
 impl Dock {
     pub fn new(renderer: &mut SceneRenderer) -> Result<Self, Box<dyn Error>> {
-        let shader = renderer.compile_custom_texture_shader(
+        let shader = renderer.compile_shell_texture(
             include_str!("dock.frag"),
             &[
                 UniformName::new("wallpaper_origin", UniformType::_2f),
@@ -251,7 +251,7 @@ impl Dock {
 
     pub fn draw(
         &mut self,
-        frame: &mut SceneFrame<'_>,
+        frame: &mut SceneFrame<'_, '_>,
         wallpaper: &SceneTexture,
         bounds: Rectangle<i32, Physical>,
         view: DockFrame<'_>,
@@ -422,7 +422,8 @@ impl Dock {
                 (size.w, size.h).into(),
             );
             if let Some(visible) = destination.intersection(bounds) {
-                frame.render_texture_from_to(
+                Frame::render_texture_from_to(
+                    frame,
                     icon,
                     Rectangle::from_size(icon.size().to_f64()),
                     destination,

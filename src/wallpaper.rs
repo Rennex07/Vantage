@@ -126,8 +126,8 @@ impl Wallpaper {
             contours: load(renderer, Mode::Dark)?,
             opal: load(renderer, Mode::Light)?,
             shader: renderer
-                .compile_custom_texture_shader(include_str!("wallpaper.frag"), &Grade::names())?,
-            light_shader: renderer.compile_custom_texture_shader(
+                .compile_shell_texture(include_str!("wallpaper.frag"), &Grade::names())?,
+            light_shader: renderer.compile_shell_texture(
                 include_str!("wallpaper-light.frag"),
                 &[
                     UniformName::new("palette_tint", UniformType::_3f),
@@ -313,7 +313,7 @@ impl Wallpaper {
 }
 
 pub fn draw(
-    frame: &mut SceneFrame<'_>,
+    frame: &mut SceneFrame<'_, '_>,
     texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     alpha: f32,

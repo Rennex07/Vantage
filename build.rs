@@ -66,6 +66,9 @@ fn translate(source: &str) -> String {
     )
 }
 fn main() {
+    if !cfg!(feature = "native-vulkan") {
+        return;
+    }
     println!("cargo:rerun-if-env-changed=GLSLC");
     let out = env::var_os("OUT_DIR").expect("OUT_DIR");
     let out = Path::new(&out);

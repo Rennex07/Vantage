@@ -150,14 +150,14 @@ struct Buffers {
 impl Glass {
     pub fn new(renderer: &mut SceneRenderer) -> Result<Self, SceneError> {
         Ok(Self {
-            gaussian: renderer.compile_custom_texture_shader(
+            gaussian: renderer.compile_shell_texture(
                 include_str!("gaussian.frag"),
                 &[
                     UniformName::new("direction", UniformType::_2f),
                     UniformName::new("texel", UniformType::_2f),
                 ],
             )?,
-            frost: renderer.compile_custom_texture_shader(
+            frost: renderer.compile_shell_texture(
                 include_str!("frost.frag"),
                 &[
                     UniformName::new("panel_origin", UniformType::_2f),

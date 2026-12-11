@@ -2,7 +2,7 @@ use crate::{
     frame_metrics::FrameMetrics,
     graphics::Profile,
     nested_host::{self, WinitEvent},
-    render_backend::{SceneError, SceneRenderer, SceneTexture},
+    render_backend::{SceneError, SceneRenderer, SceneTexture, is_retryable},
     session::{DrawGeometry, Scene, Server},
     shell::launch,
     wayland::State,
@@ -71,8 +71,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     vulkan.init_with_context(context)?;
     let mut renderer = SceneRenderer::new(vulkan)?;
     renderer.set_completion_export_required(false);
-    let safe = Profile::from_environment().safe("", &renderer.vulkan().info.device_name);
-    let mut scene = Scene::new(&mut renderer, false, safe)?;
+    let device = &renderer.vulkan().info.device_name;
+    let safe_graphics = Profile::from_environment().safe("", device);
+    let software_renderer = Profile::Auto.safe("", device);
+    let mut scene = Scene::new(&mut renderer, false, safe_graphics, software_renderer)?;
     let mut event_loop = EventLoop::<State>::try_new()?;
     let handle = event_loop.handle();
     let mut server = Server::new(&handle)?;
@@ -177,11 +179,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                         state.redraw = true;
                         retry = true;
                     }
-                    Err(error)
-                        if error
-                            .downcast_ref::<SceneError>()
-                            .is_some_and(SceneError::is_busy) =>
-                    {
+                    Err(error) if error.downcast_ref::<SceneError>().is_some_and(is_retryable) => {
                         state.redraw = true;
                         retry = true;
                     }

@@ -1,27 +1,49 @@
-//! Native Vulkan rendering and the original Vantage material shader interface.
+//! Shared shell shader interface for the native Vulkan and EGL/GLES builds.
+#[cfg(feature = "native-vulkan")]
 use ash::vk;
+#[cfg(feature = "native-vulkan")]
+use smithay::backend::renderer::Texture;
 use smithay::{
     backend::renderer::{
-        Frame, Texture,
+        Frame,
         gles::{Uniform, UniformName},
     },
     utils::{Buffer, Physical, Rectangle, Size},
 };
+#[cfg(feature = "native-vulkan")]
 use smithay_renderer_vulkan::custom_shader::Program;
+#[cfg(feature = "native-vulkan")]
 pub use smithay_renderer_vulkan::{
-    NativeError as SceneError, NativeFrame as SceneFrame, NativeFramebuffer as SceneTarget,
-    NativeRenderer as SceneRenderer, VulkanTexture as SceneTexture,
+    NativeError as SceneError, NativeFramebuffer as SceneTarget, NativeRenderer as SceneRenderer,
+    VulkanTexture as SceneTexture,
 };
+#[cfg(feature = "native-vulkan")]
 use std::{collections::HashMap, sync::Arc};
+#[cfg(not(feature = "native-vulkan"))]
+mod gles;
+#[cfg(not(feature = "native-vulkan"))]
+pub use gles::renderer_name;
+#[cfg(not(feature = "native-vulkan"))]
+pub use gles::{
+    PixelProgram, SceneError, SceneRenderer, SceneTarget, SceneTexture, TextureProgram,
+};
+
+#[cfg(feature = "native-vulkan")]
+pub type SceneFrame<'frame, 'buffer> = smithay_renderer_vulkan::NativeFrame<'frame>;
+#[cfg(not(feature = "native-vulkan"))]
+pub type SceneFrame<'frame, 'buffer> = smithay::backend::renderer::gles::GlesFrame<'frame, 'buffer>;
+#[cfg(feature = "native-vulkan")]
 pub type TextureProgram = Arc<Program>;
+#[cfg(feature = "native-vulkan")]
 pub type PixelProgram = Arc<Program>;
 
-pub struct ShaderParameters<'a, 'uniform> {
-    pub program: &'a Arc<Program>,
+pub struct ShaderParameters<'a, 'uniform, Program = TextureProgram> {
+    pub program: &'a Program,
     pub alpha: f32,
     pub uniforms: &'a [Uniform<'uniform>],
 }
 
+#[cfg(feature = "native-vulkan")]
 fn artifacts(source: &str) -> Result<(&'static str, &'static [u8]), SceneError> {
     macro_rules! shader {
         ($file:literal, $name:literal) => {
@@ -42,19 +64,20 @@ fn artifacts(source: &str) -> Result<(&'static str, &'static [u8]), SceneError> 
     Err(SceneError::Other("unknown built-in shell shader".into()))
 }
 pub trait RendererShaderExt {
-    fn compile_custom_texture_shader(
+    fn compile_shell_texture(
         &mut self,
         source: &str,
         uniforms: &[UniformName<'_>],
     ) -> Result<TextureProgram, SceneError>;
-    fn compile_custom_pixel_shader(
+    fn compile_shell_pixel(
         &mut self,
         source: &str,
         uniforms: &[UniformName<'_>],
     ) -> Result<PixelProgram, SceneError>;
 }
+#[cfg(feature = "native-vulkan")]
 impl RendererShaderExt for SceneRenderer {
-    fn compile_custom_texture_shader(
+    fn compile_shell_texture(
         &mut self,
         source: &str,
         _: &[UniformName<'_>],
@@ -75,12 +98,12 @@ impl RendererShaderExt for SceneRenderer {
         }
         Ok(program)
     }
-    fn compile_custom_pixel_shader(
+    fn compile_shell_pixel(
         &mut self,
         source: &str,
         uniforms: &[UniformName<'_>],
     ) -> Result<PixelProgram, SceneError> {
-        self.compile_custom_texture_shader(source, uniforms)
+        self.compile_shell_texture(source, uniforms)
     }
 }
 pub trait FrameShaderExt {
@@ -98,9 +121,10 @@ pub trait FrameShaderExt {
         dst: Rectangle<i32, Physical>,
         size: Size<i32, Buffer>,
         damage: Option<&[Rectangle<i32, Physical>]>,
-        shader: ShaderParameters<'_, '_>,
+        shader: ShaderParameters<'_, '_, PixelProgram>,
     ) -> Result<(), SceneError>;
 }
+#[cfg(feature = "native-vulkan")]
 fn normalized(src: Rectangle<f64, Buffer>, size: Size<i32, Buffer>) -> Rectangle<f64, Buffer> {
     let (w, h) = (f64::from(size.w), f64::from(size.h));
     Rectangle::new(
@@ -108,7 +132,8 @@ fn normalized(src: Rectangle<f64, Buffer>, size: Size<i32, Buffer>) -> Rectangle
         (src.size.w / w, src.size.h / h).into(),
     )
 }
-impl FrameShaderExt for SceneFrame<'_> {
+#[cfg(feature = "native-vulkan")]
+impl FrameShaderExt for SceneFrame<'_, '_> {
     fn render_shell_texture(
         &mut self,
         texture: &SceneTexture,
@@ -138,7 +163,7 @@ impl FrameShaderExt for SceneFrame<'_> {
         dst: Rectangle<i32, Physical>,
         size: Size<i32, Buffer>,
         damage: Option<&[Rectangle<i32, Physical>]>,
-        shader: ShaderParameters<'_, '_>,
+        shader: ShaderParameters<'_, '_, PixelProgram>,
     ) -> Result<(), SceneError> {
         if size.is_empty() {
             return Ok(());
@@ -157,13 +182,48 @@ impl FrameShaderExt for SceneFrame<'_> {
         )
     }
 }
-pub fn finish_offscreen(frame: SceneFrame<'_>) -> Result<(), SceneError> {
-    frame
-        .finish()?
+pub fn finish_offscreen(frame: SceneFrame<'_, '_>) -> Result<(), SceneError> {
+    let completion = frame.finish()?;
+    #[cfg(feature = "native-vulkan")]
+    completion
         .wait()
-        .map_err(|e| SceneError::Other(e.to_string()))
+        .map_err(|error| SceneError::Other(error.to_string()))?;
+    #[cfg(not(feature = "native-vulkan"))]
+    drop(completion);
+    Ok(())
 }
-#[cfg(test)]
+
+pub fn is_retryable(error: &SceneError) -> bool {
+    #[cfg(feature = "native-vulkan")]
+    {
+        error.is_busy()
+    }
+    #[cfg(not(feature = "native-vulkan"))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+pub fn render_device_id(renderer: &SceneRenderer) -> Option<libc::dev_t> {
+    #[cfg(feature = "native-vulkan")]
+    {
+        renderer
+            .vulkan()
+            .ctx
+            .as_ref()?
+            .drm_render_device_id()
+            .ok()?
+    }
+    #[cfg(not(feature = "native-vulkan"))]
+    smithay::backend::egl::EGLDevice::device_for_display(renderer.egl_context().display())
+        .and_then(|device| device.try_get_render_node())
+        .ok()
+        .flatten()
+        .map(|node| node.dev_id())
+}
+
+#[cfg(all(test, feature = "native-vulkan"))]
 mod tests {
     use super::*;
     #[test]

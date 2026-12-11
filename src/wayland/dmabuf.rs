@@ -1,4 +1,4 @@
-use crate::render_backend::SceneRenderer;
+use crate::render_backend::{SceneRenderer, render_device_id};
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
     delegate_dmabuf,
@@ -29,16 +29,11 @@ impl State {
         if formats.iter().next().is_none() {
             return;
         }
-        let feedback = renderer
-            .vulkan()
-            .ctx
-            .as_ref()
-            .and_then(|context| context.drm_render_device_id().ok().flatten())
-            .and_then(|device| {
-                DmabufFeedbackBuilder::new(device, formats.iter().copied())
-                    .build()
-                    .ok()
-            });
+        let feedback = render_device_id(renderer).and_then(|device| {
+            DmabufFeedbackBuilder::new(device, formats.iter().copied())
+                .build()
+                .ok()
+        });
         if let Some(feedback) = feedback {
             self.dmabuf
                 .state

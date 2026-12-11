@@ -39,6 +39,51 @@ impl Profile {
     }
 }
 
+pub fn drm_driver(path: &std::path::Path) -> Option<String> {
+    let card = path.file_name()?;
+    let driver = std::fs::read_link(
+        std::path::Path::new("/sys/class/drm")
+            .join(card)
+            .join("device/driver"),
+    )
+    .ok()?;
+    Some(driver.file_name()?.to_str()?.to_owned())
+}
+
+pub fn virtual_display_driver(driver: &str) -> bool {
+    matches!(driver, "vmwgfx" | "vboxvideo")
+}
+
+#[cfg(feature = "native-vulkan")]
+pub fn exec_virtual_gpu_backend(argument: &str) -> std::io::Result<()> {
+    use smithay::backend::udev::primary_gpu;
+    use std::{io::ErrorKind, os::unix::process::CommandExt, process::Command};
+
+    let seat = std::env::var("XDG_SEAT").unwrap_or_else(|_| "seat0".into());
+    let use_gles = match std::env::var("VANTAGE_RENDERER").as_deref() {
+        Ok("vulkan") => return Ok(()),
+        Ok("gles") => true,
+        _ => primary_gpu(&seat)
+            .ok()
+            .flatten()
+            .as_deref()
+            .and_then(drm_driver)
+            .as_deref()
+            .is_some_and(|driver| driver == "vmwgfx"),
+    };
+    if use_gles {
+        let helper = std::env::current_exe()?.with_file_name("vantage-gles");
+        let error = Command::new(helper).arg(argument).exec();
+        if error.kind() != ErrorKind::NotFound
+            || std::env::var("VANTAGE_RENDERER").as_deref() == Ok("gles")
+        {
+            return Err(error);
+        }
+        eprintln!("Vantage GLES executable is missing; starting Vulkan");
+    }
+    Ok(())
+}
+
 /// Work around GTK4 rendering defects on VMware-compatible virtual graphics
 /// without disabling the compositor's independent Vulkan acceleration.
 pub fn configure_client(command: &mut std::process::Command) {

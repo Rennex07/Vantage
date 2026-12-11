@@ -5,7 +5,12 @@ mod frame_metrics;
 mod graphics;
 mod lock_auth;
 mod native;
+#[cfg(feature = "native-vulkan")]
 mod nested;
+#[cfg(not(feature = "native-vulkan"))]
+#[path = "nested_gles.rs"]
+mod nested;
+#[cfg(feature = "native-vulkan")]
 mod nested_host;
 mod notification_bus;
 mod notifications;
@@ -18,6 +23,17 @@ mod wallpaper;
 mod wayland;
 
 use vantage::{palette, preferences};
+
+fn run_compositor(
+    argument: &str,
+    run: fn() -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "native-vulkan")]
+    graphics::exec_virtual_gpu_backend(argument)?;
+    #[cfg(not(feature = "native-vulkan"))]
+    let _ = argument;
+    run()
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args_os().skip(1);
@@ -59,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Usage: vantage [--nested | --tty]".into());
     }
     match backend.as_deref().and_then(std::ffi::OsStr::to_str) {
-        Some("--tty") => native::run(),
+        Some("--tty") => run_compositor("--tty", native::run),
         Some("--authenticate-lock") => std::process::exit(lock_auth::run_helper()),
         Some("--console") => std::process::exit(i32::from(console::run(false).get())),
         Some("--files") => {
@@ -89,8 +105,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--sound") => {
             std::process::exit(i32::from(desktop::run_settings(Some("sound")).get()))
         }
-        Some("--nested") => nested::run(),
-        None if backend.is_none() => nested::run(),
+        Some("--nested") => run_compositor("--nested", nested::run),
+        None if backend.is_none() => run_compositor("--nested", nested::run),
         Some("--help" | "-h") => {
             println!("Usage: vantage [--nested | --tty]");
             Ok(())

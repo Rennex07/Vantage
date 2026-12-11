@@ -28,6 +28,7 @@ runuser -u builder -- bash -c '
     export PATH="$HOME/.cargo/bin:$PATH"
     rustc -V
     xvfb-run -a env NO_AT_BRIDGE=1 python3 -B installer/test-greeter.py
+    cargo test --release --locked --no-default-features --bin vantage
     cargo test --release --locked
     sh installer/build-package.sh /work/packages
 '
@@ -77,6 +78,7 @@ find /work/iso-check/live -name '*.squashfs' -print | grep -q .
 squash=$(find /work/iso-check/live -name '*.squashfs' -print -quit)
 unsquashfs -ll "$squash" > /output/live-files.log
 grep -Eq '/usr/bin/vantage$' /output/live-files.log
+grep -Eq '/usr/bin/vantage-gles$' /output/live-files.log
 grep -Eq '/usr/bin/vantage-console$' /output/live-files.log
 grep -Eq '/usr/share/wayland-sessions/vantage.desktop$' /output/live-files.log
 grep -Eq '/usr/share/applications/org.vantage.Notes.desktop$' /output/live-files.log

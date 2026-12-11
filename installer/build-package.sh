@@ -11,13 +11,15 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 mkdir -p "$1"
 out=$(CDPATH= cd -- "$1" && pwd)
 cd "$repo"
-cargo build --release --locked --bins
 version="0.1.0~experimental+git$(git rev-parse --short=12 HEAD)"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 pkg="$tmp/package"
 target=${CARGO_TARGET_DIR:-target}
+cargo build --release --locked --no-default-features --bin vantage
+install -Dm755 "$target/release/vantage" "$pkg/usr/bin/vantage-gles"
+cargo build --release --locked --bins
 install -Dm755 "$target/release/vantage" "$pkg/usr/bin/vantage"
 install -Dm755 "$target/release/vantage-console" "$pkg/usr/bin/vantage-console"
 install -Dm644 session/org.vantage.Notes.desktop "$pkg/usr/share/applications/org.vantage.Notes.desktop"
@@ -44,7 +46,7 @@ Architecture: amd64
 Description: Vantage Wayland desktop
 CONTROL
 # Resolve actual ELF library dependencies on the target distribution.
-deps=$(cd "$tmp" && dpkg-shlibdeps -O -e"$pkg/usr/bin/vantage" -e"$pkg/usr/bin/vantage-console")
+deps=$(cd "$tmp" && dpkg-shlibdeps -O -e"$pkg/usr/bin/vantage" -e"$pkg/usr/bin/vantage-gles" -e"$pkg/usr/bin/vantage-console")
 case "$deps" in shlibs:Depends=*) deps=${deps#shlibs:Depends=};; *) echo "Unexpected dependency output" >&2; exit 1;; esac
 [ -n "$deps" ] || { echo "Empty ELF dependency list" >&2; exit 1; }
 cat > "$pkg/DEBIAN/control" <<CONTROL

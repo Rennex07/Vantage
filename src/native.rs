@@ -1,9 +1,29 @@
-use crate::render_backend::{SceneRenderer, SceneTexture};
+use crate::render_backend::SceneRenderer;
+#[cfg(feature = "native-vulkan")]
+use crate::render_backend::SceneTexture;
+#[cfg(not(feature = "native-vulkan"))]
+use smithay::backend::egl::{EGLContext, EGLDisplay};
+#[cfg(feature = "native-vulkan")]
+use smithay::{
+    backend::{
+        allocator::{
+            Buffer, Modifier,
+            dmabuf::{Dmabuf, DmabufSyncFlags},
+        },
+        renderer::{ExportMem, Offscreen, Texture},
+    },
+    reexports::rustix::{
+        fs::{SeekFrom, seek},
+        mm::{MapFlags, ProtFlags, mmap, munmap},
+    },
+    utils::Rectangle,
+};
+#[cfg(feature = "native-vulkan")]
+use std::os::fd::AsFd;
 use std::{
     cmp::Reverse,
     error::Error,
     io,
-    os::fd::AsFd,
     os::unix::net::UnixStream,
     path::Path,
     process::Command,
@@ -17,15 +37,14 @@ use signal_hook::{
 use smithay::{
     backend::{
         allocator::{
-            Buffer, Format, Fourcc, Modifier,
-            dmabuf::{Dmabuf, DmabufSyncFlags},
+            Format, Fourcc,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmEventTime, GbmBufferedSurface,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{Bind, ExportMem, Offscreen, Texture},
+        renderer::Bind,
         session::{
             Event as SessionEvent, Session,
             libseat::{LibSeatSession, LibSeatSessionNotifier},
@@ -41,12 +60,9 @@ use smithay::{
         },
         drm::control::{Device, Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::{Device as InputDevice, Libinput},
-        rustix::{
-            fs::{OFlags, SeekFrom, seek},
-            mm::{MapFlags, ProtFlags, mmap, munmap},
-        },
+        rustix::fs::OFlags,
     },
-    utils::{DeviceFd, Rectangle},
+    utils::DeviceFd,
 };
 
 use crate::{
@@ -223,6 +239,7 @@ pub fn run() -> Result<()> {
         x11,
         error: None,
     };
+    #[cfg(feature = "native-vulkan")]
     native.kms.renderer.install_completion_wakeup(&handle)?;
     native.publish_display("Choose a supported display mode.");
     let mut first_run =
@@ -347,6 +364,7 @@ pub fn run() -> Result<()> {
             return Err(error);
         }
         server.dispatch(&mut native.state)?;
+        #[cfg(feature = "native-vulkan")]
         native.kms.renderer.poll_preparation()?;
         native
             .state
@@ -384,6 +402,7 @@ pub fn run() -> Result<()> {
                         .publish(native.kms.scene.effects_status(), native.state.appearance);
                 }
 
+                #[cfg(feature = "native-vulkan")]
                 Err(error)
                     if error
                         .downcast_ref::<smithay_renderer_vulkan::NativeError>()
@@ -659,14 +678,17 @@ struct Kms {
     dimensions: (i32, i32),
     renderer_name: String,
     virtual_display: bool,
+    #[cfg(feature = "native-vulkan")]
     copy_scanout: Option<CopyScanout>,
 }
 
+#[cfg(feature = "native-vulkan")]
 #[derive(Default)]
 struct CopyScanout {
     texture: Option<SceneTexture>,
 }
 
+#[cfg(feature = "native-vulkan")]
 impl CopyScanout {
     fn write_frame(
         drm: &DrmDeviceFd,
@@ -746,18 +768,9 @@ impl Kms {
         let (mut drm, events) = DrmDevice::new(fd.clone(), false)?;
         let gbm = GbmDevice::new(fd)?;
 
-        let driver = path
-            .file_name()
-            .and_then(|card| {
-                std::fs::read_link(Path::new("/sys/class/drm").join(card).join("device/driver"))
-                    .ok()
-            })
-            .and_then(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| "unknown".into());
-        let virtual_display = driver == "vmwgfx" || driver == "vboxvideo";
+        let driver = crate::graphics::drm_driver(path).unwrap_or_else(|| "unknown".into());
+        let virtual_display = crate::graphics::virtual_display_driver(&driver);
+        #[cfg(feature = "native-vulkan")]
         let (mut renderer, renderer_name, copy_scanout) = {
             use smithay::backend::drm::DrmNode;
             use smithay_renderer_vulkan::VulkanRenderer;
@@ -782,14 +795,31 @@ impl Kms {
             }
             (renderer, name, copy_scanout.then(CopyScanout::default))
         };
+        #[cfg(not(feature = "native-vulkan"))]
+        let (mut renderer, renderer_name) = {
+            // The EGL display retains the GBM device. This thread owns its GL context.
+            let display = unsafe { EGLDisplay::new(gbm.clone())? };
+            let context = EGLContext::new(&display)?;
+            let mut renderer = unsafe { SceneRenderer::new(context)? };
+            let name = crate::render_backend::renderer_name(&mut renderer)?;
+            (renderer, format!("GLES: {name}"))
+        };
         let profile = Profile::from_environment();
         let safe_graphics = profile.safe(&driver, &renderer_name);
-        let scene = Scene::new(&mut renderer, true, safe_graphics)?;
+        let software_renderer = Profile::Auto.safe("", &renderer_name);
+        let scene = Scene::new(&mut renderer, true, safe_graphics, software_renderer)?;
 
         let colors = [Fourcc::Xrgb8888, Fourcc::Argb8888];
+        #[cfg(feature = "native-vulkan")]
+        let copying = copy_scanout.is_some();
+        #[cfg(not(feature = "native-vulkan"))]
+        let copying = false;
         let mut gbm_flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
-        let formats: Vec<Format> = if copy_scanout.is_some() {
+        if copying {
             gbm_flags |= GbmBufferFlags::LINEAR;
+        }
+        #[cfg(feature = "native-vulkan")]
+        let formats: Vec<Format> = if copying {
             colors
                 .into_iter()
                 .map(|code| Format {
@@ -804,6 +834,14 @@ impl Kms {
                 .copied()
                 .collect()
         };
+        #[cfg(not(feature = "native-vulkan"))]
+        let formats: Vec<Format> = renderer
+            .egl_context()
+            .display()
+            .dmabuf_render_formats()
+            .iter()
+            .copied()
+            .collect();
         let mut failure = None;
         for (connector, crtc, mode) in connected_outputs(&drm, requested_size)? {
             let surface = match drm.create_surface(crtc, mode, &[connector.handle()]) {
@@ -853,6 +891,7 @@ impl Kms {
                             dimensions,
                             renderer_name,
                             virtual_display,
+                            #[cfg(feature = "native-vulkan")]
                             copy_scanout,
                         },
                         events,
@@ -884,14 +923,21 @@ impl Kms {
         let start = metrics.start();
         let (mut buffer, age) = self.scanout.next_buffer()?;
 
+        #[cfg(feature = "native-vulkan")]
         let copying = self.copy_scanout.is_some();
-        let format = if copying {
-            Fourcc::Argb8888
-        } else {
-            buffer.format().code
+        #[cfg(not(feature = "native-vulkan"))]
+        let copying = false;
+        #[cfg(feature = "native-vulkan")]
+        let format = {
+            let format = if copying {
+                Fourcc::Argb8888
+            } else {
+                buffer.format().code
+            };
+            self.renderer.prepare_output_format(format)?;
+            self.renderer.begin_scene();
+            format
         };
-        self.renderer.prepare_output_format(format)?;
-        self.renderer.begin_scene();
         let draw_start = metrics.start();
         let size = Mode::from(self.mode).size;
         let shell_scale = if self.virtual_display {
@@ -899,6 +945,7 @@ impl Kms {
         } else {
             (f64::from(size.h) / 1080.0).clamp(1.0, 2.0)
         };
+        #[cfg(feature = "native-vulkan")]
         let mut target = if let Some(copy) = &mut self.copy_scanout {
             let texture_size = (size.w, size.h).into();
             if copy
@@ -912,6 +959,8 @@ impl Kms {
         } else {
             self.renderer.bind(&mut buffer)?
         };
+        #[cfg(not(feature = "native-vulkan"))]
+        let mut target = self.renderer.bind(&mut buffer)?;
         let sync = self.scene.draw_native(
             state,
             &mut self.renderer,
@@ -925,6 +974,7 @@ impl Kms {
             },
         )?;
         drop(target);
+        #[cfg(feature = "native-vulkan")]
         if self.renderer.scene_was_deferred() {
             return Err(smithay_renderer_vulkan::NativeError::Busy(
                 smithay_renderer_vulkan::native::NativeBusy::ProducerFence,
@@ -932,6 +982,7 @@ impl Kms {
             .into());
         }
         let submit_start = metrics.start();
+        #[cfg(feature = "native-vulkan")]
         let sync = if let Some(copy) = &self.copy_scanout {
             sync.wait()?;
             CopyScanout::write_frame(
@@ -944,6 +995,8 @@ impl Kms {
         } else {
             Some(sync)
         };
+        #[cfg(not(feature = "native-vulkan"))]
+        let sync = Some(sync);
         self.scanout.queue_buffer(sync, None, ())?;
         metrics.submitted(start, draw_start, submit_start);
         Ok(())

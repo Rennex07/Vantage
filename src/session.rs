@@ -1,6 +1,6 @@
 use crate::render_backend::{
     FrameShaderExt, PixelProgram, RendererShaderExt, SceneError, SceneFrame, SceneRenderer,
-    SceneTarget, SceneTexture, ShaderParameters,
+    SceneTarget, SceneTexture, ShaderParameters, is_retryable,
 };
 use std::{
     error::Error,
@@ -324,9 +324,9 @@ impl Scene {
         renderer: &mut SceneRenderer,
         draw_cursor: bool,
         safe_graphics: bool,
+        software_renderer: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        let live_wallpaper_available = !safe_graphics
-            && !crate::graphics::Profile::Auto.safe("", &renderer.vulkan().info.device_name);
+        let live_wallpaper_available = !safe_graphics && !software_renderer;
         Ok(Self {
             wallpaper: Wallpaper::new(renderer)?,
             wallpaper_choices: Default::default(),
@@ -351,7 +351,7 @@ impl Scene {
             lockscreen: LockScreen::default(),
             started: Instant::now(),
             cursor: draw_cursor.then(|| load_cursor(renderer)).transpose()?,
-            launch_card: renderer.compile_custom_pixel_shader(
+            launch_card: renderer.compile_shell_pixel(
                 include_str!("shell/launch.frag"),
                 &[
                     UniformName::new("accent", UniformType::_3f),
@@ -517,10 +517,7 @@ impl Scene {
                 })
             }
             Err(error) => {
-                if error
-                    .downcast_ref::<SceneError>()
-                    .is_some_and(SceneError::is_busy)
-                {
+                if error.downcast_ref::<SceneError>().is_some_and(is_retryable) {
                     self.invalidate_window_snapshots();
                     return;
                 }
@@ -666,7 +663,7 @@ impl Scene {
                     self.live_wallpaper_at = Some(now);
                     wallpaper = texture;
                 }
-                Err(error) if error.is_busy() => return Err(error.into()),
+                Err(error) if is_retryable(&error) => return Err(error.into()),
                 Err(error) => {
                     self.live_wallpaper_available = false;
                     eprintln!("Using the still Contours wallpaper after animation failed: {error}");
@@ -718,7 +715,7 @@ impl Scene {
                     self.wallpaper.animating(now),
                 ) {
                     Ok(texture) => Some(texture),
-                    Err(error) if error.is_busy() => return Err(error.into()),
+                    Err(error) if is_retryable(&error) => return Err(error.into()),
                     Err(error) => {
                         self.lock_blur_failed = true;
                         eprintln!("Using a solid lock prompt after backdrop blur failed: {error}");
@@ -1069,7 +1066,7 @@ impl Scene {
                 },
             ) {
                 Ok(texture) => Some(texture),
-                Err(error) if error.is_busy() => return Err(error.into()),
+                Err(error) if is_retryable(&error) => return Err(error.into()),
                 Err(error) => {
                     eprintln!("Could not render frosted surfaces: {error}");
                     self.glass_failed = true;
@@ -1602,7 +1599,7 @@ fn lock_clock_bounds(
 }
 
 pub(crate) fn dim_wallpaper(
-    frame: &mut SceneFrame<'_>,
+    frame: &mut SceneFrame<'_, '_>,
     bounds: Rectangle<i32, Physical>,
     strength: f32,
     theme: crate::palette::Theme,
@@ -1642,7 +1639,7 @@ fn overview_label(
 }
 
 fn draw_texture(
-    frame: &mut SceneFrame<'_>,
+    frame: &mut SceneFrame<'_, '_>,
     texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
@@ -1651,7 +1648,7 @@ fn draw_texture(
 }
 
 fn draw_texture_with_opacity(
-    frame: &mut SceneFrame<'_>,
+    frame: &mut SceneFrame<'_, '_>,
     texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
@@ -1673,7 +1670,7 @@ fn draw_texture_with_opacity(
 }
 
 fn draw_launch_card(
-    frame: &mut SceneFrame<'_>,
+    frame: &mut SceneFrame<'_, '_>,
     program: &PixelProgram,
     bounds: Rectangle<i32, Physical>,
     colors: crate::palette::Palette,

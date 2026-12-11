@@ -152,13 +152,17 @@ Changes to this setting take effect at the next session start.
 
 The dock and top controls scale up on tall,
 high-resolution outputs. On startup it
-reports the DRM device, output, GLES renderer, logical CPUs available
-to the process, and Wayland socket. Hardware rendering depends on the
-installed driver and graphics device. A renderer line containing `llvmpipe`
-indicates software rendering. If the display's GPU has no usable Vulkan
-device, Vantage renders with another Vulkan device, usually `llvmpipe`, and
-copies each frame to the display. This keeps the desktop usable on unsupported
-GPUs but is slower than hardware rendering.
+reports the DRM device, output, renderer, logical CPUs available to the
+process, and Wayland socket. The Debian package selects EGL/GLES for a
+primary display using the `vmwgfx` driver, including VirtualBox VMSVGA. With VMSVGA 3D
+acceleration enabled, the renderer should report `GLES: SVGA3D` and use the
+host GPU for the desktop and glass shaders. Set `VANTAGE_RENDERER=vulkan`
+or `VANTAGE_RENDERER=gles` to select either packaged renderer explicitly.
+
+A renderer line containing `llvmpipe` indicates software rendering. When
+the Vulkan renderer cannot use the display's GPU, it picks another Vulkan
+device and copies frames to the display. For a standalone GLES source build,
+run `cargo build --release --locked --no-default-features --bins`.
 
 Native mode selects solid shell material on known software renderers by
 default. Accelerated SVGA3D retains compositor GLES frost. On systems with
