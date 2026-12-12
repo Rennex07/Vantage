@@ -9,74 +9,80 @@ pub fn idle_due(last: Instant, now: Instant, minutes: u64) -> bool {
         && now.saturating_duration_since(last) >= Duration::from_secs(minutes.saturating_mul(60))
 }
 
-pub fn hardware_summary() -> String {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Battery {
+    pub capacity: Option<u8>,
+    pub status: String,
+    pub health: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PowerStatus {
+    pub batteries: Vec<Battery>,
+    /// Whether an AC adapter is connected, when the system reports one.
+    pub plugged_in: Option<bool>,
+}
+
+pub fn power_status() -> PowerStatus {
+    power_status_in(Path::new("/sys/class/power_supply"))
+}
+
+fn power_status_in(root: &Path) -> PowerStatus {
     fn read(path: &Path, key: &str) -> Option<String> {
         let value = fs::read_to_string(path.join(key)).ok()?.trim().to_owned();
         (!value.is_empty()).then_some(value)
     }
-    let mut lines = Vec::new();
-    for entry in fs::read_dir("/sys/class/power_supply")
+    let mut entries: Vec<_> = fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
-    {
-        let path = entry.path();
-        let kind = read(&path, "type").unwrap_or_default();
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+    let mut status = PowerStatus::default();
+    for path in entries {
+        // Peripheral batteries, such as a wireless mouse, report a device scope.
         if read(&path, "scope").as_deref() == Some("Device") {
             continue;
         }
-        if kind == "Battery" {
-            let capacity = read(&path, "capacity")
-                .and_then(|s| s.parse::<u8>().ok())
-                .filter(|n| *n <= 100);
-            let status = read(&path, "status").unwrap_or_else(|| "Unknown status".into());
-            lines.push(format!(
-                "Battery: {} ({status})",
-                capacity.map_or_else(|| "Unknown charge".into(), |n| format!("{n}%"))
-            ));
-            if let Some(health) = read(&path, "health") {
-                lines.push(format!("Battery health status: {health}"));
-            }
+        if read(&path, "type").as_deref() == Some("Battery") {
+            status.batteries.push(Battery {
+                capacity: read(&path, "capacity")
+                    .and_then(|value| value.parse::<u8>().ok())
+                    .filter(|value| *value <= 100),
+                status: read(&path, "status").unwrap_or_default(),
+                health: read(&path, "health"),
+            });
         } else if let Some(online) = read(&path, "online") {
-            lines.push(format!(
-                "{kind} power: {}",
-                if online == "1" {
-                    "Connected"
-                } else {
-                    "Not connected"
-                }
-            ));
+            status.plugged_in = Some(status.plugged_in.unwrap_or(false) || online == "1");
         }
     }
-    if lines.is_empty() {
-        lines.push("No system battery or power supply reported.".into());
+    status
+}
+
+/// Plain-language battery state, such as "72% · Charging".
+pub fn battery_text(battery: &Battery, plugged_in: Option<bool>) -> String {
+    let state = match battery.status.as_str() {
+        "Charging" => "Charging",
+        "Discharging" => "On battery",
+        "Full" => "Fully charged",
+        "Not charging" => "Plugged in, not charging",
+        _ if plugged_in == Some(true) => "Plugged in",
+        _ if plugged_in == Some(false) => "On battery",
+        _ => "",
+    };
+    match (battery.capacity, state.is_empty()) {
+        (Some(level), false) => format!("{level}% · {state}"),
+        (Some(level), true) => format!("{level}%"),
+        (None, false) => state.to_owned(),
+        (None, true) => "Charge level unknown".to_owned(),
     }
-    let mut backlights = 0;
-    for entry in fs::read_dir("/sys/class/backlight")
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let path = entry.path();
-        let current = read(&path, "actual_brightness")
-            .or_else(|| read(&path, "brightness"))
-            .and_then(|s| s.parse::<u64>().ok());
-        let max = read(&path, "max_brightness")
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|n| *n > 0);
-        if let (Some(current), Some(max)) = (current, max) {
-            backlights += 1;
-            lines.push(format!(
-                "Backlight {}: {:.0}%",
-                entry.file_name().to_string_lossy(),
-                (current.min(max) as f64 / max as f64) * 100.0
-            ));
-        }
-    }
-    if backlights == 0 {
-        lines.push("No hardware backlight exposed by Linux.".into());
-    }
-    lines.join("\n")
+}
+
+/// A battery condition worth mentioning; healthy or unknown batteries return `None`.
+pub fn battery_warning(battery: &Battery) -> Option<String> {
+    let health = battery.health.as_deref()?;
+    (!matches!(health, "Good" | "Unknown")).then(|| format!("Battery condition: {health}"))
 }
 
 #[cfg(test)]
@@ -93,5 +99,78 @@ mod tests {
             now + Duration::from_secs(60),
             1
         ));
+    }
+
+    #[test]
+    fn battery_text_reads_naturally() {
+        let battery = |capacity, status: &str| Battery {
+            capacity,
+            status: status.into(),
+            health: None,
+        };
+        assert_eq!(
+            battery_text(&battery(Some(72), "Charging"), Some(true)),
+            "72% · Charging"
+        );
+        assert_eq!(
+            battery_text(&battery(Some(45), "Discharging"), None),
+            "45% · On battery"
+        );
+        assert_eq!(
+            battery_text(&battery(Some(100), "Full"), Some(true)),
+            "100% · Fully charged"
+        );
+        assert_eq!(
+            battery_text(&battery(Some(80), "Unknown"), Some(true)),
+            "80% · Plugged in"
+        );
+        assert_eq!(
+            battery_text(&battery(None, ""), None),
+            "Charge level unknown"
+        );
+        let worn = Battery {
+            health: Some("Dead".into()),
+            ..battery(Some(5), "Discharging")
+        };
+        assert_eq!(
+            battery_warning(&worn).as_deref(),
+            Some("Battery condition: Dead")
+        );
+        assert_eq!(battery_warning(&battery(Some(5), "Full")), None);
+    }
+
+    #[test]
+    fn power_status_ignores_device_batteries() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let write = |name: &str, entries: &[(&str, &str)]| -> std::io::Result<()> {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir)?;
+            for (key, value) in entries {
+                fs::write(dir.join(key), format!("{value}\n"))?;
+            }
+            Ok(())
+        };
+        write("AC", &[("type", "Mains"), ("online", "1")])?;
+        write(
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("capacity", "64"),
+                ("status", "Charging"),
+            ],
+        )?;
+        write(
+            "hidpp_battery_0",
+            &[("type", "Battery"), ("scope", "Device"), ("capacity", "20")],
+        )?;
+        let status = power_status_in(root.path());
+        assert_eq!(status.plugged_in, Some(true));
+        assert_eq!(status.batteries.len(), 1);
+        assert_eq!(status.batteries[0].capacity, Some(64));
+        assert_eq!(
+            power_status_in(&root.path().join("missing")),
+            PowerStatus::default()
+        );
+        Ok(())
     }
 }

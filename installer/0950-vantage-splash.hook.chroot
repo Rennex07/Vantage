@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+
+# Keep image defaults separate from the desktop package and from GRUB's scripts.
+sh /usr/share/vantage/plymouth/install.sh

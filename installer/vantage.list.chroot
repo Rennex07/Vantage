@@ -4,3 +4,5 @@ systemd-timesyncd
 sudo
 network-manager
 firmware-linux-free
+plymouth
+plymouth-themes

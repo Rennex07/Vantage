@@ -21,7 +21,7 @@ cd -- "$2"
 lb config --mode debian --distribution trixie --architectures amd64 \
     --binary-images iso-hybrid --archive-areas "main non-free-firmware" \
     --debian-installer live --debian-installer-gui true \
-    --bootappend-live "boot=live components" \
+    --bootappend-live "boot=live components splash" \
     --iso-application "$application" --iso-volume "$volume"
 mkdir -p config/packages.chroot config/package-lists \
     config/includes.chroot/etc/lightdm/lightdm.conf.d \
@@ -39,8 +39,18 @@ cp -- "$repo/50-vantage.conf" config/includes.chroot/etc/lightdm/lightdm.conf.d/
 install -D -m 644 "$repo/vantage-greeter.conf" config/includes.chroot/etc/lightdm/lightdm-gtk-greeter.conf
 cp -- "$repo/0900-enable-timesync.hook.chroot" config/hooks/live/
 chmod 755 config/hooks/live/0900-enable-timesync.hook.chroot
+install -m 755 "$repo/0950-vantage-splash.hook.chroot" config/hooks/live/
+install -D -m 644 "$repo/60-vantage-splash.cfg" config/includes.chroot/etc/default/grub.d/60-vantage-splash.cfg
+splash="$repo/../session/plymouth"
+install -D -m 755 "$splash/install.sh" config/includes.chroot/usr/share/vantage/plymouth/install.sh
+install -D -m 755 "$splash/boot-clock.sh" config/includes.chroot/usr/share/vantage/plymouth/boot-clock.sh
+install -D -m 755 "$splash/zz-vantage-plymouth" config/includes.chroot/usr/share/vantage/plymouth/zz-vantage-plymouth
+for asset in vantage.plymouth wordmark.png; do
+    install -D -m 644 "$splash/vantage/$asset" "config/includes.chroot/usr/share/vantage/plymouth/vantage/$asset"
+done
+install -D -m 644 "$repo/../assets/contours.png" config/includes.chroot/usr/share/vantage/plymouth/vantage/background-tile.png
 install -m 755 "$repo/1000-vantage-installer.hook.binary" config/hooks/live/
 cp -- "$repo/localechooser-country.inc" "$repo/location.templates" "$repo/installer-path.sh" \
-    "$repo/installer-time-zone.sh" "$repo/vantage-banner.png" \
+    "$repo/installer-time-zone.sh" "$repo/59vantage-apt-sources" "$repo/vantage-banner.png" \
     "$repo/vantage-banner-dark.png" config/installer-assets/
 echo "Prepared live-build configuration. Build only inside a disposable Debian 13 build VM."

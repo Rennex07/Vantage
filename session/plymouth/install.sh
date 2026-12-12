@@ -16,6 +16,11 @@ fi
 install -d -m 755 "$themes/vantage"
 install -m 644 "$base/vantage/vantage.plymouth" "$themes/vantage/vantage.plymouth"
 install -m 644 "$base/vantage/wordmark.png" "$themes/vantage/watermark.png"
+background="$base/vantage/background-tile.png"
+if [ ! -f "$background" ]; then
+    background="$base/../../assets/contours.png"
+fi
+install -m 644 "$background" "$themes/vantage/background-tile.png"
 # Use the standard Plymouth spinner and its built-in password dialog artwork.
 for image in "$themes"/spinner/throbber-*.png "$themes"/spinner/animation-*.png     "$themes/spinner/entry.png" "$themes/spinner/bullet.png" "$themes/spinner/lock.png"     "$themes/spinner/capslock.png" "$themes/spinner/keyboard.png" "$themes/spinner/keymap-render.png"
 do
@@ -23,6 +28,7 @@ do
 done
 
 install -Dm755 "$base/boot-clock.sh" /etc/initramfs-tools/scripts/local-bottom/vantage-boot-clock
+install -Dm755 "$base/zz-vantage-plymouth" /etc/initramfs-tools/hooks/zz-vantage-plymouth
 plymouth-set-default-theme vantage
 update-initramfs -u -k all
 
@@ -64,6 +70,7 @@ case " $GRUB_CMDLINE_LINUX_DEFAULT " in
 esac
 # Hidden autoboot suppresses GRUB's own Booting announcement.
 # Keep a short interruptible window for the recovery menu (Esc/Shift).
+GRUB_BACKGROUND="${GRUB_BACKGROUND:-/usr/share/plymouth/themes/vantage/background-tile.png}"
 GRUB_TIMEOUT_STYLE=hidden
 GRUB_TIMEOUT=2
 # Preserve firmware graphics through the kernel handoff where supported.

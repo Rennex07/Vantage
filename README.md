@@ -38,15 +38,19 @@ On Debian 13, install the desktop utilities alongside the build dependencies abo
 
 ```sh
 sudo apt install network-manager blueman pavucontrol pulseaudio-utils \
-    pipewire-pulse wireplumber lxpolkit
+    pipewire-pulse wireplumber lxpolkit power-profiles-daemon
 sudo install -Dm755 target/release/vantage /usr/local/bin/vantage
 sudo install -Dm755 target/release/vantage-console /usr/local/bin/vantage-console
+sudo install -Dm644 session/org.vantage.Notes.desktop /usr/local/share/applications/org.vantage.Notes.desktop
 sudo install -Dm644 session/vantage.desktop /usr/share/wayland-sessions/vantage.desktop
 sudo install -Dm644 session/pam/vantage-lock /etc/pam.d/vantage-lock
 ```
 
 Select **Vantage** at a display manager that supports Wayland sessions, such as
 Debian's LightDM. A normal LightDM sign-in opens the Vantage desktop directly.
+On the first sign-in to a new profile, Vantage offers a skippable setup for
+light or dark appearance, built-in app text size, and Reduce Motion. Change
+those choices later in **Settings → Appearance** and **Settings → Accessibility**.
 Use Vantage's lock command to secure an active desktop. Remove the old
 Vantage preview entry from your previous desktop's autostart if you used it.
 
@@ -60,23 +64,49 @@ console and sign in as an administrator. Add this override in
 greeter-session=lightdm-gtk-greeter
 ```
 
-Open **Quick settings** from the top-right controls. Open **Settings** there or
-from the app launcher for a window with a searchable category sidebar. Use
-**Date & Time** to change the system time zone. **Appearance** offers six Light and seven Dark palettes with matching wallpaper and glass, as well as effects, solid
-surfaces, and reduced motion under **Accessibility**. Appearance changes apply to the shell, Settings,
-app search, and Console as they run. Files uses the palette at launch.
+Open **Control Center** from the top-right controls or with **Super+C**.
+Drag the volume and brightness sliders, and use the tiles to open network,
+Bluetooth, or sound details and to turn Do Not Disturb or Battery saver on and
+off. The round buttons at the bottom open more audio and media controls,
+Settings, and Power. Use **Tab** or the arrow keys to move between controls,
+**Left** and **Right** to adjust a focused slider, and **Enter** to choose. Use **Super+Space** to
+search installed apps and jump to Settings categories such as Sound or Display.
+Use arrow keys to select a result, **Enter** to open it, and **Esc** to close search.
+Settings opens as a single window; opening it again from search, the dock, or
+Control Center brings that window forward on the requested page. Settings save
+as soon as you change them.
+**Appearance** offers six Light and seven Dark palettes with matching wallpaper
+and glass, desktop and lock wallpapers (including your own PNG or JPEG image),
+live wallpaper, and glass effects. Under **Appearance → Advanced**, schedule
+automatic light and dark mode, preview and apply the Contours or Opal presets,
+save a personal preset, and open or export theme files. Wallpaper mode on the
+always-on display uses the lock artwork.
+Choose a clock face, the always-on display, and its timing in **Settings → Lock Screen**.
+Use **Date & Time** to change the system time zone, automatic time, and the top bar clock.
+**Accessibility** offers reduced transparency, reduced motion, and larger text.
+Appearance changes apply to the shell, Settings, app search, and Console as they run.
+Files uses the palette at launch.
 **Sound** adjusts volume, mute, and the default output
 device directly, with **Advanced mixer** for input devices and per-app volume.
-**Display** shows the current mode and adjusts software brightness for the
-Vantage session. **Connectivity** opens NetworkManager for Wi-Fi and Blueman
-for Bluetooth. The top panel reports battery and USB storage status when available.
+**Display** adjusts the screen backlight where Linux exposes one, or dims the
+picture in software otherwise, and previews other screen modes in a native session.
+**Network** turns Wi-Fi on and off and joins open and password-protected
+networks, with saved networks you can connect, disconnect, or forget.
+**Bluetooth** pairs devices that need no PIN, connects, disconnects, and forgets
+them; Bluetooth Manager handles devices that ask for a code.
+**Power** shows battery charge, switches Battery Saver, and sets automatic lock.
+**About** lists the Vantage, Debian, and hardware details.
+The top panel reports battery and USB storage status when available.
 
 In a native Vantage session, laptop media keys control speaker volume and mute,
 microphone mute, display brightness, keyboard backlight, and playback when Linux
 exposes the corresponding keys and devices. Use the laptop's Fn or Fn Lock mode
 to select the printed shortcut functions.
+The native session uses the keyboard layout chosen during installation, from
+`/etc/default/keyboard`. Touchpads use tap-to-click, natural scrolling, and
+disable-while-typing when the device supports them.
 
-Open **Quick settings → Power** to lock or shut down. **F9** and **Super+L**
+Open **Control Center → Power** to lock, log out, or shut down. **F9** and **Super+L**
 also lock the session. Native startup requires a local password and the installed Vantage PAM configuration, and starts at the authenticated lock screen. After 30 seconds on startup (three seconds after a normal lock or ambient wake), the wallpaper dims. While the always-on display is active, press a key or
 left double-click to wake it to the lock screen. The wake key is
 consumed. Enter the password after the field appears. Vantage verifies the password with Debian PAM. Set a Debian
@@ -122,10 +152,17 @@ Changes to this setting take effect at the next session start.
 
 The dock and top controls scale up on tall,
 high-resolution outputs. On startup it
-reports the DRM device, output, GLES renderer, logical CPUs available
-to the process, and Wayland socket. Hardware rendering depends on the
-installed driver and graphics device. A renderer line containing `llvmpipe`
-indicates software rendering.
+reports the DRM device, output, renderer, logical CPUs available to the
+process, and Wayland socket. The Debian package selects EGL/GLES for a
+primary display using the `vmwgfx` driver, including VirtualBox VMSVGA. With VMSVGA 3D
+acceleration enabled, the renderer should report `GLES: SVGA3D` and use the
+host GPU for the desktop and glass shaders. Set `VANTAGE_RENDERER=vulkan`
+or `VANTAGE_RENDERER=gles` to select either packaged renderer explicitly.
+
+A renderer line containing `llvmpipe` indicates software rendering. When
+the Vulkan renderer cannot use the display's GPU, it picks another Vulkan
+device and copies frames to the display. For a standalone GLES source build,
+run `cargo build --release --locked --no-default-features --bins`.
 
 Native mode selects solid shell material on known software renderers by
 default. Accelerated SVGA3D retains compositor GLES frost. On systems with
@@ -158,10 +195,16 @@ when space permits. Use **Applications** to pin and unpin apps. Minimize and
 restore use a reversible shrink/fade transition unless reduced motion,
 fullscreen, or another incompatible transition requires an immediate change.
 In the native session, open **Alerts** or press **Super+N** to review
-notifications grouped by app label. Mute suppresses banners for that label
-without deleting history; Unmute all clears these session-only preferences.
-Do Not Disturb hides banners, and the notification center is private while
-locked. App labels are client-supplied, not authenticated identities.
+notifications grouped by app label. A dot beside Alerts marks unread messages.
+Use **Tab** to move through panel controls. On touchpads that provide
+three-finger swipes, hover over the panel and swipe horizontally to change views.
+Use **Mute** to suppress banners and **Hide text** to hide notification text
+for that app during this session. Do Not Disturb hides banners, and Alerts
+stays private while locked. App labels are supplied by notification clients.
+
+Open **Notes** from search to create, find, and export offline notes. Notes
+autosaves text to the current user's data directory. **Export text** saves a
+copy you can open in a text editor.
 
 Use **Ctrl+Alt+Esc** to open the logout confirmation, or **Ctrl+Alt+F1–F12**
 to switch virtual terminals. Console starts in your home directory and supports
@@ -204,3 +247,21 @@ GPL-3.0-only. The Contours wallpaper and wordmark come from Vantage-OS.
 ## Experimental installation image
 
 See [installer/README.md](installer/README.md) for the Debian Live and package build pipeline. This is experimental and has not passed the installation test gates.
+
+### Native Vulkan compositor (Canary)
+
+Vantage's native DRM/KMS and nested WSI modes use the Vulkan 1.3 renderer.
+All six existing Vantage material shaders are compiled to SPIR-V at build
+time. The original glass, blur, dock, wallpaper grading and launch shaders
+remain in use, including animated wallpapers and the existing user-selected
+safe/reduced graphics settings.
+
+Build dependencies include glslc; runtime requires the Vulkan loader
+(libvulkan1) and a driver that supports the required device and buffer
+extensions. Debian's mesa-vulkan-drivers supplies drivers for supported
+Mesa GPUs. GTK and client applications may independently use OpenGL.
+The vendored upstream renderer retains its license notices and has a narrow
+API patch for Vantage's shader and WSI integration.
+
+Canary migration is not a claim of verified physical-device or visual parity.
+The native and nested paths require Linux build and GPU validation.

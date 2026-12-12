@@ -13,7 +13,6 @@ use crate::shell::{
     workspaces::WORKSPACE_COUNT,
 };
 
-const TRANSITION: Duration = Duration::from_millis(215);
 const CONTROLS_HEIGHT: i32 = 116;
 pub const CONTROL_SIZE: (i32, i32) = (402, 98);
 
@@ -149,7 +148,7 @@ impl State {
         let duration = if self.appearance.reduce_motion {
             Duration::ZERO
         } else {
-            TRANSITION
+            vantage::ui_motion::OVERVIEW
         };
         self.overview
             .motion
@@ -160,6 +159,7 @@ impl State {
         self.dock_pressed = None;
         self.dock_menu = None;
         self.minimize_motion.clear();
+        self.placement_motion.clear();
         self.minimize_anchors.clear();
         self.dragged_window = None;
         self.finish_resize();
@@ -179,6 +179,34 @@ impl State {
                 (self.overview.selected as isize + delta).rem_euclid(count as isize) as usize;
         }
         self.redraw = true;
+    }
+
+    pub(super) fn place_overview_window(&mut self, key: u32) {
+        use smithay::input::keyboard::keysyms;
+        let index = self.overview.selected;
+        let Some(window) = self
+            .overview
+            .cards
+            .get(index)
+            .map(|card| card.window.clone())
+        else {
+            return;
+        };
+        if self.spaces[self.workspaces.active]
+            .element_location(&window)
+            .is_none()
+            || window.bbox().size.is_empty()
+        {
+            return;
+        }
+        self.choose_overview(index);
+        match key {
+            keysyms::KEY_Up => self.toggle_maximized_window(),
+            keysyms::KEY_Down => self.minimize_focused_window(),
+            keysyms::KEY_Left => self.snap_focused_window(false),
+            keysyms::KEY_Right => self.snap_focused_window(true),
+            _ => (),
+        }
     }
 
     pub(super) fn choose_overview(&mut self, index: usize) {

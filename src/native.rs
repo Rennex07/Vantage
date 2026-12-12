@@ -1,7 +1,28 @@
+use crate::render_backend::SceneRenderer;
+#[cfg(feature = "native-vulkan")]
+use crate::render_backend::SceneTexture;
+#[cfg(not(feature = "native-vulkan"))]
+use smithay::backend::egl::{EGLContext, EGLDisplay};
+#[cfg(feature = "native-vulkan")]
+use smithay::{
+    backend::{
+        allocator::{
+            Buffer, Modifier,
+            dmabuf::{Dmabuf, DmabufSyncFlags},
+        },
+        renderer::{ExportMem, Offscreen, Texture},
+    },
+    reexports::rustix::{
+        fs::{SeekFrom, seek},
+        mm::{MapFlags, ProtFlags, mmap, munmap},
+    },
+    utils::Rectangle,
+};
+#[cfg(feature = "native-vulkan")]
+use std::os::fd::AsFd;
 use std::{
     cmp::Reverse,
     error::Error,
-    ffi::CStr,
     io,
     os::unix::net::UnixStream,
     path::Path,
@@ -16,18 +37,14 @@ use signal_hook::{
 use smithay::{
     backend::{
         allocator::{
-            Fourcc,
+            Format, Fourcc,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmEventTime, GbmBufferedSurface,
         },
-        egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{
-            Bind,
-            gles::{GlesRenderer, ffi},
-        },
+        renderer::Bind,
         session::{
             Event as SessionEvent, Session,
             libseat::{LibSeatSession, LibSeatSessionNotifier},
@@ -42,7 +59,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Device, Mode as DrmMode, ModeTypeFlags, connector, crtc},
-        input::Libinput,
+        input::{Device as InputDevice, Libinput},
         rustix::fs::OFlags,
     },
     utils::DeviceFd,
@@ -89,6 +106,28 @@ fn wait_for_seat(
     }
     handle.remove(token);
     Ok(dispatcher.into_source_inner())
+}
+
+fn configure_touchpad(mut device: InputDevice) {
+    if device.config_tap_finger_count() == 0 {
+        return;
+    }
+    let results = [
+        device.config_tap_set_enabled(true),
+        if device.config_dwt_is_available() {
+            device.config_dwt_set_enabled(true)
+        } else {
+            Ok(())
+        },
+        if device.config_scroll_has_natural_scroll() {
+            device.config_scroll_set_natural_scroll_enabled(true)
+        } else {
+            Ok(())
+        },
+    ];
+    if results.iter().any(|result| result.is_err()) {
+        eprintln!("Could not apply all touchpad defaults to {}", device.name());
+    }
 }
 
 pub fn run() -> Result<()> {
@@ -145,7 +184,8 @@ pub fn run() -> Result<()> {
     )?;
     state.advertise_dmabuf(&kms.renderer);
     state.native_session = true;
-    if !lightdm_authenticated() {
+    let authenticated = lightdm_authenticated();
+    if !authenticated {
         state.start_boot_locker()?;
     }
     state.controls = Some(crate::system_controls::Controls::start());
@@ -199,7 +239,11 @@ pub fn run() -> Result<()> {
         x11,
         error: None,
     };
+    #[cfg(feature = "native-vulkan")]
+    native.kms.renderer.install_completion_wakeup(&handle)?;
     native.publish_display("Choose a supported display mode.");
+    let mut first_run =
+        (authenticated && crate::preferences::first_run_pending()).then(|| server.socket.clone());
     let display_interval = std::time::Duration::from_millis(200);
     handle.insert_source(
         Timer::from_duration(display_interval),
@@ -210,7 +254,7 @@ pub fn run() -> Result<()> {
             TimeoutAction::ToDuration(display_interval)
         },
     )?;
-    handle.insert_source(drm_events, |event, metadata, native| match event {
+    handle.insert_source(drm_events, move |event, metadata, native| match event {
         DrmEvent::VBlank(crtc) if crtc == native.kms.scanout.crtc() && native.pending_flip => {
             native.pending_flip = false;
             match native.kms.scanout.frame_submitted() {
@@ -248,6 +292,12 @@ pub fn run() -> Result<()> {
                     native
                         .metrics
                         .presented(metadata.as_ref().map(|m| m.sequence), flip);
+                    if !native.state.lock_active()
+                        && let Some(socket) = first_run.take()
+                        && let Err(error) = crate::desktop::Tool::FirstRun.open(&socket)
+                    {
+                        eprintln!("Could not open first-run setup: {error}");
+                    }
                 }
                 Ok(None) => native.metrics.cancel_pending(),
                 Err(error) => native.error = Some(error.into()),
@@ -264,6 +314,9 @@ pub fn run() -> Result<()> {
     let socket = server.socket.clone();
     let app_exits = server.app_exits.clone();
     handle.insert_source(LibinputInputBackend::new(input), move |event, _, native| {
+        if let smithay::backend::input::InputEvent::DeviceAdded { device } = &event {
+            configure_touchpad(device.clone());
+        }
         if !native.session.is_active() {
             return;
         }
@@ -311,11 +364,18 @@ pub fn run() -> Result<()> {
             return Err(error);
         }
         server.dispatch(&mut native.state)?;
+        #[cfg(feature = "native-vulkan")]
+        native.kms.renderer.poll_preparation()?;
         native
             .state
             .import_pending_dmabufs(&mut native.kms.renderer);
         server.flush()?;
         let animating = native.kms.scene.is_animating(&native.state);
+        let wallpaper_due = native
+            .kms
+            .scene
+            .wallpaper_wait(&native.state, Instant::now())
+            .is_some_and(|wait| wait.is_zero());
         if !native.pending_flip {
             native
                 .metrics
@@ -323,9 +383,10 @@ pub fn run() -> Result<()> {
         }
         if native.session.is_active()
             && !native.pending_flip
-            && (native.state.redraw || native.state.cursor_redraw || animating)
+            && (native.state.redraw || native.state.cursor_redraw || animating || wallpaper_due)
         {
-            let cursor_only = native.state.cursor_redraw && !native.state.redraw && !animating;
+            let cursor_only =
+                native.state.cursor_redraw && !native.state.redraw && !animating && !wallpaper_due;
             native.state.redraw = false;
             native.state.cursor_redraw = false;
             native.pending_lock_frame = native.state.lock_active();
@@ -340,6 +401,19 @@ pub fn run() -> Result<()> {
                     effects_status
                         .publish(native.kms.scene.effects_status(), native.state.appearance);
                 }
+
+                #[cfg(feature = "native-vulkan")]
+                Err(error)
+                    if error
+                        .downcast_ref::<smithay_renderer_vulkan::NativeError>()
+                        .is_some_and(
+                            smithay_renderer_vulkan::NativeRenderer::is_render_deferred,
+                        ) =>
+                {
+                    // Asynchronous shader/format preparation and client producer fences may defer a frame.
+                    // Do not queue an incomplete buffer or treat normal backpressure as a fatal error.
+                    native.state.redraw = true;
+                }
                 Err(error) if native.mode_preview.is_some() => {
                     eprintln!("Preview frame failed: {error}");
                     native.revert_display("Preview failed; restored previous mode.")?;
@@ -348,7 +422,23 @@ pub fn run() -> Result<()> {
             }
         }
         // Page flips pace animation and coalesce bursts of client or input activity.
-        event_loop.dispatch(None, &mut native)?;
+        let wait = if native.session.is_active() && !native.pending_flip {
+            native
+                .kms
+                .scene
+                .wallpaper_wait(&native.state, Instant::now())
+        } else {
+            None
+        };
+
+        let wait = if native.session.is_active() && !native.pending_flip && native.state.redraw {
+            Some(wait.map_or(Duration::from_millis(16), |w| {
+                w.min(Duration::from_millis(16))
+            }))
+        } else {
+            wait
+        };
+        event_loop.dispatch(wait, &mut native)?;
     }
     Ok(())
 }
@@ -577,7 +667,7 @@ impl Native {
 struct Kms {
     scanout: Scanout,
     scene: Scene,
-    renderer: GlesRenderer,
+    renderer: SceneRenderer,
     drm: DrmDevice,
     mode: DrmMode,
     modes: Vec<DrmMode>,
@@ -587,6 +677,84 @@ struct Kms {
     name: String,
     dimensions: (i32, i32),
     renderer_name: String,
+    virtual_display: bool,
+    #[cfg(feature = "native-vulkan")]
+    copy_scanout: Option<CopyScanout>,
+}
+
+#[cfg(feature = "native-vulkan")]
+#[derive(Default)]
+struct CopyScanout {
+    texture: Option<SceneTexture>,
+}
+
+#[cfg(feature = "native-vulkan")]
+impl CopyScanout {
+    fn write_frame(
+        drm: &DrmDeviceFd,
+        renderer: &mut SceneRenderer,
+        texture: &SceneTexture,
+        buffer: &Dmabuf,
+    ) -> Result<()> {
+        let format = buffer.format().code;
+        let size = texture.size();
+        let mapping = renderer.copy_texture(texture, Rectangle::from_size(size), format)?;
+        let pixels = renderer.map_texture(&mapping)?;
+        let stride = buffer.strides().next().ok_or("Missing scanout stride")? as usize;
+        let row_size = size.w as usize * 4;
+        let height = size.h as usize;
+        let plane = buffer.handles().next().ok_or("Missing scanout plane")?;
+        let plane_offset = buffer.offsets().next().ok_or("Missing scanout offset")? as usize;
+        let length = plane_offset + stride * height;
+        if buffer.num_planes() != 1
+            || stride < row_size
+            || seek(plane, SeekFrom::End(0))? < length as u64
+            || pixels.len() != row_size * height
+        {
+            return Err("Invalid linear scanout buffer layout".into());
+        }
+        // GBM allocated the buffer on this DRM file. PRIME looks up the
+        // existing handle, which is still owned by the GBM swapchain.
+        let handle = drm.prime_fd_to_buffer(plane)?;
+        // GBM can export a read-only DMA-BUF. Map its backing object through
+        // the DRM device, which has write access to the scanout buffer.
+        let mapping = drm_ffi::mode::dumbbuffer::map(drm.as_fd(), handle.into(), 0, 0)?;
+        buffer.sync_plane(0, DmabufSyncFlags::START | DmabufSyncFlags::WRITE)?;
+        // SAFETY: The driver supplied this object's mapping offset on the DRM fd.
+        let result = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                length,
+                ProtFlags::WRITE,
+                MapFlags::SHARED,
+                drm,
+                mapping.offset,
+            )
+        };
+        let address = match result {
+            Ok(address) => address,
+            Err(error) => {
+                let _ = buffer.sync_plane(0, DmabufSyncFlags::END | DmabufSyncFlags::WRITE);
+                return Err(error.into());
+            }
+        };
+        // SAFETY: The swapchain reserves the buffer until it is handed to KMS.
+        // The single-plane layout and mapping length cover each destination row.
+        let output = unsafe {
+            std::slice::from_raw_parts_mut(address.cast::<u8>().add(plane_offset), stride * height)
+        };
+        for (dst, src) in output
+            .chunks_exact_mut(stride)
+            .zip(pixels.chunks_exact(row_size))
+        {
+            dst[..row_size].copy_from_slice(src);
+        }
+        // SAFETY: The mapped slice is no longer in use.
+        let unmapped = unsafe { munmap(address, length) };
+        buffer.sync_plane(0, DmabufSyncFlags::END | DmabufSyncFlags::WRITE)?;
+        unmapped?;
+        Ok(())
+    }
 }
 
 impl Kms {
@@ -599,37 +767,81 @@ impl Kms {
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let (mut drm, events) = DrmDevice::new(fd.clone(), false)?;
         let gbm = GbmDevice::new(fd)?;
-        // EGL retains a clone of the GBM device until the context is dropped.
-        let display = unsafe { EGLDisplay::new(gbm.clone())? };
-        let context = EGLContext::new(&display)?;
-        // This thread owns the context, renderer, and all GL targets.
-        let mut renderer = unsafe { GlesRenderer::new(context)? };
-        let renderer_name = renderer.with_context(|gl| {
-            // GL_RENDERER is a context-owned, NUL-terminated string when available.
-            let name = unsafe { gl.GetString(ffi::RENDERER) };
-            if name.is_null() {
-                "unknown GLES renderer".to_owned()
-            } else {
-                unsafe { CStr::from_ptr(name.cast()) }
-                    .to_string_lossy()
-                    .into_owned()
+
+        let driver = crate::graphics::drm_driver(path).unwrap_or_else(|| "unknown".into());
+        let virtual_display = crate::graphics::virtual_display_driver(&driver);
+        #[cfg(feature = "native-vulkan")]
+        let (mut renderer, renderer_name, copy_scanout) = {
+            use smithay::backend::drm::DrmNode;
+            use smithay_renderer_vulkan::VulkanRenderer;
+            let node = DrmNode::from_path(path)?;
+            let mut vulkan = VulkanRenderer::new();
+            let copy_scanout = match vulkan.init_from_drm_node(Some(&node)) {
+                Ok(()) => false,
+                Err(error) => {
+                    // Without a matching Vulkan device, render on any Vulkan device
+                    // (usually llvmpipe) and copy frames to the display.
+                    eprintln!(
+                        "{driver} display has no usable direct Vulkan rendering ({error}); using copied scanout"
+                    );
+                    vulkan.init_from_drm_node(None)?;
+                    true
+                }
+            };
+            let name = format!("Vulkan: {}", vulkan.info.device_name);
+            let mut renderer = SceneRenderer::new(vulkan)?;
+            if copy_scanout {
+                renderer.set_completion_export_required(false);
             }
-        })?;
-        let driver = path
-            .file_name()
-            .and_then(|card| {
-                std::fs::read_link(Path::new("/sys/class/drm").join(card).join("device/driver"))
-                    .ok()
-            })
-            .and_then(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| "unknown".into());
+            (renderer, name, copy_scanout.then(CopyScanout::default))
+        };
+        #[cfg(not(feature = "native-vulkan"))]
+        let (mut renderer, renderer_name) = {
+            // The EGL display retains the GBM device. This thread owns its GL context.
+            let display = unsafe { EGLDisplay::new(gbm.clone())? };
+            let context = EGLContext::new(&display)?;
+            let mut renderer = unsafe { SceneRenderer::new(context)? };
+            let name = crate::render_backend::renderer_name(&mut renderer)?;
+            (renderer, format!("GLES: {name}"))
+        };
         let profile = Profile::from_environment();
         let safe_graphics = profile.safe(&driver, &renderer_name);
-        let scene = Scene::new(&mut renderer, true, safe_graphics)?;
-        let formats = renderer.egl_context().display().dmabuf_render_formats();
+        let software_renderer = Profile::Auto.safe("", &renderer_name);
+        let scene = Scene::new(&mut renderer, true, safe_graphics, software_renderer)?;
+
+        let colors = [Fourcc::Xrgb8888, Fourcc::Argb8888];
+        #[cfg(feature = "native-vulkan")]
+        let copying = copy_scanout.is_some();
+        #[cfg(not(feature = "native-vulkan"))]
+        let copying = false;
+        let mut gbm_flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+        if copying {
+            gbm_flags |= GbmBufferFlags::LINEAR;
+        }
+        #[cfg(feature = "native-vulkan")]
+        let formats: Vec<Format> = if copying {
+            colors
+                .into_iter()
+                .map(|code| Format {
+                    code,
+                    modifier: Modifier::Linear,
+                })
+                .collect()
+        } else {
+            <SceneRenderer as Bind<Dmabuf>>::supported_formats(&renderer)
+                .ok_or("Vulkan renderer did not advertise DMA-BUF render targets")?
+                .iter()
+                .copied()
+                .collect()
+        };
+        #[cfg(not(feature = "native-vulkan"))]
+        let formats: Vec<Format> = renderer
+            .egl_context()
+            .display()
+            .dmabuf_render_formats()
+            .iter()
+            .copied()
+            .collect();
         let mut failure = None;
         for (connector, crtc, mode) in connected_outputs(&drm, requested_size)? {
             let surface = match drm.create_surface(crtc, mode, &[connector.handle()]) {
@@ -639,16 +851,8 @@ impl Kms {
                     continue;
                 }
             };
-            let allocator = GbmAllocator::new(
-                gbm.clone(),
-                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-            );
-            match GbmBufferedSurface::new(
-                surface,
-                allocator,
-                &[Fourcc::Xrgb8888, Fourcc::Argb8888],
-                formats.iter().copied(),
-            ) {
+            let allocator = GbmAllocator::new(gbm.clone(), gbm_flags);
+            match GbmBufferedSurface::new(surface, allocator, &colors, formats.iter().copied()) {
                 Ok(scanout) => {
                     let name = format!(
                         "{}-{}",
@@ -686,6 +890,9 @@ impl Kms {
                             name,
                             dimensions,
                             renderer_name,
+                            virtual_display,
+                            #[cfg(feature = "native-vulkan")]
+                            copy_scanout,
                         },
                         events,
                     ));
@@ -715,10 +922,45 @@ impl Kms {
     ) -> Result<()> {
         let start = metrics.start();
         let (mut buffer, age) = self.scanout.next_buffer()?;
-        let mut target = self.renderer.bind(&mut buffer)?;
+
+        #[cfg(feature = "native-vulkan")]
+        let copying = self.copy_scanout.is_some();
+        #[cfg(not(feature = "native-vulkan"))]
+        let copying = false;
+        #[cfg(feature = "native-vulkan")]
+        let format = {
+            let format = if copying {
+                Fourcc::Argb8888
+            } else {
+                buffer.format().code
+            };
+            self.renderer.prepare_output_format(format)?;
+            self.renderer.begin_scene();
+            format
+        };
         let draw_start = metrics.start();
         let size = Mode::from(self.mode).size;
-        let shell_scale = (f64::from(size.h) / 1080.0).clamp(1.0, 2.0);
+        let shell_scale = if self.virtual_display {
+            1.0
+        } else {
+            (f64::from(size.h) / 1080.0).clamp(1.0, 2.0)
+        };
+        #[cfg(feature = "native-vulkan")]
+        let mut target = if let Some(copy) = &mut self.copy_scanout {
+            let texture_size = (size.w, size.h).into();
+            if copy
+                .texture
+                .as_ref()
+                .is_none_or(|texture| texture.size() != texture_size)
+            {
+                copy.texture = Some(self.renderer.create_buffer(format, texture_size)?);
+            }
+            self.renderer.bind(copy.texture.as_mut().unwrap())?
+        } else {
+            self.renderer.bind(&mut buffer)?
+        };
+        #[cfg(not(feature = "native-vulkan"))]
+        let mut target = self.renderer.bind(&mut buffer)?;
         let sync = self.scene.draw_native(
             state,
             &mut self.renderer,
@@ -726,13 +968,36 @@ impl Kms {
             size,
             shell_scale,
             NativeDamage {
-                age,
+                age: if copying { 0 } else { age },
                 cursor_only,
                 animating,
             },
         )?;
+        drop(target);
+        #[cfg(feature = "native-vulkan")]
+        if self.renderer.scene_was_deferred() {
+            return Err(smithay_renderer_vulkan::NativeError::Busy(
+                smithay_renderer_vulkan::native::NativeBusy::ProducerFence,
+            )
+            .into());
+        }
         let submit_start = metrics.start();
-        self.scanout.queue_buffer(Some(sync), None, ())?;
+        #[cfg(feature = "native-vulkan")]
+        let sync = if let Some(copy) = &self.copy_scanout {
+            sync.wait()?;
+            CopyScanout::write_frame(
+                self.drm.device_fd(),
+                &mut self.renderer,
+                copy.texture.as_ref().unwrap(),
+                &buffer,
+            )?;
+            None
+        } else {
+            Some(sync)
+        };
+        #[cfg(not(feature = "native-vulkan"))]
+        let sync = Some(sync);
+        self.scanout.queue_buffer(sync, None, ())?;
         metrics.submitted(start, draw_start, submit_start);
         Ok(())
     }

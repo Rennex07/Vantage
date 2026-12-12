@@ -1,3 +1,7 @@
+use crate::render_backend::{
+    FrameShaderExt, PixelProgram, RendererShaderExt, SceneError, SceneFrame, SceneRenderer,
+    SceneTarget, SceneTexture, ShaderParameters, is_retryable,
+};
 use std::{
     error::Error,
     ffi::OsString,
@@ -15,10 +19,7 @@ use smithay::{
                 Element, Id,
                 utils::{Relocate, RelocateRenderElement},
             },
-            gles::{
-                GlesFrame, GlesPixelProgram, GlesRenderer, GlesTarget, GlesTexture, Uniform,
-                UniformName, UniformType,
-            },
+            gles::{Uniform, UniformName, UniformType},
             sync::SyncPoint,
             utils::draw_render_elements,
         },
@@ -39,7 +40,7 @@ use smithay::{
 
 use crate::{
     palette::Mode as ColorMode,
-    preferences::{Aod, Effects},
+    preferences::{Aod, Effects, WallpaperChoice, WallpaperMotion},
     shell::{
         dock::{Dock, DockFrame},
         glass::{FrostedWindow, Glass, GlassStyle},
@@ -53,6 +54,8 @@ use crate::{
     wallpaper::{self, Wallpaper},
     wayland::{ClientState, State, WindowScene, overview},
 };
+
+const LIVE_WALLPAPER_INTERVAL: Duration = Duration::from_millis(33);
 
 type OverviewStyle = (crate::palette::Theme, usize, [usize; 3]);
 
@@ -131,7 +134,16 @@ impl Server {
 struct PanelMotion {
     visible: Panel,
     motion: Animation,
+    switch: Animation,
 }
+
+type AlertAppearance = (
+    crate::palette::Theme,
+    bool,
+    Option<status::Action>,
+    Option<status::Action>,
+);
+type AlertTexture = (u64, usize, AlertAppearance, SceneTexture);
 
 impl PanelMotion {
     fn amount(&mut self, target: Panel, now: Instant, reduce_motion: bool) -> f64 {
@@ -141,7 +153,7 @@ impl PanelMotion {
         let duration = if reduce_motion {
             Duration::ZERO
         } else {
-            Duration::from_millis(180)
+            status::SWITCH_DURATION
         };
         self.motion
             .retarget(f64::from(target.open()), now, duration, Ease::Out);
@@ -182,7 +194,7 @@ impl CursorDamage {
 }
 
 struct RetainedScene {
-    base: GlesTexture,
+    base: SceneTexture,
     damage: CursorDamage,
 }
 
@@ -192,7 +204,7 @@ struct CloseSnapshot {
     id: Id,
     workspace: usize,
     bounds: Rectangle<i32, Physical>,
-    texture: GlesTexture,
+    texture: SceneTexture,
     dependencies: Vec<(Id, u64, Rectangle<i32, Physical>)>,
     captured: Instant,
     theme: crate::palette::Theme,
@@ -204,12 +216,12 @@ struct ClosingWindow {
 }
 
 fn capture_closing_window(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     windows: &WindowScene,
     bounds: Rectangle<i32, Physical>,
-    reuse: Option<GlesTexture>,
+    reuse: Option<SceneTexture>,
     frost: Option<crate::palette::Theme>,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     let candidate = windows
         .close_candidate
         .as_ref()
@@ -242,7 +254,7 @@ fn capture_closing_window(
             frame.draw_solid(local, &[local], [r as f32, g as f32, b as f32, 1.0].into())?;
         }
         draw_render_elements(&mut frame, 1.0, &elements, &[local])?;
-        let _ = frame.finish()?;
+        crate::render_backend::finish_offscreen(frame)?;
     }
     Ok(texture)
 }
@@ -252,7 +264,7 @@ type DockMenuTexture = (
     crate::palette::Theme,
     Size<i32, Physical>,
     Option<usize>,
-    GlesTexture,
+    SceneTexture,
 );
 
 pub struct DrawGeometry {
@@ -269,6 +281,9 @@ pub struct NativeDamage {
 
 pub struct Scene {
     wallpaper: Wallpaper,
+    wallpaper_choices: (WallpaperChoice, WallpaperChoice),
+    live_wallpaper_at: Option<Instant>,
+    live_wallpaper_available: bool,
     retained: Option<RetainedScene>,
     close_snapshot: Option<CloseSnapshot>,
     closing: Option<ClosingWindow>,
@@ -283,16 +298,16 @@ pub struct Scene {
     fullscreen_motion: Animation,
     lockscreen: LockScreen,
     started: Instant,
-    cursor: Option<GlesTexture>,
-    launch_card: GlesPixelProgram,
-    notice: Option<(String, &'static str, GlesTexture)>,
-    notification_panel: Option<(u64, usize, crate::palette::Theme, GlesTexture)>,
-    notification_banner: Option<(u64, crate::palette::Theme, GlesTexture)>,
+    cursor: Option<SceneTexture>,
+    launch_card: PixelProgram,
+    notice: Option<(String, &'static str, SceneTexture)>,
+    notification_panel: Option<AlertTexture>,
+    notification_banner: Option<(u64, crate::palette::Theme, SceneTexture)>,
     dock_menu_texture: Option<DockMenuTexture>,
     label_theme: crate::palette::Theme,
-    previous_bar: Option<(Size<i32, Physical>, GlesTexture)>,
-    overview_labels: std::collections::HashMap<String, GlesTexture>,
-    overview_controls: Option<(OverviewStyle, GlesTexture)>,
+    previous_bar: Option<(Size<i32, Physical>, SceneTexture)>,
+    overview_labels: std::collections::HashMap<String, SceneTexture>,
+    overview_controls: Option<(OverviewStyle, SceneTexture)>,
 }
 
 impl Scene {
@@ -306,28 +321,27 @@ impl Scene {
         }
     }
     pub fn new(
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         draw_cursor: bool,
         safe_graphics: bool,
+        software_renderer: bool,
     ) -> Result<Self, Box<dyn Error>> {
+        let live_wallpaper_available = !safe_graphics && !software_renderer;
         Ok(Self {
             wallpaper: Wallpaper::new(renderer)?,
+            wallpaper_choices: Default::default(),
+            live_wallpaper_at: None,
+            live_wallpaper_available,
             retained: None,
             close_snapshot: None,
             closing: None,
             snapshot_failed: false,
             snapshot_output: None,
-            glass: (!safe_graphics)
-                .then(|| Glass::new(renderer))
-                .and_then(|result| {
-                    result
-                        .map_err(|error| {
-                            eprintln!(
-                                "Using solid surfaces after glass initialization failed: {error}"
-                            )
-                        })
-                        .ok()
-                }),
+            glass: if safe_graphics {
+                None
+            } else {
+                Some(Glass::new(renderer)?)
+            },
             glass_failed: false,
             lock_blur_failed: false,
             dock: Dock::new(renderer)?,
@@ -337,7 +351,7 @@ impl Scene {
             lockscreen: LockScreen::default(),
             started: Instant::now(),
             cursor: draw_cursor.then(|| load_cursor(renderer)).transpose()?,
-            launch_card: renderer.compile_custom_pixel_shader(
+            launch_card: renderer.compile_shell_pixel(
                 include_str!("shell/launch.frag"),
                 &[
                     UniformName::new("accent", UniformType::_3f),
@@ -356,6 +370,28 @@ impl Scene {
         })
     }
 
+    fn live_wallpaper_enabled(&self, state: &State, now: Instant) -> bool {
+        self.live_wallpaper_available
+            && state.host_focused
+            && !state.lock_active()
+            && !state.fullscreen_visible(now)
+            && !state.appearance.reduce_motion
+            && state.appearance.effects != Effects::Reduced
+            && state.control_snapshot.battery_saver != Some(true)
+            && state.appearance.desktop_wallpaper == WallpaperChoice::Contours
+            && state.appearance.wallpaper_motion != WallpaperMotion::Off
+    }
+
+    pub fn wallpaper_wait(&self, state: &State, now: Instant) -> Option<Duration> {
+        if self.live_wallpaper_enabled(state, now) {
+            Some(self.live_wallpaper_at.map_or(Duration::ZERO, |last| {
+                LIVE_WALLPAPER_INTERVAL.saturating_sub(now.saturating_duration_since(last))
+            }))
+        } else {
+            self.live_wallpaper_at.map(|_| Duration::ZERO)
+        }
+    }
+
     pub fn is_animating(&self, state: &State) -> bool {
         let now = Instant::now();
         if state.lock_active() {
@@ -368,6 +404,7 @@ impl Scene {
                 || state.shell_is_animating()
                 || state.overview_animating()
                 || self.panel_motion.motion.is_animating()
+                || self.panel_motion.switch.is_animating()
                 || self.fullscreen_motion.is_animating()
                 || self.wallpaper.animating(now)
                 || state.unlock_amount(now) > 0.0
@@ -384,7 +421,7 @@ impl Scene {
     fn update_closing_window(
         &mut self,
         state: &mut State,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         windows: &WindowScene,
         bounds: Rectangle<i32, Physical>,
         now: Instant,
@@ -480,6 +517,10 @@ impl Scene {
                 })
             }
             Err(error) => {
+                if error.downcast_ref::<SceneError>().is_some_and(is_retryable) {
+                    self.invalidate_window_snapshots();
+                    return;
+                }
                 eprintln!("Disabling window close snapshots after capture failed: {error}");
                 self.snapshot_failed = true;
                 self.invalidate_window_snapshots();
@@ -494,8 +535,8 @@ impl Scene {
     pub fn draw_native(
         &mut self,
         state: &mut State,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        renderer: &mut SceneRenderer,
+        target: &mut SceneTarget<'_>,
         size: Size<i32, Physical>,
         scale: f64,
         damage: NativeDamage,
@@ -542,7 +583,8 @@ impl Scene {
         if !reuse {
             retained.damage.previous.clear();
             let mut offscreen = renderer.bind(&mut retained.base)?;
-            let _ = self.draw(state, renderer, &mut offscreen, geometry, false)?;
+            self.draw(state, renderer, &mut offscreen, geometry, false)?
+                .wait()?;
         }
         let pointer = state.pointer_location().to_i32_round();
         let current = (!matches!(state.cursor(), CursorImageStatus::Hidden))
@@ -573,8 +615,8 @@ impl Scene {
     pub fn draw(
         &mut self,
         state: &mut State,
-        renderer: &mut GlesRenderer,
-        target: &mut GlesTarget<'_>,
+        renderer: &mut SceneRenderer,
+        target: &mut SceneTarget<'_>,
         geometry: DrawGeometry,
         include_cursor: bool,
     ) -> Result<SyncPoint, Box<dyn Error>> {
@@ -584,39 +626,142 @@ impl Scene {
             scale,
         } = geometry;
         let now = Instant::now();
-        let wallpaper = self.wallpaper.texture(
+        let palette_wallpaper = self.wallpaper.texture(
             renderer,
             size,
             state.appearance.theme,
             now,
             state.appearance.reduce_motion,
         )?;
+        let appearance = state.appearance;
+        let choices = (appearance.desktop_wallpaper, appearance.lock_wallpaper);
+        if self.wallpaper_choices != choices {
+            self.wallpaper_choices = choices;
+            self.wallpaper.reset_custom();
+            if let Some(glass) = &mut self.glass {
+                glass.invalidate_backdrop();
+                glass.invalidate_lock_blur();
+            }
+        }
+        let mut wallpaper = self
+            .wallpaper
+            .override_texture(renderer, choices.0)
+            .unwrap_or_else(|| palette_wallpaper.clone());
+        let was_live = self.live_wallpaper_at.take().is_some();
+        if self.live_wallpaper_enabled(state, now) {
+            let local_minutes = match appearance.wallpaper_motion {
+                WallpaperMotion::ContoursDayNight => state.status.local_minutes,
+                _ => None,
+            };
+            match self.wallpaper.live_contours(
+                renderer,
+                size,
+                now.saturating_duration_since(self.started),
+                local_minutes,
+            ) {
+                Ok(texture) => {
+                    self.live_wallpaper_at = Some(now);
+                    wallpaper = texture;
+                }
+                Err(error) if is_retryable(&error) => return Err(error.into()),
+                Err(error) => {
+                    self.live_wallpaper_available = false;
+                    eprintln!("Using the still Contours wallpaper after animation failed: {error}");
+                }
+            }
+        }
+        if was_live != self.live_wallpaper_at.is_some()
+            && let Some(glass) = &mut self.glass
+        {
+            glass.invalidate_backdrop();
+        }
+        let lock_art = self
+            .wallpaper
+            .override_texture(renderer, choices.1)
+            .unwrap_or(palette_wallpaper);
         let bounds = Rectangle::from_size(size);
         let cursor_size = cursor_dimensions();
         let light = state.appearance.theme.mode == ColorMode::Light;
-        let lock_wallpaper = if light { 0.56 } else { 0.94 };
+        let lock_art_light = match choices.1 {
+            WallpaperChoice::Palette => light,
+            WallpaperChoice::Opal | WallpaperChoice::Custom(_) => true,
+            WallpaperChoice::Contours => false,
+        };
+        let lock_wallpaper = if matches!(choices.1, WallpaperChoice::Custom(_)) {
+            0.42
+        } else if lock_art_light {
+            0.56
+        } else {
+            0.94
+        };
         let unlocking = state.unlock_amount(now);
         let sign_bounds = crate::shell::lockscreen::sign_bounds(size.w, size.h);
         let solid_lock =
             state.appearance.reduce_transparency || state.appearance.effects == Effects::Reduced;
+        if state.lock_active() && state.lock_ambient_blank() {
+            let mut frame = renderer.render(target, size, transform)?;
+            frame.clear([0.0, 0.0, 0.0, 1.0].into(), &[bounds])?;
+            return Ok(frame.finish()?);
+        }
         let (reveal, dim, sign) = state.lock_amounts(now);
         let blur_amount = if state.lock_active() { sign } else { unlocking };
         let lock_blur = if blur_amount > 0.0 && !solid_lock && !self.lock_blur_failed {
-            self.glass.as_mut().and_then(|glass| {
-                glass
-                    .lock_blur(
-                        renderer,
-                        &wallpaper,
-                        size,
-                        state.appearance.theme,
-                        self.wallpaper.animating(now),
-                    )
-                    .map_err(|error| {
+            if let Some(glass) = self.glass.as_mut() {
+                match glass.lock_blur(
+                    renderer,
+                    &lock_art,
+                    size,
+                    state.appearance.theme,
+                    self.wallpaper.animating(now),
+                ) {
+                    Ok(texture) => Some(texture),
+                    Err(error) if is_retryable(&error) => return Err(error.into()),
+                    Err(error) => {
                         self.lock_blur_failed = true;
                         eprintln!("Using a solid lock prompt after backdrop blur failed: {error}");
-                    })
-                    .ok()
-            })
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let show_sign_clock = size.h >= 460;
+        let lock_clock = if state.lock_active() || (show_sign_clock && unlocking > 0.0) {
+            let date = appearance
+                .lock_date
+                .then_some(state.status.date.as_str())
+                .filter(|date| !date.is_empty());
+            let battery = state
+                .status
+                .battery
+                .filter(|_| appearance.lock_battery)
+                .map(|(level, charging)| {
+                    if charging {
+                        format!("{level}% charging")
+                    } else {
+                        format!("{level}% battery")
+                    }
+                });
+            let subtitle = date
+                .into_iter()
+                .chain(battery.as_deref())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            Some(
+                self.lockscreen
+                    .clock(
+                        renderer,
+                        size,
+                        &state.status.clock,
+                        &subtitle,
+                        appearance.lock_clock,
+                        state.lock_raster_shift(),
+                    )?
+                    .clone(),
+            )
         } else {
             None
         };
@@ -632,7 +777,7 @@ impl Scene {
             self.notification_banner = None;
             let ambient = match state.appearance.aod {
                 Aod::Wallpaper => {
-                    if light {
+                    if lock_art_light {
                         0.26
                     } else {
                         0.40
@@ -641,12 +786,12 @@ impl Scene {
                 Aod::Classic => 0.0,
                 Aod::Off => lock_wallpaper,
             };
-            let clock = self
-                .lockscreen
-                .clock(renderer, size, &state.status, state.lock_raster_shift())?
-                .clone();
-            let clock_alpha = reveal * (1.0 - sign);
-            let hint_alpha = clock_alpha * (1.0 - dim);
+            let clock_alpha = if show_sign_clock {
+                reveal
+            } else {
+                reveal * (1.0 - sign)
+            };
+            let hint_alpha = reveal * (1.0 - dim) * (1.0 - sign);
             let sign_alpha = reveal * sign;
             let hint = if hint_alpha > 0.0 {
                 Some(
@@ -673,20 +818,28 @@ impl Scene {
                 None
             };
             let mut frame = renderer.render(target, size, transform)?;
-            wallpaper::draw(&mut frame, &wallpaper, bounds, 1.0)?;
+            wallpaper::draw(&mut frame, &lock_art, bounds, 1.0)?;
             if let Some(blur) = lock_blur.as_ref() {
                 wallpaper::draw(&mut frame, blur, bounds, sign_alpha)?;
             }
             let brightness = lock_wallpaper + (ambient - lock_wallpaper) * dim;
             let scrim = reveal * (1.0 - brightness * (1.0 - 0.20 * sign));
             frame.draw_solid(bounds, &[bounds], [0.0, 0.0, 0.0, scrim].into())?;
-            draw_texture_with_opacity(
-                &mut frame,
-                &clock,
-                lock_clock_bounds(&clock, bounds, dim, sign),
-                bounds,
-                clock_alpha,
-            )?;
+            if let Some(clock) = &lock_clock {
+                draw_texture_with_opacity(
+                    &mut frame,
+                    clock,
+                    lock_clock_bounds(
+                        clock,
+                        bounds,
+                        dim,
+                        if show_sign_clock { sign } else { 0.0 },
+                        appearance.lock_clock_placement.anchor(),
+                    ),
+                    bounds,
+                    clock_alpha,
+                )?;
+            }
             if let Some(hint) = hint {
                 let width = (f64::from(hint.size().w) * scale).round() as i32;
                 let height = (f64::from(hint.size().h) * scale).round() as i32;
@@ -748,38 +901,58 @@ impl Scene {
         let chrome_duration = if state.appearance.reduce_motion {
             Duration::ZERO
         } else {
-            Duration::from_millis(180)
+            vantage::ui_motion::NAVIGATION
         };
         self.fullscreen_motion
             .retarget(f64::from(fullscreen), now, chrome_duration, Ease::Out);
         self.fullscreen_motion.finish_frame(now);
         let chrome_opacity = 1.0 - self.fullscreen_motion.value(now) as f32;
         let top = status::bounds(size.w, scale);
-        state.dock_reserve = crate::shell::dock::reserve(size, scale, state.dock_pins.len());
+        let dock_scale = scale * state.desktop_controls.dock_size.scale();
+        state.set_dock_reserve(crate::shell::dock::reserve(
+            size,
+            dock_scale,
+            state.dock_pins.len(),
+        ));
         state.update_overview(now, (size.w, size.h).into(), top.size.h);
         let overview = state.overview_amount(now);
         state.notification_hits = Default::default();
-        state
-            .notifications
-            .borrow_mut()
-            .set_private(unlocking > 0.0);
+        {
+            let mut center = state.notifications.borrow_mut();
+            center.set_private(unlocking > 0.0);
+            if unlocking == 0.0 && state.status_panel == Panel::Notifications {
+                center.mark_read();
+            }
+        }
+        let prior_panel = self.panel_motion.visible;
         let panel_amount =
             self.panel_motion
                 .amount(state.status_panel, now, state.appearance.reduce_motion);
-        let mut panel_bounds = if self.panel_motion.visible == Panel::Notifications {
-            let center = state.notifications.borrow();
-            let page = state.notification_page.min(center.pages() - 1);
-            status::panel_bounds_for_size(
-                size,
-                top,
-                notification_ui::panel_size(
-                    center.visible(page).next().is_none(),
-                    center.any_muted(),
-                ),
-            )
+        let swipe = state
+            .panel_swipe
+            .as_ref()
+            .filter(|_| state.status_panel.is_center());
+        let switch = swipe.map_or(
+            f64::from(self.panel_motion.visible == Panel::Notifications),
+            status::Swipe::mix,
+        );
+        let settle = state.panel_settle.take();
+        let duration = if state.appearance.reduce_motion
+            || !prior_panel.is_center()
+            || !self.panel_motion.visible.is_center()
+            || swipe.is_some()
+        {
+            Duration::ZERO
         } else {
-            status::panel_bounds(size, top, self.panel_motion.visible)
+            settle.unwrap_or(status::SWITCH_DURATION)
         };
+        self.panel_motion
+            .switch
+            .retarget(switch, now, duration, Ease::Smooth);
+        self.panel_motion.switch.finish_frame(now);
+        let mix = self.panel_motion.switch.value(now);
+        state.panel_mix = mix;
+        let mut panel_bounds = status::panel_bounds(size, top, self.panel_motion.visible, scale);
         panel_bounds.loc.y -= ((1.0 - panel_amount) * 8.0).round() as i32;
         state.status_hits = Some((
             if fullscreen {
@@ -793,23 +966,31 @@ impl Scene {
         let solid = state.appearance.reduce_transparency
             || state.appearance.effects == Effects::Reduced
             || self.glass_failed
-            || self.glass.is_none();
+            || self.glass.is_none()
+            || fullscreen;
         let mut status_view = status::View {
             theme: state.appearance.theme,
             solid,
             status: state.status.clone(),
+            desktop_controls: state.desktop_controls.clone(),
             controls: state.control_snapshot.clone(),
             brightness: state.display_brightness,
             slider_preview: state.status_slider,
+            slider_pending: state
+                .pending_sliders
+                .map(|pending| pending.map(|(value, _)| value)),
             tray_request: state.tray_request,
             tray_path: state.tray_path.clone(),
             tray_page: state.tray_page,
             panel: state.status_panel,
             workspace: state.workspaces.active,
             hovered: state.status_hovered,
+            focused: state.status_focus,
             overview: state.overview_open(),
             native: state.native_session,
             notifications: state.notifications_available && unlocking == 0.0,
+            unread: state.notifications.borrow().unread(),
+            quiet: state.notifications.borrow().quiet(),
             error: state.status_error,
         };
         let theme = state.appearance.theme;
@@ -853,11 +1034,7 @@ impl Scene {
         } else {
             None
         };
-        if panel_amount > 0.0
-            && !solid
-            && !fullscreen
-            && self.panel_motion.visible != Panel::Notifications
-        {
+        if panel_amount > 0.0 && !solid {
             windows.glass.insert(
                 0,
                 FrostedWindow {
@@ -882,12 +1059,14 @@ impl Scene {
                     overview: overview as f32,
                     full_effects: state.appearance.effects == Effects::Full,
                     theme,
-                    wallpaper_moving: self.wallpaper.animating(now),
+                    wallpaper_moving: self.live_wallpaper_at.is_some()
+                        || self.wallpaper.animating(now),
                     surface_epoch: state.surface_epoch,
                     surface_epochs: &state.surface_epochs,
                 },
             ) {
                 Ok(texture) => Some(texture),
+                Err(error) if is_retryable(&error) => return Err(error.into()),
                 Err(error) => {
                     eprintln!("Could not render frosted surfaces: {error}");
                     self.glass_failed = true;
@@ -911,46 +1090,76 @@ impl Scene {
                     .clone(),
             )
         };
-        let (panel, banner) = {
+        let (panel, alerts, banner) = {
             let center = state.notifications.borrow();
             let revision = center.revision();
-            let panel = if panel_amount <= 0.0 {
-                None
-            } else if self.panel_motion.visible == Panel::Notifications {
-                if unlocking > 0.0 {
-                    None
-                } else {
-                    let pages = center.pages();
-                    let page = state.notification_page.min(pages - 1);
-                    state.notification_page = page;
-                    state.notification_hits.rows = center
-                        .visible(page)
-                        .map(|entry| (entry.id, entry.actions.len(), !entry.app.is_empty()))
-                        .collect();
-                    state.notification_hits.any_muted = center.any_muted();
-                    state.notification_hits.revision = revision;
-                    state.notification_hits.page = page;
-                    state.notification_hits.pages = pages;
+            let center_panel = self.panel_motion.visible.is_center();
+            let alerts = if unlocking == 0.0
+                && panel_amount > 0.0
+                && center_panel
+                && (mix > 0.0 || state.status_panel == Panel::Notifications)
+            {
+                let pages = center.pages();
+                let page = state.notification_page.min(pages - 1);
+                state.notification_page = page;
+                state.notification_hits.rows = center
+                    .visible(page)
+                    .map(|entry| {
+                        let actions = if center.preview_hidden(&entry.app) {
+                            0
+                        } else {
+                            entry.actions.len()
+                        };
+                        (entry.id, actions, !entry.app.is_empty())
+                    })
+                    .collect();
+                state.notification_hits.any_muted = center.any_muted();
+                state.notification_hits.revision = revision;
+                state.notification_hits.page = page;
+                state.notification_hits.pages = pages;
+                if mix > 0.0 {
+                    let focus = state.status_panel == Panel::Notifications;
+                    let appearance = (
+                        theme,
+                        status_view.solid,
+                        state.status_focus.filter(|_| focus),
+                        state.status_hovered.filter(|_| focus),
+                    );
                     if self.notification_panel.as_ref().is_none_or(
-                        |(old, old_page, old_theme, _)| {
-                            (*old, *old_page, *old_theme) != (revision, page, theme)
+                        |(old, old_page, old_appearance, _)| {
+                            (*old, *old_page, *old_appearance) != (revision, page, appearance)
                         },
                     ) {
                         self.notification_panel = Some((
                             revision,
                             page,
-                            theme,
-                            notification_ui::panel(renderer, theme, &center, page)?,
+                            appearance,
+                            notification_ui::panel(renderer, appearance, &center, page)?,
                         ));
                     }
                     self.notification_panel
                         .as_ref()
                         .map(|(_, _, _, texture)| texture.clone())
+                } else {
+                    None
                 }
             } else {
+                None
+            };
+            let panel = if panel_amount > 0.0 && (!center_panel || mix < 1.0) {
                 let mut panel_view = status_view.clone();
-                panel_view.panel = self.panel_motion.visible;
+                panel_view.panel = if center_panel {
+                    Panel::Settings
+                } else {
+                    self.panel_motion.visible
+                };
+                if center_panel && state.status_panel != Panel::Settings {
+                    panel_view.focused = None;
+                    panel_view.hovered = None;
+                }
                 Some(self.status.panel(renderer, &panel_view)?.clone())
+            } else {
+                None
             };
             let banner = if panel_amount == 0.0
                 && !fullscreen
@@ -966,7 +1175,12 @@ impl Scene {
                     self.notification_banner = Some((
                         revision,
                         theme,
-                        notification_ui::banner(renderer, theme, entry)?,
+                        notification_ui::banner(
+                            renderer,
+                            theme,
+                            entry,
+                            center.preview_hidden(&entry.app),
+                        )?,
                     ));
                 }
                 self.notification_banner
@@ -976,7 +1190,7 @@ impl Scene {
                 self.notification_banner = None;
                 None
             };
-            (panel, banner)
+            (panel, alerts, banner)
         };
         let pointer = state.pointer_location().to_i32_round();
         if fullscreen || unlocking > 0.0 || overview > 0.0 {
@@ -1224,12 +1438,25 @@ impl Scene {
             }
         }
         if let Some(panel) = panel {
+            let mut position = panel_bounds;
+            position.loc.x -= (mix * 20.0).round() as i32;
             draw_texture_with_opacity(
                 &mut frame,
                 &panel,
+                position,
                 panel_bounds,
-                bounds,
-                panel_amount as f32,
+                (panel_amount * (1.0 - mix)) as f32,
+            )?;
+        }
+        if let Some(alerts) = alerts {
+            let mut position = panel_bounds;
+            position.loc.x += ((1.0 - mix) * 20.0).round() as i32;
+            draw_texture_with_opacity(
+                &mut frame,
+                &alerts,
+                position,
+                panel_bounds,
+                (panel_amount * mix) as f32,
             )?;
         }
         if let Some(banner) = banner {
@@ -1253,7 +1480,8 @@ impl Scene {
                 &wallpaper,
                 bounds,
                 DockFrame {
-                    scale,
+                    scale: dock_scale,
+                    alignment: state.desktop_controls.dock_alignment,
                     now,
                     pressed: state.dock_pressed.as_ref(),
                     pointer: state.pointer_location(),
@@ -1304,11 +1532,21 @@ impl Scene {
             let shade = unlocking * (1.0 - lock_wallpaper * 0.8);
             wallpaper::draw(
                 &mut frame,
-                lock_blur.as_ref().unwrap_or(&wallpaper),
+                lock_blur.as_ref().unwrap_or(&lock_art),
                 bounds,
                 (unlocking - shade) / (1.0 - shade),
             )?;
             frame.draw_solid(bounds, &[bounds], [0.0, 0.0, 0.0, shade].into())?;
+            if let Some(clock) = &lock_clock {
+                let position = lock_clock_bounds(
+                    clock,
+                    bounds,
+                    0.0,
+                    1.0,
+                    appearance.lock_clock_placement.anchor(),
+                );
+                draw_texture_with_opacity(&mut frame, clock, position, bounds, unlocking)?;
+            }
             draw_texture_with_opacity(&mut frame, &sign, sign_bounds, bounds, unlocking)?;
         }
         if !state.appearance.reduce_motion {
@@ -1343,15 +1581,17 @@ impl Scene {
 }
 
 fn lock_clock_bounds(
-    clock: &GlesTexture,
+    clock: &SceneTexture,
     bounds: Rectangle<i32, Physical>,
     dim: f32,
     signing_in: f32,
+    anchor: f32,
 ) -> Rectangle<i32, Physical> {
-    let scale = (0.86 + 0.14 * dim) * (1.0 - 0.06 * signing_in);
+    let scale = (0.86 + 0.14 * dim) * (1.0 - 0.66 * signing_in);
     let w = (clock.size().w as f32 * scale).round().max(1.0) as i32;
     let h = (clock.size().h as f32 * scale).round().max(1.0) as i32;
-    let center = bounds.size.h as f32 * (0.33 + 0.085 * dim - 0.035 * signing_in);
+    let ambient_anchor = anchor + 0.085 * dim;
+    let center = bounds.size.h as f32 * (ambient_anchor + (0.15 - ambient_anchor) * signing_in);
     Rectangle::new(
         ((bounds.size.w - w) / 2, center.round() as i32 - h / 2).into(),
         (w, h).into(),
@@ -1359,11 +1599,11 @@ fn lock_clock_bounds(
 }
 
 pub(crate) fn dim_wallpaper(
-    frame: &mut GlesFrame<'_, '_>,
+    frame: &mut SceneFrame<'_, '_>,
     bounds: Rectangle<i32, Physical>,
     strength: f32,
     theme: crate::palette::Theme,
-) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+) -> Result<(), SceneError> {
     if strength > 0.0 {
         frame.draw_solid(bounds, &[bounds], theme.overview_scrim(strength).into())?;
     }
@@ -1371,10 +1611,10 @@ pub(crate) fn dim_wallpaper(
 }
 
 fn overview_label(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     title: &str,
     colors: crate::palette::Palette,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     theme::texture(renderer, (230, 26).into(), |context| {
         theme::frost_surface(
@@ -1399,21 +1639,21 @@ fn overview_label(
 }
 
 fn draw_texture(
-    frame: &mut GlesFrame<'_, '_>,
-    texture: &GlesTexture,
+    frame: &mut SceneFrame<'_, '_>,
+    texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
-) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+) -> Result<(), SceneError> {
     draw_texture_with_opacity(frame, texture, target, bounds, 1.0)
 }
 
 fn draw_texture_with_opacity(
-    frame: &mut GlesFrame<'_, '_>,
-    texture: &GlesTexture,
+    frame: &mut SceneFrame<'_, '_>,
+    texture: &SceneTexture,
     target: Rectangle<i32, Physical>,
     bounds: Rectangle<i32, Physical>,
     opacity: f32,
-) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+) -> Result<(), SceneError> {
     if let Some(visible) = target.intersection(bounds) {
         Frame::render_texture_from_to(
             frame,
@@ -1430,13 +1670,13 @@ fn draw_texture_with_opacity(
 }
 
 fn draw_launch_card(
-    frame: &mut GlesFrame<'_, '_>,
-    program: &GlesPixelProgram,
+    frame: &mut SceneFrame<'_, '_>,
+    program: &PixelProgram,
     bounds: Rectangle<i32, Physical>,
     colors: crate::palette::Palette,
     rect: Rectangle<f64, Logical>,
     opacity: f32,
-) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+) -> Result<(), SceneError> {
     let rect = Rectangle::new(
         (rect.loc.x.round() as i32, rect.loc.y.round() as i32).into(),
         (rect.size.w.round() as i32, rect.size.h.round() as i32).into(),
@@ -1444,29 +1684,31 @@ fn draw_launch_card(
     if let Some(visible) = rect.intersection(bounds) {
         let rgb = |(r, g, b): crate::palette::Color| (r as f32, g as f32, b as f32);
         let size = (rect.size.w, rect.size.h).into();
-        frame.render_pixel_shader_to(
-            program,
+        frame.render_shell_pixel(
             Rectangle::from_size((f64::from(rect.size.w), f64::from(rect.size.h)).into()),
             rect,
             size,
             Some(&[Rectangle::new(visible.loc - rect.loc, visible.size)]),
-            opacity,
-            &[
-                Uniform::new("accent", rgb(colors.accent)),
-                Uniform::new("surface", rgb(colors.surface)),
-                Uniform::new("raised", rgb(colors.raised)),
-            ],
+            ShaderParameters {
+                program,
+                alpha: opacity,
+                uniforms: &[
+                    Uniform::new("accent", rgb(colors.accent)),
+                    Uniform::new("surface", rgb(colors.surface)),
+                    Uniform::new("raised", rgb(colors.raised)),
+                ],
+            },
         )?;
     }
     Ok(())
 }
 
 fn notice_texture(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     name: &str,
     message: &str,
     colors: crate::palette::Palette,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     theme::texture(renderer, (376, 68).into(), |context| {
         theme::glass_surface(context, (1.0, 1.0, 374.0, 66.0), 22.0, colors.base, 0.95)?;
@@ -1489,9 +1731,9 @@ fn notice_texture(
 }
 
 fn overview_controls_texture(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     (theme, active, counts): OverviewStyle,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     let colors = theme.colors();
     theme::texture(renderer, overview::CONTROL_SIZE.into(), |context| {
@@ -1580,7 +1822,7 @@ fn paint_cursor(ctx: &vte4::gtk::cairo::Context) -> Result<(), vte4::gtk::cairo:
     ctx.fill()
 }
 
-fn load_cursor(renderer: &mut GlesRenderer) -> Result<GlesTexture, Box<dyn Error>> {
+fn load_cursor(renderer: &mut SceneRenderer) -> Result<SceneTexture, Box<dyn Error>> {
     theme::texture(renderer, cursor_dimensions().into(), paint_cursor)
 }
 

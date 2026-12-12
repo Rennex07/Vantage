@@ -31,7 +31,7 @@ use crate::{
     shell::{
         dock::{Action as DockAction, DockHits},
         launch::{self, App, Exit, Target},
-        motion::{LAUNCH_TIMEOUT, Launch, Opening},
+        motion::{LAUNCH_TIMEOUT, Launch, Opening, WindowPlacement},
         status::{self, Action, Panel, Status},
         workspaces::{WORKSPACE_COUNT, Workspaces},
     },
@@ -63,6 +63,7 @@ pub struct State {
     output: Output,
     spaces: [Space<Window>; WORKSPACE_COUNT],
     opening_windows: Vec<(Window, Opening)>,
+    placement_motion: Vec<(Window, WindowPlacement)>,
     minimize_motion: Vec<(Window, crate::shell::timeline::Animation)>,
     minimize_anchors: Vec<(Window, Point<f64, Logical>)>,
     dragged_window: Option<windows::WindowDrag>,
@@ -77,8 +78,14 @@ pub struct State {
     pub notice: Option<(String, &'static str, Instant)>,
     pub status_panel: Panel,
     pub status_hovered: Option<Action>,
+    pub status_focus: Option<Action>,
+    pub desktop_controls: crate::preferences::DesktopControls,
+    pub panel_swipe: Option<status::Swipe>,
+    pub panel_mix: f64,
+    pub panel_settle: Option<Duration>,
     status_pressed: Option<Action>,
     pub status_slider: Option<(status::SliderKind, u8)>,
+    pub pending_sliders: [Option<(u8, Instant)>; 2],
     pub tray_request: Option<u64>,
     tray_sequence: u64,
     pub tray_path: Vec<i32>,
@@ -92,7 +99,7 @@ pub struct State {
     lock: lock::Lock,
     pub status_hits: Option<(Rectangle<i32, Physical>, Rectangle<i32, Physical>)>,
     pub bar_height: Option<i32>,
-    host_focused: bool,
+    pub(crate) host_focused: bool,
     last_activity: Instant,
     idle_lock_minutes: u64,
     pub workspaces: Workspaces,
@@ -168,12 +175,30 @@ impl State {
         });
         let mut seat_state = SeatState::new();
         let mut seat = seat_state.new_wl_seat(display, "Vantage");
-        let keyboard = seat.add_keyboard(XkbConfig::default(), 250, 30)?;
+        let keyboard_file = std::fs::read_to_string("/etc/default/keyboard").unwrap_or_default();
+        let [model, layout, variant, options] = keyboard_settings(&keyboard_file);
+        let keyboard = seat
+            .add_keyboard(
+                XkbConfig {
+                    model: &model,
+                    layout: &layout,
+                    variant: &variant,
+                    options: (!options.is_empty()).then_some(options),
+                    ..XkbConfig::default()
+                },
+                250,
+                30,
+            )
+            .or_else(|error| {
+                eprintln!("Could not use the system keyboard layout {layout:?}: {error}");
+                seat.add_keyboard(XkbConfig::default(), 250, 30)
+            })?;
         let pointer = seat.add_pointer();
         ViewporterState::new::<Self>(display);
         let mut state = Self {
             spaces,
             opening_windows: Vec::new(),
+            placement_motion: Vec::new(),
             minimize_motion: Vec::new(),
             minimize_anchors: Vec::new(),
             dragged_window: None,
@@ -188,8 +213,14 @@ impl State {
             notice: None,
             status_panel: Panel::Closed,
             status_hovered: None,
+            status_focus: None,
+            desktop_controls: crate::preferences::desktop_controls(),
+            panel_swipe: None,
+            panel_mix: 0.0,
+            panel_settle: None,
             status_pressed: None,
             status_slider: None,
+            pending_sliders: [None; 2],
             tray_request: None,
             tray_sequence: 0,
             tray_path: Vec::new(),
@@ -237,7 +268,7 @@ impl State {
             controls: None,
             control_snapshot: Default::default(),
             display_brightness: crate::preferences::brightness(),
-            appearance: crate::preferences::appearance(),
+            appearance: crate::console::desktop_appearance(),
             display: display.clone(),
             data_device: DataDeviceState::new::<Self>(display),
             output,
@@ -388,7 +419,13 @@ impl State {
             {
                 return Some(action);
             }
-            let action = status::action_at(hits, point, self.status_panel, self.native_session)?;
+            let action = status::action_at(
+                hits,
+                point,
+                self.status_panel,
+                self.native_session,
+                &self.desktop_controls,
+            )?;
             match action {
                 Action::TrayRow(index) => self
                     .control_snapshot
@@ -418,7 +455,16 @@ impl State {
                     let next = self.tray_page.checked_add_signed(isize::from(delta))?;
                     (next * status::TRAY_PAGE_SIZE < entries.len()).then_some(action)
                 }
-                Action::Notifications if !self.notifications_available => None,
+                Action::Notifications | Action::NotificationQuiet
+                    if !self.notifications_available =>
+                {
+                    None
+                }
+                Action::System(crate::system_controls::Action::BatterySaver)
+                    if self.control_snapshot.battery_saver.is_none() =>
+                {
+                    None
+                }
                 other => Some(other),
             }
         })
@@ -440,7 +486,6 @@ impl State {
             && self.control_snapshot != snapshot
         {
             self.control_snapshot = snapshot;
-            self.status_pressed = None;
             if let Some(request) = self.tray_request {
                 if matches!(&self.control_snapshot.tray_menu,Some(crate::system_controls::TrayMenuState::Unavailable {request_id}) if *request_id == request)
                 {
@@ -466,6 +511,28 @@ impl State {
         }
         let timeout = crate::preferences::idle_lock_minutes();
         let now = Instant::now();
+        for (kind, current, failed) in [
+            (
+                status::SliderKind::Brightness,
+                self.control_snapshot.backlight,
+                self.control_snapshot.backlight_error,
+            ),
+            (
+                status::SliderKind::Volume,
+                self.control_snapshot.volume,
+                self.control_snapshot.volume_error,
+            ),
+        ] {
+            let pending = &mut self.pending_sliders[kind.index()];
+            if pending.is_some_and(|(value, sent)| {
+                let elapsed = now.saturating_duration_since(sent);
+                elapsed >= Duration::from_secs(2)
+                    || (elapsed >= Duration::from_millis(150) && (failed || current == Some(value)))
+            }) {
+                *pending = None;
+                self.redraw |= self.status_panel.has_sliders();
+            }
+        }
         if timeout != self.idle_lock_minutes {
             self.idle_lock_minutes = timeout;
             self.last_activity = now;
@@ -492,7 +559,30 @@ impl State {
             self.dock_menu = None;
             self.redraw = true;
         }
-        let appearance = crate::preferences::appearance();
+        let controls = crate::preferences::desktop_controls();
+        if controls != self.desktop_controls {
+            let tiles_changed = controls.tiles != self.desktop_controls.tiles;
+            if self.desktop_controls.dock_alignment != controls.dock_alignment
+                || self.desktop_controls.dock_size != controls.dock_size
+            {
+                self.dock_hits = None;
+                self.dock_pressed = None;
+                self.dock_menu = None;
+                self.dock_menu_press = None;
+            }
+            self.desktop_controls = controls;
+            self.workspace_swipe.cancel();
+            self.overview_pinch.cancel();
+            self.panel_swipe = None;
+            if tiles_changed && self.status_panel == Panel::Settings {
+                self.status_focus = None;
+                self.status_hovered = None;
+                self.status_pressed = None;
+                self.status_slider = None;
+            }
+            self.redraw = true;
+        }
+        let appearance = crate::preferences::display_appearance(self.status.local_minutes);
         if self.appearance != appearance {
             self.appearance = appearance;
             self.refresh_status();
@@ -500,6 +590,7 @@ impl State {
                 self.workspaces.settle();
                 self.overview.settle();
                 self.opening_windows.clear();
+                self.placement_motion.clear();
                 self.minimize_motion.clear();
                 self.minimize_anchors.clear();
             }
@@ -543,6 +634,7 @@ impl State {
         }
         self.dock_menu = None;
         self.status_slider = None;
+        self.panel_swipe = None;
         self.output.set_preferred(mode);
         self.output
             .change_current_state(Some(mode), None, None, None);
@@ -603,3 +695,35 @@ delegate_compositor!(State);
 delegate_output!(State);
 delegate_shm!(State);
 delegate_viewporter!(State);
+
+/// Reads XKB model, layout, variant and options from Debian's keyboard(5) file.
+fn keyboard_settings(file: &str) -> [String; 4] {
+    let mut values: [String; 4] = Default::default();
+    for line in file.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let index = match key.trim() {
+            "XKBMODEL" => 0,
+            "XKBLAYOUT" => 1,
+            "XKBVARIANT" => 2,
+            "XKBOPTIONS" => 3,
+            _ => continue,
+        };
+        values[index] = value.trim().trim_matches(['"', '\'']).to_owned();
+    }
+    values
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn keyboard_settings_follow_the_installed_layout() {
+        let file = "# KEYBOARD CONFIGURATION FILE\nXKBMODEL=\"pc105\"\nXKBLAYOUT=\"de,us\"\nXKBVARIANT=\"nodeadkeys,\"\nXKBOPTIONS='grp:alt_shift_toggle'\nBACKSPACE=\"guess\"\n";
+        assert_eq!(
+            super::keyboard_settings(file),
+            ["pc105", "de,us", "nodeadkeys,", "grp:alt_shift_toggle"].map(String::from)
+        );
+        assert_eq!(super::keyboard_settings(""), <[String; 4]>::default());
+    }
+}

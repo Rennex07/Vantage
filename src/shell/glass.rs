@@ -1,13 +1,14 @@
+use crate::render_backend::{
+    FrameShaderExt, RendererShaderExt, SceneError, SceneRenderer, SceneTexture, ShaderParameters,
+    TextureProgram, finish_offscreen,
+};
 use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            Bind, Frame, Offscreen, Renderer, Texture,
+            Bind, Offscreen, Renderer, Texture,
             element::{Element, Id},
-            gles::{
-                GlesError, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName,
-                UniformType,
-            },
+            gles::{Uniform, UniformName, UniformType},
             utils::{CommitCounter, draw_render_elements},
         },
     },
@@ -41,8 +42,8 @@ pub struct GlassStyle<'a> {
 }
 
 pub struct Glass {
-    gaussian: GlesTexProgram,
-    frost: GlesTexProgram,
+    gaussian: TextureProgram,
+    frost: TextureProgram,
     textures: Option<Buffers>,
     lock: Option<LockBlur>,
     backdrops: Vec<BackdropCache>,
@@ -65,7 +66,7 @@ struct BackdropKey {
 
 struct BackdropCache {
     key: Option<BackdropKey>,
-    texture: GlesTexture,
+    texture: SceneTexture,
 }
 
 #[derive(Clone, PartialEq)]
@@ -135,28 +136,28 @@ struct LockBlur {
     size: Size<i32, Physical>,
     theme: Theme,
     moving: bool,
-    horizontal: GlesTexture,
-    vertical: GlesTexture,
+    horizontal: SceneTexture,
+    vertical: SceneTexture,
 }
 
 struct Buffers {
-    scene: GlesTexture,
-    horizontal: GlesTexture,
-    blurred: GlesTexture,
+    scene: SceneTexture,
+    horizontal: SceneTexture,
+    blurred: SceneTexture,
     downsample: i32,
 }
 
 impl Glass {
-    pub fn new(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
+    pub fn new(renderer: &mut SceneRenderer) -> Result<Self, SceneError> {
         Ok(Self {
-            gaussian: renderer.compile_custom_texture_shader(
+            gaussian: renderer.compile_shell_texture(
                 include_str!("gaussian.frag"),
                 &[
                     UniformName::new("direction", UniformType::_2f),
                     UniformName::new("texel", UniformType::_2f),
                 ],
             )?,
-            frost: renderer.compile_custom_texture_shader(
+            frost: renderer.compile_shell_texture(
                 include_str!("frost.frag"),
                 &[
                     UniformName::new("panel_origin", UniformType::_2f),
@@ -183,14 +184,18 @@ impl Glass {
         self.backdrops.clear();
     }
 
+    pub fn invalidate_lock_blur(&mut self) {
+        self.lock = None;
+    }
+
     pub fn lock_blur(
         &mut self,
-        renderer: &mut GlesRenderer,
-        wallpaper: &GlesTexture,
+        renderer: &mut SceneRenderer,
+        wallpaper: &SceneTexture,
         size: Size<i32, Physical>,
         theme: Theme,
         moving: bool,
-    ) -> Result<GlesTexture, GlesError> {
+    ) -> Result<SceneTexture, SceneError> {
         if let Some(cache) = &self.lock
             && cache.size == size
             && cache.theme == theme
@@ -219,7 +224,7 @@ impl Glass {
                 Rectangle::from_size(reduced.into()),
                 1.0,
             )?;
-            let _ = frame.finish()?;
+            finish_offscreen(frame)?;
         }
         blur_pass(
             renderer,
@@ -242,12 +247,12 @@ impl Glass {
 
     pub fn compose(
         &mut self,
-        renderer: &mut GlesRenderer,
-        wallpaper: &GlesTexture,
+        renderer: &mut SceneRenderer,
+        wallpaper: &SceneTexture,
         size: Size<i32, Physical>,
         windows: &WindowScene,
         style: GlassStyle<'_>,
-    ) -> Result<&GlesTexture, GlesError> {
+    ) -> Result<&SceneTexture, SceneError> {
         let downsample = if style.full_effects { 4 } else { 8 };
         if !self.textures.as_ref().is_some_and(|buffers| {
             buffers.scene.size().w == size.w
@@ -281,7 +286,7 @@ impl Glass {
             let mut frame = renderer.render(&mut scene, size, SURFACE_TRANSFORM)?;
             wallpaper::draw(&mut frame, wallpaper, bounds, 1.0)?;
             crate::session::dim_wallpaper(&mut frame, bounds, style.overview, style.theme)?;
-            let _ = frame.finish()?;
+            finish_offscreen(frame)?;
         }
 
         // The element list runs front to back. Frost only what has already been drawn
@@ -299,7 +304,7 @@ impl Glass {
                     &windows.elements[panel.behind..remaining],
                     &[bounds],
                 )?;
-                let _ = frame.finish()?;
+                finish_offscreen(frame)?;
             }
             remaining = panel.behind;
             // The framebuffer binding retains a reference to the scene texture.
@@ -431,35 +436,35 @@ impl Glass {
                 )
                     .into(),
             );
-            frame.render_texture_from_to(
+            frame.render_shell_texture(
                 entry
                     .as_ref()
                     .map_or(&buffers.blurred, |entry| &entry.texture),
                 source,
                 panel.bounds,
                 &[Rectangle::new(visible.loc - panel.bounds.loc, visible.size)],
-                &[],
-                Transform::Normal,
-                panel.opacity,
-                Some(&self.frost),
-                &[
-                    Uniform::new("panel_origin", (x as f32, y as f32)),
-                    Uniform::new("output_size", (size.w as f32, size.h as f32)),
-                    Uniform::new(
-                        "blur_texel",
-                        (1.0 / low_size.w as f32, 1.0 / low_size.h as f32),
-                    ),
-                    Uniform::new("corner_radius", panel.radius),
-                    Uniform::new("surface_color", (r as f32, g as f32, b as f32)),
-                    Uniform::new("daylight", daylight),
-                    Uniform::new("full_quality", f32::from(style.full_effects)),
-                    Uniform::new(
-                        "panel_size",
-                        (panel.bounds.size.w as f32, panel.bounds.size.h as f32),
-                    ),
-                ],
+                ShaderParameters {
+                    program: &self.frost,
+                    alpha: panel.opacity,
+                    uniforms: &[
+                        Uniform::new("panel_origin", (x as f32, y as f32)),
+                        Uniform::new("output_size", (size.w as f32, size.h as f32)),
+                        Uniform::new(
+                            "blur_texel",
+                            (1.0 / low_size.w as f32, 1.0 / low_size.h as f32),
+                        ),
+                        Uniform::new("corner_radius", panel.radius),
+                        Uniform::new("surface_color", (r as f32, g as f32, b as f32)),
+                        Uniform::new("daylight", daylight),
+                        Uniform::new("full_quality", f32::from(style.full_effects)),
+                        Uniform::new(
+                            "panel_size",
+                            (panel.bounds.size.w as f32, panel.bounds.size.h as f32),
+                        ),
+                    ],
+                },
             )?;
-            let _ = frame.finish()?;
+            finish_offscreen(frame)?;
             if let Some(mut entry) = entry {
                 entry.key = key;
                 next.push(entry);
@@ -475,7 +480,7 @@ impl Glass {
         if remaining > 0 {
             let mut frame = renderer.render(&mut scene, size, SURFACE_TRANSFORM)?;
             draw_render_elements(&mut frame, 1.0, &windows.elements[..remaining], &[bounds])?;
-            let _ = frame.finish()?;
+            finish_offscreen(frame)?;
         }
         drop(scene);
         // Publish only after the entire composition succeeded.
@@ -539,51 +544,51 @@ fn source_footprint(
 }
 
 fn blur_pass(
-    renderer: &mut GlesRenderer,
-    shader: &GlesTexProgram,
-    source: &GlesTexture,
-    destination: &mut GlesTexture,
+    renderer: &mut SceneRenderer,
+    shader: &TextureProgram,
+    source: &SceneTexture,
+    destination: &mut SceneTexture,
     direction: (f32, f32),
-) -> Result<(), GlesError> {
+) -> Result<(), SceneError> {
     let dimensions = destination.size();
     let region = Rectangle::from_size((dimensions.w, dimensions.h).into());
     blur_pass_region(renderer, shader, source, destination, direction, region)
 }
 
 fn blur_pass_region(
-    renderer: &mut GlesRenderer,
-    shader: &GlesTexProgram,
-    source: &GlesTexture,
-    destination: &mut GlesTexture,
+    renderer: &mut SceneRenderer,
+    shader: &TextureProgram,
+    source: &SceneTexture,
+    destination: &mut SceneTexture,
     direction: (f32, f32),
     region: Rectangle<i32, Physical>,
-) -> Result<(), GlesError> {
+) -> Result<(), SceneError> {
     let dimensions = destination.size();
     let size = (dimensions.w, dimensions.h).into();
     let bounds = Rectangle::from_size(size);
     let mut target = renderer.bind(destination)?;
     let mut frame = renderer.render(&mut target, size, SURFACE_TRANSFORM)?;
-    frame.render_texture_from_to(
+    frame.render_shell_texture(
         source,
         Rectangle::from_size(source.size().to_f64()),
         bounds,
         &[region],
-        &[],
-        Transform::Normal,
-        1.0,
-        Some(shader),
-        &[
-            Uniform::new("direction", direction),
-            Uniform::new(
-                "texel",
-                (
-                    1.0_f32 / source.size().w as f32,
-                    1.0_f32 / source.size().h as f32,
+        ShaderParameters {
+            program: shader,
+            alpha: 1.0,
+            uniforms: &[
+                Uniform::new("direction", direction),
+                Uniform::new(
+                    "texel",
+                    (
+                        1.0_f32 / source.size().w as f32,
+                        1.0_f32 / source.size().h as f32,
+                    ),
                 ),
-            ),
-        ],
+            ],
+        },
     )?;
-    let _ = frame.finish()?;
+    finish_offscreen(frame)?;
     Ok(())
 }
 

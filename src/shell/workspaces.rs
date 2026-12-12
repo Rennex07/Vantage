@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
+use vantage::ui_motion::WORKSPACE_SWITCH;
+
 use super::timeline::{Animation, Ease};
 
 pub const WORKSPACE_COUNT: usize = 3;
-const SWITCH: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub struct Workspaces {
@@ -21,7 +22,7 @@ impl Workspaces {
         // Full workspace switches retain their normal duration. A small
         // reversal should not spend another full 300 ms crawling back.
         let duration = if animate {
-            SWITCH.mul_f64(distance.clamp(0.30, 1.0))
+            WORKSPACE_SWITCH.mul_f64(distance.clamp(0.30, 1.0))
         } else {
             Duration::ZERO
         };
@@ -166,7 +167,7 @@ mod tests {
         let start = Instant::now();
         let mut workspaces = Workspaces::default();
         workspaces.select(1, start, true);
-        let reversal = start + SWITCH / 5;
+        let reversal = start + WORKSPACE_SWITCH / 5;
         let visible = workspaces.position(reversal);
         assert!(visible > 0.0 && visible < 0.3);
         workspaces.select(0, reversal, true);
@@ -182,14 +183,14 @@ mod tests {
     #[test]
     fn switching_again_continues_from_the_visible_position() {
         let start = Instant::now();
-        let midway = start + SWITCH / 2;
+        let midway = start + WORKSPACE_SWITCH / 2;
         let mut workspaces = Workspaces::default();
         workspaces.select(2, start, true);
         assert_eq!(workspaces.position(midway), 1.0);
         workspaces.select(0, midway, true);
         assert_eq!(workspaces.position(midway), 1.0);
-        assert_eq!(workspaces.position(midway + SWITCH), 0.0);
-        workspaces.finish_frame(midway + SWITCH);
+        assert_eq!(workspaces.position(midway + WORKSPACE_SWITCH), 0.0);
+        workspaces.finish_frame(midway + WORKSPACE_SWITCH);
         assert!(!workspaces.is_animating());
     }
 }

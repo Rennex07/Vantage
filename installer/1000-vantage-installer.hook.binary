@@ -6,16 +6,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # GRUB's EFI framebuffer inherits gfxmode. Keep 800x600 as a fallback.
-grep -Eq '^[[:space:]]*set gfxmode=800x600$' boot/grub/config.cfg
+grep -Eq '^[[:space:]]*set gfxmode=(800x600|1024x768,800x600,auto)$' boot/grub/config.cfg
 sed -i 's/gfxmode=800x600/gfxmode=1024x768,800x600,auto/' boot/grub/config.cfg
 # BIOS uses a VESA mode number. Change the primary graphical installer entry.
-grep -A5 '^label installstart$' isolinux/install.cfg | grep -q 'append vga=788'
+grep -A5 '^label installstart$' isolinux/install.cfg | grep -Eq 'append vga=(788|791)([[:space:]]|$)'
 sed -i '/^label installstart$/,/^$/s/append vga=788/append vga=791/' isolinux/install.cfg
 
 # Brand the regular entry without changing installer arguments or rescue modes.
-grep -q "menuentry 'Start installer'" boot/grub/install_start.cfg
+grep -Eq "menuentry '(Start installer|Install Vantage)'" boot/grub/install_start.cfg
 sed -i "s/menuentry 'Start installer'/menuentry 'Install Vantage'/" boot/grub/install_start.cfg
-grep -q 'menu label Start \^installer' isolinux/install.cfg
+grep -Eq 'menu label (Start \^installer|\^Install Vantage)' isolinux/install.cfg
 sed -i 's/menu label Start \^installer/menu label ^Install Vantage/' isolinux/install.cfg
 
 for archive in install/initrd.gz install/gtk/initrd.gz; do
@@ -25,9 +25,10 @@ for archive in install/initrd.gz install/gtk/initrd.gz; do
         cd "$work/initrd"
         cpio -id --quiet --no-absolute-filenames < "$work/initrd.cpio"
         localechooser=usr/bin/localechooser
-        grep -Eq '^[[:space:]]*20\).*country shortlist' "$localechooser"
-        grep -Eq '^[[:space:]]*24\).*We have a country' "$localechooser"
-        awk -v replacement="$assets/localechooser-country.inc" '
+        if ! grep -q 'db_input critical vantage-installer/country' "$localechooser"; then
+            grep -Eq '^[[:space:]]*20\).*country shortlist' "$localechooser"
+            grep -Eq '^[[:space:]]*24\).*We have a country' "$localechooser"
+            awk -v replacement="$assets/localechooser-country.inc" '
             /^[[:space:]]*20\)/ {
                 print "       20) # Select a country"
                 while ((getline line < replacement) > 0) print line
@@ -42,13 +43,15 @@ for archive in install/initrd.gz install/gtk/initrd.gz; do
                 print "\t\t\tcontinue"
                 print "\t\tfi"
             }
-        ' "$localechooser" > localechooser.new
-        cat localechooser.new > "$localechooser"
-        rm localechooser.new
+            ' "$localechooser" > localechooser.new
+            cat localechooser.new > "$localechooser"
+            rm localechooser.new
+        fi
         sh -n "$localechooser"
         install -D -m 644 "$assets/location.templates" var/lib/dpkg/info/vantage-location.templates
         install -D -m 644 "$assets/installer-path.sh" usr/lib/debian-installer.d/S68vantage-path
         install -D -m 755 "$assets/installer-time-zone.sh" usr/local/sbin/tzsetup
+        install -D -m 755 "$assets/59vantage-apt-sources" usr/lib/finish-install.d/59vantage-apt-sources
         if [ -f etc/gtk-2.0/gtkrc ]; then
             sed -i '/^gtk-font-name[[:space:]]*=/s/DejaVu Sans 9/DejaVu Sans 11/' etc/gtk-2.0/gtkrc
             # These regular files are the targets of the installer banner links.
@@ -64,6 +67,8 @@ for archive in install/initrd.gz install/gtk/initrd.gz; do
         fi
         find . -print0 | cpio --null -o -H newc --quiet > "$work/initrd.cpio"
     )
-    gzip -n -c "$work/initrd.cpio" > "$archive"
+    # The input can be hard-linked to live-build's downloaded installer cache.
+    gzip -n -c "$work/initrd.cpio" > "$archive.new"
+    mv -- "$archive.new" "$archive"
     rm -rf "$work/initrd"
 done

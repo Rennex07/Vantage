@@ -1,11 +1,9 @@
+use crate::render_backend::SceneRenderer;
 use std::time::{Duration, Instant};
 
 use smithay::{
-    backend::renderer::{
-        element::{
-            AsRenderElements, Id, surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
-        },
-        gles::GlesRenderer,
+    backend::renderer::element::{
+        AsRenderElements, Id, surface::WaylandSurfaceRenderElement, utils::RescaleRenderElement,
     },
     delegate_xdg_shell,
     desktop::{PopupKind, Space, Window, WindowSurfaceType, space::SpaceElement},
@@ -25,7 +23,7 @@ use smithay::{
 use crate::shell::{
     glass::FrostedWindow,
     launch::{App, Target},
-    motion::{Opening, Pose},
+    motion::{Opening, Pose, WindowPlacement},
     status::BAR_HEIGHT,
     timeline::{Animation, Ease},
 };
@@ -34,7 +32,7 @@ use super::{State, input::BUTTON_LEFT};
 
 #[derive(Default)]
 pub struct WindowScene {
-    pub elements: Vec<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
+    pub elements: Vec<RescaleRenderElement<WaylandSurfaceRenderElement<SceneRenderer>>>,
     pub glass: Vec<FrostedWindow>,
     pub close_candidate: Option<CloseCandidate>,
 }
@@ -82,6 +80,9 @@ impl State {
         };
         let toplevel = window.toplevel().expect("Wayland window");
         let was_empty = window.bbox().size.is_empty();
+        let now = Instant::now();
+        let offset = (0, 0).into();
+        let location = self.spaces[index].element_location(&window);
         window.on_commit();
         let is_empty = window.bbox().size.is_empty();
         if !toplevel.is_initial_configure_sent() && (was_empty || !is_empty) {
@@ -155,7 +156,39 @@ impl State {
             }
             return;
         }
-        self.apply_window_geometry(&window);
+        let previous_size = self.apply_window_geometry(&window);
+        if let Some(previous_size) = previous_size
+            && !was_empty
+            && index == self.workspaces.active
+            && self.placement_motion_enabled(now)
+            && !self.minimized_windows.contains(&window)
+            && self
+                .dragged_window
+                .as_ref()
+                .is_none_or(|drag| drag.window != window)
+            && let Some(location) = location
+            && let Some(after) = self.window_target(&self.spaces[index], &window, offset)
+        {
+            let before = Rectangle::new(location.to_f64(), previous_size.to_f64());
+            let from = self.placement_rect(&window, before, offset, now);
+            self.placement_motion.retain(|(other, _)| other != &window);
+            if from != after {
+                self.opening_windows.retain(|(other, _)| other != &window);
+                self.minimize_motion.retain(|(other, _)| other != &window);
+                self.minimize_anchors.retain(|(other, _)| other != &window);
+                self.placement_motion
+                    .push((window, WindowPlacement::new(from, now)));
+            }
+        }
+    }
+
+    fn placement_motion_enabled(&self, now: Instant) -> bool {
+        !self.appearance.reduce_motion
+            && self.control_snapshot.battery_saver != Some(true)
+            && !self.lock_active()
+            && !self.overview.open
+            && self.overview.amount(now) == 0.0
+            && !self.workspaces.is_animating()
     }
 
     fn note_window_closed(&mut self, index: usize, window: &Window) {
@@ -191,6 +224,7 @@ impl State {
         if index == self.workspaces.active {
             return;
         }
+        self.placement_motion.clear();
         self.dragged_window = None;
         self.finish_resize();
         self.focus_window(None);
@@ -264,6 +298,7 @@ impl State {
     }
 
     fn animate_minimize(&mut self, window: &Window, minimized: bool) {
+        self.placement_motion.retain(|(other, _)| other != window);
         if self.appearance.reduce_motion
             || self.overview.open
             || self.lock_active()
@@ -284,7 +319,7 @@ impl State {
             .iter_mut()
             .find(|(other, _)| other == window)
         {
-            track.retarget(target, now, Duration::from_millis(180), Ease::Out);
+            track.retarget(target, now, vantage::ui_motion::NAVIGATION, Ease::Out);
         } else {
             if let Some(anchor) = self
                 .dock_target(window)
@@ -294,7 +329,7 @@ impl State {
             }
             let mut track = Animation::default();
             track.retarget(1.0 - target, now, Duration::ZERO, Ease::Out);
-            track.retarget(target, now, Duration::from_millis(180), Ease::Out);
+            track.retarget(target, now, vantage::ui_motion::NAVIGATION, Ease::Out);
             self.minimize_motion.push((window.clone(), track));
         }
     }
@@ -462,24 +497,30 @@ impl State {
         let offset = self.workspace_offset(active, self.workspaces.position(now));
         let space = &self.spaces[active];
         let fullscreen = self.fullscreen_window(active);
-        space.elements().rev().find_map(|window| {
+        for window in space.elements().rev() {
             if self.minimized_windows.contains(window)
                 || fullscreen.is_some_and(|top| top != window)
             {
-                return None;
+                continue;
             }
-            let target = self.window_target(space, window, offset)?;
-            let pose = self.window_pose(window, target, now);
+            let Some(target) = self.window_target(space, window, offset) else {
+                continue;
+            };
+            let pose = self.window_pose(window, target, offset, now);
             // Wayland pointer coordinates are translation-only. The client can receive
             // keys immediately and starts receiving pointer input at its full size.
             if pose.rect.size != target.size || pose.opacity < 0.5 {
-                return None;
+                if pose.opacity > 0.0 && pose.rect.contains(position) {
+                    return None;
+                }
+                continue;
             }
             let origin = pose.rect.loc.to_i32_round() - window.geometry().loc;
-            window
-                .is_in_input_region(&(position - origin.to_f64()))
-                .then_some((window, origin))
-        })
+            if window.is_in_input_region(&(position - origin.to_f64())) {
+                return Some((window, origin));
+            }
+        }
+        None
     }
 
     fn fullscreen_window(&self, index: usize) -> Option<&Window> {
@@ -510,7 +551,7 @@ impl State {
 
     pub fn window_elements(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         position: f64,
         now: Instant,
     ) -> WindowScene {
@@ -546,7 +587,7 @@ impl State {
                 let Some(target) = self.window_target(space, window, offset) else {
                     continue;
                 };
-                let mut pose = self.window_pose(window, target, now);
+                let mut pose = self.window_pose(window, target, offset, now);
                 if minimized && overview > 0.0 {
                     pose.opacity *= overview as f32;
                 }
@@ -586,12 +627,13 @@ impl State {
                 ));
                 let pivot = pose.rect.loc.to_i32_round();
                 let origin = pivot - window.geometry().loc;
-                let elements = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    (origin.x, origin.y).into(),
-                    1.0.into(),
-                    pose.opacity,
-                );
+                let elements = window
+                    .render_elements::<WaylandSurfaceRenderElement<SceneRenderer>>(
+                        renderer,
+                        (origin.x, origin.y).into(),
+                        1.0.into(),
+                        pose.opacity,
+                    );
                 let frontmost = windows.elements.is_empty();
                 windows.elements.extend(elements.into_iter().map(|element| {
                     RescaleRenderElement::from_element(element, (pivot.x, pivot.y).into(), scale)
@@ -607,6 +649,7 @@ impl State {
                     && !minimized
                     && !minimizing
                     && pose.opacity == 1.0
+                    && pose.rect == target
                     && !geometry::is_fullscreen(window)
                     && let Some(top) = window.toplevel()
                 {
@@ -643,10 +686,18 @@ impl State {
     }
 
     pub fn windows_are_opening(&self) -> bool {
-        !self.opening_windows.is_empty() || !self.minimize_motion.is_empty()
+        !self.opening_windows.is_empty()
+            || !self.minimize_motion.is_empty()
+            || !self.placement_motion.is_empty()
     }
 
     pub fn finish_window_openings(&mut self, now: Instant) {
+        if self.placement_motion_enabled(now) {
+            self.placement_motion
+                .retain(|(_, motion)| motion.active(now));
+        } else {
+            self.placement_motion.clear();
+        }
         self.opening_windows
             .retain(|(_, opening)| opening.active(now));
         self.minimize_motion.retain_mut(|(_, track)| {
@@ -697,14 +748,33 @@ impl State {
         ))
     }
 
-    fn window_pose(&self, window: &Window, rect: Rectangle<f64, Logical>, now: Instant) -> Pose {
+    fn placement_rect(
+        &self,
+        window: &Window,
+        target: Rectangle<f64, Logical>,
+        offset: Point<i32, Logical>,
+        now: Instant,
+    ) -> Rectangle<f64, Logical> {
+        self.placement_motion
+            .iter()
+            .find(|(other, _)| other == window)
+            .map_or(target, |(_, motion)| motion.rect(target, offset, now))
+    }
+
+    fn window_pose(
+        &self,
+        window: &Window,
+        rect: Rectangle<f64, Logical>,
+        offset: Point<i32, Logical>,
+        now: Instant,
+    ) -> Pose {
         let mut pose = self
             .opening_windows
             .iter()
             .find(|(opening, _)| opening == window)
             .map_or(
                 Pose {
-                    rect,
+                    rect: self.placement_rect(window, rect, offset, now),
                     opacity: 1.0,
                     card: None,
                 },
@@ -859,7 +929,15 @@ impl State {
         Some(area.to_physical(1))
     }
 
+    pub fn set_dock_reserve(&mut self, reserve: i32) {
+        if self.dock_reserve != reserve {
+            self.dock_reserve = reserve;
+            self.refresh_maximized_windows();
+        }
+    }
+
     pub(super) fn center_windows(&mut self) {
+        self.placement_motion.clear();
         self.dragged_window = None;
         self.finish_resize();
         for space in &mut self.spaces {

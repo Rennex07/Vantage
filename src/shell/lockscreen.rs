@@ -1,15 +1,14 @@
+use crate::render_backend::{SceneRenderer, SceneTexture};
 use std::{error::Error, path::Path};
 
-use smithay::{
-    backend::renderer::gles::{GlesRenderer, GlesTexture},
-    utils::{Logical, Physical, Point, Rectangle, Size},
-};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use vte4::gtk::cairo::{Context, Error as CairoError, FontWeight, Format, ImageSurface, LineCap};
 
-use super::{status::Status, theme};
+use super::theme;
 use crate::palette::{Mode, Theme, mix};
+use crate::preferences::LockClock;
 
-type ClockKey = (String, String, i32, (i8, i8));
+type ClockKey = (String, String, i32, LockClock, (i8, i8));
 const SIGN_WIDTH: i32 = 388;
 const SIGN_HEIGHT: i32 = 250;
 const FIELD: (f64, f64, f64, f64) = (34.0, 160.0, 320.0, 56.0);
@@ -46,25 +45,30 @@ struct SignKey {
 
 #[derive(Default)]
 pub struct LockScreen {
-    clock: Option<(ClockKey, GlesTexture)>,
-    hint: Option<(Theme, GlesTexture)>,
-    sign: Option<(SignKey, GlesTexture)>,
+    clock: Option<(ClockKey, SceneTexture)>,
+    hint: Option<(Theme, SceneTexture)>,
+    sign: Option<(SignKey, SceneTexture)>,
 }
 
 impl LockScreen {
     pub fn clock(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         output: Size<i32, Physical>,
-        status: &Status,
+        time: &str,
+        subtitle: &str,
+        style: LockClock,
         raster_shift: (i8, i8),
-    ) -> Result<&GlesTexture, Box<dyn Error>> {
+    ) -> Result<&SceneTexture, Box<dyn Error>> {
         let preferred = (output.h * 9 / 10).clamp(1, 1440);
-        let width = (output.w - 24).clamp(1, preferred);
+        let width = (f64::from((output.w - 24).clamp(1, preferred)) * style.scale())
+            .round()
+            .max(1.0) as i32;
         let key = (
-            status.clock.clone(),
-            status.date.clone(),
+            time.to_owned(),
+            subtitle.to_owned(),
             width,
+            style,
             raster_shift,
         );
         if self.clock.as_ref().is_none_or(|(old, _)| *old != key) {
@@ -74,18 +78,22 @@ impl LockScreen {
                 |ctx| {
                     let scale = f64::from(width) / 560.0;
                     ctx.scale(scale, scale);
-                    theme::display_font(ctx, 146.0);
-                    let measured = ctx.text_extents(&status.clock)?.x_advance();
+                    let face = |size| match style {
+                        LockClock::Classic => theme::font(ctx, size, FontWeight::Normal),
+                        LockClock::Contours | LockClock::Compact => theme::display_font(ctx, size),
+                    };
+                    face(146.0);
+                    let measured = ctx.text_extents(time)?.x_advance();
                     if measured > 520.0 {
-                        theme::display_font(ctx, 146.0 * 520.0 / measured);
+                        face(146.0 * 520.0 / measured);
                     }
                     theme::ink(ctx, (0.04, 0.035, 0.055), 0.43);
-                    centered(ctx, &status.clock, 280.0, 132.0)?;
+                    centered(ctx, time, 280.0, 132.0)?;
                     theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
-                    centered(ctx, &status.clock, 280.0, 128.0)?;
+                    centered(ctx, time, 280.0, 128.0)?;
                     theme::font(ctx, 19.0, FontWeight::Bold);
                     theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
-                    centered(ctx, &status.date, 280.0, 171.0)
+                    centered(ctx, subtitle, 280.0, 171.0)
                 },
                 |pixels| {
                     let phase = match raster_shift {
@@ -105,9 +113,9 @@ impl LockScreen {
 
     pub fn hint(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         colors: Theme,
-    ) -> Result<&GlesTexture, Box<dyn Error>> {
+    ) -> Result<&SceneTexture, Box<dyn Error>> {
         if self.hint.as_ref().is_none_or(|(old, _)| *old != colors) {
             let tint = colors.colors().surface;
             let texture = theme::texture(renderer, (184, 44).into(), |ctx| {
@@ -129,12 +137,12 @@ impl LockScreen {
 
     pub fn sign_in(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         width: i32,
         colors: Theme,
         sign: SignIn<'_>,
         solid: bool,
-    ) -> Result<&GlesTexture, Box<dyn Error>> {
+    ) -> Result<&SceneTexture, Box<dyn Error>> {
         let key = SignKey {
             user: sign.user.to_owned(),
             dots: sign.dots,

@@ -1,8 +1,11 @@
 use std::{
+    cell::{Cell, RefCell},
     env,
     ffi::OsStr,
-    io,
+    fs, io,
+    path::{Path, PathBuf},
     process::{Child, Command},
+    rc::Rc,
     thread,
 };
 
@@ -13,6 +16,8 @@ use crate::{
     preferences::{self, DockPin, SETTINGS_APP_ID},
 };
 
+mod first_run;
+mod notes;
 mod settings;
 pub mod x11;
 
@@ -24,6 +29,7 @@ pub enum Tool {
     Sound,
     Mixer,
     Settings,
+    FirstRun,
 }
 
 impl Tool {
@@ -33,13 +39,19 @@ impl Tool {
 
     pub fn open_with_x11(self, socket: &OsStr, x11: Option<&x11::X11>) -> io::Result<()> {
         let mut command = match self {
-            Self::Apps | Self::Network | Self::Bluetooth | Self::Settings | Self::Sound => {
+            Self::Apps
+            | Self::Network
+            | Self::Bluetooth
+            | Self::Settings
+            | Self::Sound
+            | Self::FirstRun => {
                 let mut command = Command::new(env::current_exe()?);
                 command.arg(match self {
                     Self::Apps => "--apps",
                     Self::Network => "--network",
                     Self::Bluetooth => "--bluetooth",
                     Self::Sound => "--sound",
+                    Self::FirstRun => "--first-run",
                     _ => "--settings",
                 });
                 command
@@ -127,16 +139,214 @@ pub fn run_launcher() -> glib::ExitCode {
     app.run_with_args(&["vantage-apps"])
 }
 
-pub fn run_settings(page: &'static str) -> glib::ExitCode {
-    let app = gtk::Application::builder()
+/// Opens Settings, or raises the running window. `None` keeps its current page.
+pub fn run_settings(page: Option<&'static str>) -> glib::ExitCode {
+    let flags = gio::ApplicationFlags::HANDLES_COMMAND_LINE;
+    let mut app = gtk::Application::builder()
         .application_id("org.vantage.Settings")
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .flags(flags)
         .build();
-    app.connect_activate(move |app| settings::show(app, page));
-    app.run_with_args(&["vantage-settings"])
+    if let Err(error) = app.register(gio::Cancellable::NONE) {
+        eprintln!("Settings could not register as a single window: {error}");
+        app = gtk::Application::builder()
+            .application_id("org.vantage.Settings")
+            .flags(flags | gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+    }
+    // A second launch forwards its page to the running Settings window.
+    app.connect_command_line(|app, command| {
+        let page = command
+            .arguments()
+            .get(1)
+            .and_then(|page| page.to_str())
+            .and_then(settings::page_id);
+        settings::present(app, page);
+        glib::ExitCode::SUCCESS
+    });
+    let mut args = vec!["vantage-settings"];
+    args.extend(page);
+    app.run_with_args(&args)
+}
+
+pub fn run_notes(note: Option<&str>) -> glib::ExitCode {
+    notes::run(note)
+}
+
+pub fn run_first_run() -> glib::ExitCode {
+    first_run::run()
+}
+
+pub fn settings_page(id: &str) -> Option<&'static str> {
+    settings::page_id(id)
+}
+
+struct LauncherEntry {
+    id: Option<String>,
+    app: Option<gio::AppInfo>,
+    page: Option<&'static str>,
+    note: Option<String>,
+    file: Option<gio::File>,
+    title: String,
+    terms: String,
+    icon: Option<gio::Icon>,
+}
+
+fn launcher_entries() -> Vec<LauncherEntry> {
+    let executable = env::current_exe().ok();
+    let mut apps: Vec<_> = gio::AppInfo::all()
+        .into_iter()
+        .filter(|app| {
+            app.should_show() && !app.id().is_some_and(|id| id == "vantage-current.desktop")
+        })
+        .map(|app| (app.id().map(|id| id.to_string()), app))
+        .collect();
+    if let Some(executable) = &executable
+        && let Ok(app) = gio::AppInfo::create_from_commandline(
+            format!(
+                "{} --settings",
+                glib::shell_quote(executable).to_string_lossy()
+            ),
+            Some("Settings"),
+            gio::AppInfoCreateFlags::NONE,
+        )
+    {
+        apps.push((Some(SETTINGS_APP_ID.to_owned()), app));
+    }
+    let mut entries: Vec<_> = apps
+        .into_iter()
+        .map(|(id, app)| {
+            let title = app_name(&app).to_string();
+            let terms = format!(
+                "{} {}",
+                app.display_name(),
+                id.as_deref().unwrap_or_default()
+            );
+            let icon = if id.as_deref() == Some(SETTINGS_APP_ID) {
+                Some(gio::ThemedIcon::new("preferences-system-symbolic").upcast())
+            } else {
+                app.icon()
+            };
+            LauncherEntry {
+                id,
+                app: Some(app),
+                page: None,
+                note: None,
+                file: None,
+                title,
+                terms: terms.to_lowercase(),
+                icon,
+            }
+        })
+        .collect();
+    entries.extend(
+        settings::PAGES
+            .iter()
+            .map(|&(id, title, icon, terms)| LauncherEntry {
+                id: None,
+                app: None,
+                page: Some(id),
+                note: None,
+                file: None,
+                title: title.into(),
+                terms: format!("settings {terms}"),
+                icon: Some(gio::ThemedIcon::new(icon).upcast()),
+            }),
+    );
+    for pin in preferences::dock_pins() {
+        if !entries
+            .iter()
+            .any(|entry| entry.id.as_deref() == Some(&pin.id))
+        {
+            entries.push(LauncherEntry {
+                title: pin.id.trim_end_matches(".desktop").into(),
+                terms: pin.id.to_lowercase(),
+                id: Some(pin.id),
+                app: None,
+                page: None,
+                note: None,
+                file: None,
+                icon: None,
+            });
+        }
+    }
+    entries
+}
+
+fn folder_entries(path: &Path) -> io::Result<Vec<LauncherEntry>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let title = name.to_string_lossy();
+        if title.starts_with('.') || !entry.file_type()?.is_file() {
+            continue;
+        }
+        if files.len() == 2048 {
+            return Err(io::Error::other("Choose a folder with up to 2,048 files."));
+        }
+        files.push(LauncherEntry {
+            id: None,
+            app: None,
+            page: None,
+            note: None,
+            file: Some(gio::File::for_path(entry.path())),
+            title: title.into_owned(),
+            terms: String::new(),
+            icon: Some(gio::ThemedIcon::new("text-x-generic-symbolic").upcast()),
+        });
+    }
+    Ok(files)
+}
+
+fn search_rank(title: &str, terms: &str, query: &str) -> Option<u8> {
+    let title = title.to_lowercase();
+    if query.is_empty() || title == query {
+        Some(0)
+    } else if title.starts_with(query) {
+        Some(1)
+    } else if query.split_whitespace().all(|word| title.contains(word)) {
+        Some(2)
+    } else if query
+        .split_whitespace()
+        .all(|word| title.contains(word) || terms.contains(word))
+    {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn launcher_search_ranks_titles_above_settings_keywords() {
+    assert_eq!(
+        search_rank("Sound", "settings audio output", "sound"),
+        Some(0)
+    );
+    assert_eq!(
+        search_rank("Sound", "settings audio output", "sou"),
+        Some(1)
+    );
+    assert_eq!(
+        search_rank("Sound", "settings audio output", "audio output"),
+        Some(3)
+    );
+    assert_eq!(
+        search_rank("Sound", "settings audio output", "ethernet"),
+        None
+    );
+    assert_eq!(settings_page("sound"), Some("sound"));
+    assert_eq!(settings_page("missing"), None);
+}
+
+fn launcher_index(row: &gtk::ListBoxRow) -> usize {
+    row.widget_name().parse().expect("launcher row index")
 }
 
 fn show_launcher(app: &gtk::Application) {
+    let scope =
+        gtk::DropDown::from_strings(&["Apps & Settings", "Note titles", "Files in a folder"]);
+    scope.update_property(&[gtk::accessible::Property::Label("Search scope")]);
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search apps and settings")
         .build();
@@ -160,6 +370,11 @@ fn show_launcher(app: &gtk::Application) {
     body.set_margin_end(16);
     body.set_margin_top(14);
     body.set_margin_bottom(16);
+    let folder = Rc::new(RefCell::new(None::<PathBuf>));
+    let choose = gtk::Button::with_label("Choose folder");
+    choose.set_visible(false);
+    body.append(&scope);
+    body.append(&choose);
     body.append(&search);
     body.append(&scroll);
     body.append(&error);
@@ -171,56 +386,302 @@ fn show_launcher(app: &gtk::Application) {
         .default_height(460)
         .child(&body)
         .build();
-    install_style(&window);
+    install_style(&window, true);
 
-    let mut apps: Vec<_> = gio::AppInfo::all()
-        .into_iter()
-        .filter(|app| {
-            app.should_show() && !app.id().is_some_and(|id| id == "vantage-current.desktop")
-        })
-        .map(|app| (app.id().map(|id| id.to_string()), Some(app)))
-        .collect();
-    if let Ok(executable) = env::current_exe()
-        && let Ok(settings) = gio::AppInfo::create_from_commandline(
-            format!(
-                "{} --settings",
-                glib::shell_quote(executable).to_string_lossy()
-            ),
-            Some("Settings"),
-            gio::AppInfoCreateFlags::NONE,
-        )
-    {
-        apps.push((Some(SETTINGS_APP_ID.into()), Some(settings)));
-    }
-    let pins = preferences::dock_pins();
-    for pin in &pins {
-        if !apps.iter().any(|(id, _)| id.as_deref() == Some(&pin.id)) {
-            apps.push((Some(pin.id.clone()), None));
+    let entries = Rc::new(RefCell::new(Vec::<LauncherEntry>::new()));
+    let query = Rc::new(RefCell::new(String::new()));
+    list.set_filter_func({
+        let entries = entries.clone();
+        let query = query.clone();
+        move |row| {
+            let entries = entries.borrow();
+            let entry = &entries[launcher_index(row)];
+            let query = query.borrow();
+            ((entry.note.is_none() && entry.file.is_none()) || !query.is_empty())
+                && search_rank(&entry.title, &entry.terms, &query).is_some()
         }
-    }
-    let title_for = |(id, app): &(Option<String>, Option<gio::AppInfo>)| {
-        app.as_ref().map_or_else(
-            || {
-                id.as_deref()
-                    .unwrap_or_default()
-                    .trim_end_matches(".desktop")
-                    .into()
-            },
-            app_name,
-        )
+    });
+    list.set_sort_func({
+        let entries = entries.clone();
+        let query = query.clone();
+        move |left, right| {
+            let entries = entries.borrow();
+            let key = |row: &gtk::ListBoxRow| {
+                let entry = &entries[launcher_index(row)];
+                let query = query.borrow();
+                (
+                    search_rank(&entry.title, &entry.terms, &query).unwrap_or(u8::MAX),
+                    query.is_empty() && entry.page.is_some(),
+                    entry.title.to_lowercase(),
+                    entry.page.is_some(),
+                )
+            };
+            key(left).cmp(&key(right)).into()
+        }
+    });
+    let select_first = |list: &gtk::ListBox| {
+        let first = (0..)
+            .map_while(|index| list.row_at_index(index))
+            .find(gtk::ListBoxRow::is_child_visible);
+        list.select_row(first.as_ref());
     };
-    apps.sort_by_cached_key(|entry| title_for(entry).to_lowercase());
-    let theme = gtk::IconTheme::for_display(&WidgetExt::display(&window));
-    for entry in &apps {
-        let (id, app) = entry;
-        let name = title_for(entry);
-        let settings = id.as_deref() == Some(SETTINGS_APP_ID);
-        let app_icon = if settings {
-            Some(gio::ThemedIcon::new("emblem-system-symbolic").upcast())
-        } else {
-            app.as_ref().and_then(|app| app.icon())
+    let empty = gtk::Label::new(Some("No apps or settings match your search."));
+    list.set_placeholder(Some(&empty));
+    let refresh = {
+        let entries = entries.clone();
+        let list = list.downgrade();
+        let error = error.downgrade();
+        let scope = scope.downgrade();
+        let folder = folder.clone();
+        move || {
+            let Some(scope) = scope.upgrade() else { return };
+            let (Some(list), Some(error)) = (list.upgrade(), error.upgrade()) else {
+                return;
+            };
+            while let Some(row) = list.row_at_index(0) {
+                list.remove(&row);
+            }
+            error.set_visible(false);
+            let entries_next = match scope.selected() {
+                1 => notes::launcher_titles()
+                    .into_iter()
+                    .map(|(id, title)| LauncherEntry {
+                        id: None,
+                        app: None,
+                        page: None,
+                        note: Some(id),
+                        file: None,
+                        title,
+                        terms: String::new(),
+                        icon: Some(
+                            gio::ThemedIcon::new("accessories-text-editor-symbolic").upcast(),
+                        ),
+                    })
+                    .collect(),
+                2 => match folder.borrow().as_deref().map(folder_entries).transpose() {
+                    Ok(files) => files.unwrap_or_default(),
+                    Err(reason) => {
+                        error.set_label(&format!("Could not read the folder. {reason}"));
+                        error.set_visible(true);
+                        Vec::new()
+                    }
+                },
+                _ => launcher_entries(),
+            };
+            entries.replace(entries_next);
+            populate_launcher(&list, &error, &entries.borrow());
+            select_first(&list);
+        }
+    };
+    refresh();
+    scope.connect_selected_notify({
+        let refresh = refresh.clone();
+        let search = search.clone();
+        let empty = empty.clone();
+        let choose = choose.clone();
+        move |scope| {
+            search.set_text("");
+            choose.set_visible(scope.selected() == 2);
+            let (placeholder, hint) = match scope.selected() {
+                1 => ("Search note titles", "Type a note title to search."),
+                2 => ("Search file names", "Choose a folder and type a file name."),
+                _ => (
+                    "Search apps and settings",
+                    "No apps or settings match your search.",
+                ),
+            };
+            search.set_placeholder_text(Some(placeholder));
+            empty.set_label(hint);
+            refresh();
+            if choose.is_visible() {
+                choose.grab_focus();
+            } else {
+                search.grab_focus();
+            }
+        }
+    });
+    choose.connect_clicked({
+        let refresh = refresh.clone();
+        let scope = scope.downgrade();
+        let search = search.clone();
+        let choose = choose.downgrade();
+        let error = error.clone();
+        move |button| {
+            let dialog = gtk::FileDialog::builder()
+                .title("Choose a folder to search")
+                .build();
+            let parent = button.root().and_downcast::<gtk::Window>();
+            let (folder, choose, refresh, search, scope, error) = (
+                folder.clone(),
+                choose.clone(),
+                refresh.clone(),
+                search.clone(),
+                scope.clone(),
+                error.clone(),
+            );
+            dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+                if scope.upgrade().is_none_or(|scope| scope.selected() != 2) {
+                    return;
+                }
+                match result {
+                    Ok(file) => match file.path() {
+                        Some(path) => {
+                            if let Some(choose) = choose.upgrade() {
+                                let title = path.file_name().map_or_else(
+                                    || path.display().to_string(),
+                                    |name| name.to_string_lossy().into_owned(),
+                                );
+                                choose.set_label(&format!(
+                                    "Change folder · {}",
+                                    title.chars().take(30).collect::<String>()
+                                ));
+                            }
+                            folder.replace(Some(path));
+                            refresh();
+                            search.grab_focus();
+                        }
+                        None => {
+                            error.set_label("Choose a folder on this device.");
+                            error.set_visible(true);
+                        }
+                    },
+                    Err(reason) if !reason.matches(gtk::DialogError::Dismissed) => {
+                        error.set_label(&format!("Could not open the folder picker. {reason}"));
+                        error.set_visible(true);
+                    }
+                    Err(_) => (),
+                }
+            });
+        }
+    });
+    let monitor = gio::AppInfoMonitor::get();
+    let handler = Cell::new(Some(monitor.connect_changed(move |_| refresh())));
+    window.connect_destroy(move |_| {
+        if let Some(handler) = handler.take() {
+            monitor.disconnect(handler);
+        }
+    });
+    let search_list = list.downgrade();
+    let search_scroll = scroll.downgrade();
+    search.connect_changed(move |search| {
+        if let Some(list) = search_list.upgrade() {
+            query.replace(search.text().trim().to_lowercase());
+            list.invalidate_filter();
+            list.invalidate_sort();
+            select_first(&list);
+            if let Some(scroll) = search_scroll.upgrade() {
+                scroll.vadjustment().set_value(0.0);
+            }
+        }
+    });
+    let search_list = list.downgrade();
+    search.connect_activate(move |_| {
+        if let Some(list) = search_list.upgrade()
+            && let Some(row) = list.selected_row()
+        {
+            list.emit_by_name::<()>("row-activated", &[&row]);
+        }
+    });
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let keyboard_list = list.downgrade();
+    let keyboard_scroll = scroll.downgrade();
+    let launcher = window.downgrade();
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        use gtk::gdk::{Key, ModifierType};
+        if modifiers.intersects(ModifierType::CONTROL_MASK | ModifierType::ALT_MASK) {
+            return glib::Propagation::Proceed;
+        }
+        if key == Key::Escape {
+            if let Some(window) = launcher.upgrade() {
+                window.close();
+            }
+            return glib::Propagation::Stop;
+        }
+        let step = match key {
+            Key::Down => 1,
+            Key::Up => -1,
+            _ => return glib::Propagation::Proceed,
         };
-        let icon = app_icon.as_ref().map_or_else(
+        if let Some(list) = keyboard_list.upgrade() {
+            let index = list.selected_row().map_or(-1, |row| row.index());
+            let mut next = index + step;
+            while let Some(row) = list.row_at_index(next) {
+                if row.is_child_visible() {
+                    list.select_row(Some(&row));
+                    if let Some(scroll) = keyboard_scroll.upgrade()
+                        && let Some(bounds) = row.compute_bounds(&list)
+                    {
+                        scroll.vadjustment().clamp_page(
+                            f64::from(bounds.y()),
+                            f64::from(bounds.y() + bounds.height()),
+                        );
+                    }
+                    break;
+                }
+                next += step;
+            }
+        }
+        glib::Propagation::Stop
+    });
+    search.add_controller(keys);
+    let launcher = window.downgrade();
+    list.connect_row_activated(move |_, row| {
+        let Some(window) = launcher.upgrade() else {
+            return;
+        };
+        let entries = entries.borrow();
+        let entry = &entries[launcher_index(row)];
+        let result = if let Some(page) = entry.page {
+            spawn_launcher_app(&["--settings-page", page])
+        } else if let Some(file) = &entry.file {
+            let context = WidgetExt::display(&window).app_launch_context();
+            context.unsetenv("GDK_BACKEND");
+            gio::AppInfo::launch_default_for_uri(&file.uri(), Some(&context))
+                .map_err(|reason| reason.to_string())
+        } else if let Some(note) = &entry.note {
+            spawn_launcher_app(&["--open-note", note])
+        } else if let Some(app) = &entry.app {
+            if is_files(app) {
+                spawn_launcher_app(&["--files"])
+            } else {
+                let context = WidgetExt::display(&window).app_launch_context();
+                context.unsetenv("GDK_BACKEND");
+                app.launch(&[], Some(&context))
+                    .map_err(|failure| failure.to_string())
+            }
+        } else {
+            Err("This application is no longer available.".into())
+        };
+        match result {
+            Ok(()) => window.close(),
+            Err(failure) => {
+                error.set_label(&format!("Could not open {}. {failure}", entry.title));
+                error.set_visible(true);
+            }
+        }
+    });
+    window.present();
+    search.grab_focus();
+}
+
+fn spawn_launcher_app(args: &[&str]) -> Result<(), String> {
+    env::current_exe()
+        .and_then(|program| Command::new(program).args(args).spawn())
+        .map(|mut child| {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+        })
+        .map_err(|failure| failure.to_string())
+}
+
+fn populate_launcher(list: &gtk::ListBox, error: &gtk::Label, entries: &[LauncherEntry]) {
+    let pins = preferences::dock_pins();
+    let theme = gtk::IconTheme::for_display(&WidgetExt::display(list));
+    for (index, entry) in entries.iter().enumerate() {
+        let name = entry.title.clone();
+        let icon = entry.icon.as_ref().map_or_else(
             || gtk::Image::from_icon_name("application-x-executable"),
             gtk::Image::from_gicon,
         );
@@ -238,10 +699,23 @@ fn show_launcher(app: &gtk::Application) {
         row.set_margin_bottom(8);
         row.append(&icon);
         row.append(&title);
-        if let Some(id) = id.as_deref().filter(|id| preferences::valid_dock_id(id)) {
+        if entry.page.is_some() || entry.note.is_some() {
+            let detail = gtk::Label::new(Some(if entry.note.is_some() {
+                "Note"
+            } else {
+                "Settings"
+            }));
+            detail.add_css_class("dim-label");
+            row.append(&detail);
+        }
+        if let Some(id) = entry
+            .id
+            .as_deref()
+            .filter(|id| preferences::valid_dock_id(id))
+        {
             let pin = DockPin {
                 id: id.to_owned(),
-                icon: app_icon.as_ref().and_then(|icon| {
+                icon: entry.icon.as_ref().and_then(|icon| {
                     theme
                         .lookup_by_gicon(
                             icon,
@@ -267,7 +741,7 @@ fn show_launcher(app: &gtk::Application) {
             };
             set_label(&button, pins.iter().any(|entry| entry.id == id));
             let error = error.clone();
-            let installed = app.is_some();
+            let installed = entry.app.is_some();
             button.connect_clicked(move |button| {
                 let pinned = button.label().as_deref() == Some("Unpin");
                 if !pinned && !installed {
@@ -288,92 +762,11 @@ fn show_launcher(app: &gtk::Application) {
             });
             row.append(&button);
         }
-        list.append(&row);
+        let item = gtk::ListBoxRow::new();
+        item.set_widget_name(&index.to_string());
+        item.set_child(Some(&row));
+        list.append(&item);
     }
-    let search_for_filter = search.downgrade();
-    let names: Vec<_> = apps
-        .iter()
-        .map(|entry| {
-            let (id, app) = entry;
-            let name = title_for(entry);
-            app.as_ref().map_or_else(
-                || name.to_lowercase(),
-                |app| {
-                    format!(
-                        "{name} {} {}",
-                        app.display_name(),
-                        id.as_deref().unwrap_or_default()
-                    )
-                    .to_lowercase()
-                },
-            )
-        })
-        .collect();
-    list.set_filter_func(move |row| {
-        search_for_filter.upgrade().is_some_and(|search| {
-            names[row.index() as usize].contains(&search.text().trim().to_lowercase())
-        })
-    });
-    let search_list = list.downgrade();
-    search.connect_search_changed(move |_| {
-        if let Some(list) = search_list.upgrade() {
-            list.invalidate_filter();
-            let first = (0..)
-                .map_while(|index| list.row_at_index(index))
-                .find(|row| row.is_child_visible());
-            list.select_row(first.as_ref());
-        }
-    });
-    let search_list = list.downgrade();
-    search.connect_activate(move |_| {
-        if let Some(list) = search_list.upgrade()
-            && let Some(row) = list.selected_row()
-        {
-            list.emit_by_name::<()>("row-activated", &[&row]);
-        }
-    });
-    let launcher = window.downgrade();
-    search.connect_stop_search(move |_| {
-        if let Some(window) = launcher.upgrade() {
-            window.close();
-        }
-    });
-    let launcher = window.downgrade();
-    list.connect_row_activated(move |_, row| {
-        let Some(window) = launcher.upgrade() else {
-            return;
-        };
-        let (_, Some(app)) = &apps[row.index() as usize] else {
-            error.set_label("This application is no longer available.");
-            error.set_visible(true);
-            return;
-        };
-        let context = WidgetExt::display(&window).app_launch_context();
-        context.unsetenv("GDK_BACKEND");
-        let result = if is_files(app) {
-            env::current_exe()
-                .and_then(|program| Command::new(program).arg("--files").spawn())
-                .map(|mut child| {
-                    thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                })
-                .map_err(|failure| failure.to_string())
-        } else {
-            app.launch(&[], Some(&context))
-                .map_err(|failure| failure.to_string())
-        };
-        match result {
-            Ok(()) => window.close(),
-            Err(failure) => {
-                error.set_label(&format!("Could not open {}. {failure}", app_name(app)));
-                error.set_visible(true);
-            }
-        }
-    });
-    list.select_row(list.row_at_index(0).as_ref());
-    window.present();
-    search.grab_focus();
 }
 
 pub fn launch_pinned(id: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -398,12 +791,14 @@ fn app_name(app: &gio::AppInfo) -> glib::GString {
     }
 }
 
-fn install_style(window: &gtk::ApplicationWindow) {
+fn install_style(window: &gtk::ApplicationWindow, allow_glass: bool) {
     let display = WidgetExt::display(window);
     let style = gtk::CssProvider::new();
-    window.add_css_class("vantage-backdrop");
-    let mut current = preferences::appearance();
-    let mut glass = use_backdrop(current);
+    if allow_glass {
+        window.add_css_class("vantage-backdrop");
+    }
+    let mut current = crate::console::desktop_appearance();
+    let mut glass = allow_glass && use_backdrop(current);
     apply_style(&style, current, glass);
     gtk::style_context_add_provider_for_display(
         &display,
@@ -415,7 +810,7 @@ fn install_style(window: &gtk::ApplicationWindow) {
         gtk::style_context_remove_provider_for_display(&cleanup_display, &cleanup_style)
     });
     crate::console::watch_appearance(window, move |next| {
-        let next_glass = use_backdrop(next);
+        let next_glass = allow_glass && use_backdrop(next);
         if current != next || glass != next_glass {
             current = next;
             glass = next_glass;
@@ -460,15 +855,25 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     let muted = hex(colors.muted);
     let accent = hex(colors.accent);
     let warning = hex(colors.warning);
-    let duration = if appearance.reduce_motion { 0 } else { 120 };
+    let duration = if appearance.reduce_motion {
+        0
+    } else {
+        vantage::ui_motion::CONTROL_FEEDBACK_MS
+    };
     // The compositor already tints the blurred backdrop. A second nearly
     // opaque fill here hides the material, even when the blur pass succeeds.
     let backdrop = if glass {
+        let group_tint = if appearance.effects == preferences::Effects::Full {
+            0.24
+        } else {
+            0.43
+        };
         format!(
             "window.vantage-backdrop:not(.fullscreen) {{ background: transparent; }}
              window.vantage-backdrop:not(.fullscreen) .settings-navigation,
-             window.vantage-backdrop:not(.fullscreen) .boxed-list {{
-                 background: alpha({surface}, 0.43);
+             window.vantage-backdrop:not(.fullscreen) .boxed-list,
+             window.vantage-backdrop:not(.fullscreen) .settings-group {{
+                 background: alpha({surface}, {group_tint});
              }}"
         )
     } else {
@@ -477,45 +882,88 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     style.load_from_string(&format!(
         "{chrome}
          window {{ background: {base}; color: {text}; }}
+         window.settings-surface {{ font-size: 11pt; }}
          .title-1, .title-2 {{ font-weight: 700; }}
          popover contents, dropdown listview, .boxed-list {{ background: {surface}; color: {text}; }}
          button, entry, searchentry {{
              background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
-             border-radius: 8px; box-shadow: none; text-shadow: none;
+             border-radius: 10px; box-shadow: none; text-shadow: none;
          }}
+         .settings-surface button, .settings-surface entry, .settings-surface searchentry {{
+             min-height: 34px;
+         }}
+         .settings-surface button {{ padding: 2px 14px; }}
+         .settings-surface button.image-button {{ padding: 2px 8px; }}
          entry, searchentry {{ border-color: alpha({text}, 0.55); }}
          button, row, flowboxchild {{ transition: background-color {duration}ms ease-out; }}
          button.flat {{ background: transparent; border-color: transparent; }}
+         button.suggested-action {{ background: {accent}; color: {base}; border-color: {accent}; }}
          button:hover, .boxed-list row:hover, dropdown row:hover {{
              background-color: {raised};
          }}
+         button.suggested-action:hover {{ background-color: alpha({accent}, 0.85); }}
          button:active, button:checked {{ background-color: {selected}; }}
          button:disabled, entry:disabled, searchentry:disabled {{ color: {muted}; opacity: 0.65; }}
          button:focus-visible, entry:focus-within, searchentry:focus-within,
          .boxed-list row:focus:focus-visible, .settings-navigation row:focus:focus-visible,
          .color-grid flowboxchild:focus-visible,
-         .vantage-settings scale:focus-visible {{
+         .settings-surface scale:focus-visible {{
              outline: 2px solid {accent}; outline-offset: -2px;
          }}
-         checkbutton:focus-visible check {{ outline: 2px solid {accent}; outline-offset: 2px; }}
-         .settings-row {{ padding: 10px 12px; }}
+         checkbutton:focus-visible check, switch:focus-visible {{
+             outline: 2px solid {accent}; outline-offset: 2px;
+         }}
+         switch {{ background: alpha({text}, 0.24); border: none; }}
+         switch:checked {{ background: {accent}; }}
+         switch > slider {{
+             background: #f7f8fb; border: none; box-shadow: 0 1px 2px alpha(black, 0.35);
+         }}
+         switch:disabled {{ opacity: 0.5; }}
+         .settings-page-title {{ font-size: 19pt; font-weight: 700; }}
+         .settings-group-title {{ font-weight: 700; margin: 0 4px; }}
+         .settings-group-note, .settings-row-subtitle {{ color: {muted}; font-size: 10pt; }}
+         .settings-group-note {{ margin: 2px 4px 0 4px; }}
+         .settings-row-status {{ font-size: 10pt; }}
+         .settings-pending {{ color: {muted}; }}
+         list.settings-group {{
+             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.14);
+             border-radius: 12px;
+         }}
+         list.settings-group > row {{ padding: 0; background: transparent; }}
+         list.settings-group > row:first-child {{
+             border-top-left-radius: 12px; border-top-right-radius: 12px;
+         }}
+         list.settings-group > row:last-child {{
+             border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
+         }}
+         list.settings-group > row:not(:last-child) {{
+             border-bottom: 1px solid alpha({text}, 0.16);
+         }}
+         .settings-row {{ min-height: 40px; padding: 7px 16px; }}
+         .settings-row-wide {{ padding: 14px 16px; }}
+         .settings-row-title {{ font-weight: 500; }}
+         .settings-thumbnail {{ border-radius: 8px; border: 1px solid alpha({text}, 0.14); }}
+         expander-widget.settings-advanced > box > title {{ padding: 6px 0; }}
          .settings-navigation {{
              background: {surface}; padding: 12px; border-right: 1px solid alpha({text}, 0.16);
          }}
          .settings-navigation list {{ background: transparent; color: {text}; }}
          .settings-navigation row {{
-             padding: 8px 10px; margin: 2px 0; border-radius: 8px;
+             padding: 9px 12px; margin: 2px 0; border-radius: 10px;
          }}
          .settings-navigation row:hover {{ background-color: {raised}; }}
          .boxed-list row:selected, .settings-navigation row:selected, dropdown row:selected {{
              background-color: {selected}; color: {text};
          }}
+         .settings-navigation row:selected {{ font-weight: 600; }}
          .color-grid flowboxchild {{
              background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
-             border-radius: 8px; padding: 8px;
+             border-radius: 10px; padding: 8px;
          }}
          .color-grid flowboxchild:hover {{ background-color: {raised}; }}
-         .color-grid flowboxchild:selected {{ background-color: {selected}; border-color: {accent}; }}
+         .color-grid flowboxchild.chosen {{
+             background-color: {selected}; border: 2px solid {accent}; padding: 7px;
+         }}
          checkbutton check {{
              background: {surface}; color: {text}; border-color: alpha({text}, 0.55);
              box-shadow: none;
@@ -525,8 +973,8 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
              background-color: {accent}; color: {base}; border-color: {accent};
          }}
          checkbutton:disabled {{ color: {muted}; opacity: 0.65; }}
-         .vantage-settings scale trough {{ background: {raised}; }}
-         .vantage-settings scale highlight, .vantage-settings scale slider {{ background: {accent}; }}
+         .settings-surface scale trough {{ background: {raised}; }}
+         .settings-surface scale highlight, .settings-surface scale slider {{ background: {accent}; }}
          .dim-label {{ color: {muted}; opacity: 1; }}
          .error {{ color: {warning}; }}
          {backdrop}"

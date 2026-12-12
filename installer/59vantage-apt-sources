@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+# Run after Debian's live-package removal and before it unmounts the target.
+target=${1:-/target}
+apt_dir="$target/etc/apt"
+sources="$apt_dir/sources.list"
+debian_sources="$apt_dir/sources.list.d/debian.sources"
+
+# Preserve a mirror selected in the installer or an existing Debian sources file.
+mirror='^[[:space:]]*deb[[:space:]]+(\[[^]]*\][[:space:]]+)?(https?|ftp)://[^[:space:]]+[[:space:]]+trixie[[:space:]]'
+if [ ! -e "$debian_sources" ] && { [ ! -f "$sources" ] || ! grep -Eq "$mirror" "$sources"; }; then
+    mkdir -p "$apt_dir/sources.list.d"
+    temporary=$(mktemp "$apt_dir/sources.list.d/.debian.sources.XXXXXX")
+    trap 'rm -f "$temporary"' EXIT
+    cat > "$temporary" <<'EOF'
+Types: deb
+URIs: https://deb.debian.org/debian
+Suites: trixie trixie-updates
+Components: main non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: https://security.debian.org/debian-security
+Suites: trixie-security
+Components: main non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+    chmod 644 "$temporary"
+    mv "$temporary" "$debian_sources"
+fi
+
+if [ -f "$sources" ]; then
+    sed -Ei '/^[[:space:]]*deb[[:space:]]+(\[[^]]*\][[:space:]]+)?cdrom:/s/^/# /' "$sources"
+fi

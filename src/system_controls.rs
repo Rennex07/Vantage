@@ -54,6 +54,12 @@ pub struct Snapshot {
     pub tray_available: bool,
     pub items: Vec<(u64, String)>,
     pub volume: Option<u8>,
+    pub volume_error: bool,
+    pub output: Option<String>,
+    pub wifi_enabled: Option<bool>,
+    pub bluetooth_powered: Option<bool>,
+    pub battery_saver: Option<bool>,
+    pub battery_saver_error: bool,
     pub backlight: Option<u8>,
     pub backlight_error: bool,
     pub icons: Vec<(u64, TrayIcon)>,
@@ -163,6 +169,7 @@ pub enum TrayMenuAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
     Volume(i8),
+    SetVolume(u8),
     Mute,
     MicMute,
     Previous,
@@ -172,6 +179,8 @@ pub enum Action {
     Next,
     TrayMenu(TrayMenuAction),
     Backlight(i8),
+    SetBacklight(u8),
+    BatterySaver,
     KeyboardBacklight(KeyboardBacklight),
 }
 
@@ -728,6 +737,27 @@ fn backlight() -> Option<Backlight> {
         .map(|(_, device)| device)
 }
 
+/// The current hardware backlight level, if Linux exposes one.
+pub fn backlight_level() -> Option<u8> {
+    backlight().map(|device| backlight_percent(&device))
+}
+
+/// Sets the hardware backlight through logind. Blocks; call it off the UI thread.
+pub fn set_backlight_level(value: u8) -> bool {
+    set_backlight_percent(value)
+}
+
+/// Whether power-profiles-daemon is in its power-saver profile.
+pub fn battery_saver() -> Option<bool> {
+    power_saver()
+}
+
+/// Switches between the power-saver and balanced profiles. Blocks briefly.
+pub fn set_battery_saver(enabled: bool) -> bool {
+    let profile = if enabled { "power-saver" } else { "balanced" };
+    control_command("powerprofilesctl", &["set", profile]).is_some()
+}
+
 fn backlight_percent(device: &Backlight) -> u8 {
     (u64::from(device.current) * 100 / u64::from(device.max)) as u8
 }
@@ -745,6 +775,15 @@ fn adjust_backlight(delta: i8) -> bool {
             &device.name,
             brightness_target(device.current, device.max, delta),
         )
+    })
+}
+
+fn set_backlight_percent(value: u8) -> bool {
+    backlight().is_some_and(|device| {
+        let target = (u64::from(device.max) * u64::from(value.clamp(5, 100)))
+            .div_ceil(100)
+            .max(1) as u32;
+        set_brightness("backlight", &device.name, target)
     })
 }
 
@@ -807,8 +846,12 @@ fn valid_path(path: &str) -> bool {
 fn audio(args: &[&str]) -> Option<String> {
     // Bounded subprocesses and bus operations live on this worker, not the
     // compositor event loop. PipeWire's PulseAudio service also accepts pactl.
+    control_command("pactl", args)
+}
+
+fn control_command(program: &str, args: &[&str]) -> Option<String> {
     let result = Command::new("timeout")
-        .args(["2s", "pactl"])
+        .args(["2s", program])
         .args(args)
         .env("LC_ALL", "C")
         .output()
@@ -817,6 +860,14 @@ fn audio(args: &[&str]) -> Option<String> {
         .status
         .success()
         .then(|| String::from_utf8_lossy(&result.stdout).into_owned())
+}
+
+fn power_saver() -> Option<bool> {
+    match control_command("powerprofilesctl", &["get"])?.trim() {
+        "power-saver" => Some(true),
+        "balanced" | "performance" => Some(false),
+        _ => None,
+    }
 }
 fn volume_percent(text: &str) -> Option<u8> {
     let values: Vec<u32> = text
@@ -827,6 +878,17 @@ fn volume_percent(text: &str) -> Option<u8> {
         return None;
     }
     Some((values.iter().map(|&n| u64::from(n)).sum::<u64>() / values.len() as u64).min(100) as u8)
+}
+
+fn audio_output() -> Option<String> {
+    let name = audio(&["get-default-sink"])?;
+    let sinks = audio(&["-f", "json", "list", "sinks"])?;
+    let sinks: serde_json::Value = serde_json::from_str(&sinks).ok()?;
+    sinks.as_array()?.iter().find_map(|sink| {
+        (sink["name"].as_str() == Some(name.trim()))
+            .then(|| sink["description"].as_str().map(clean))
+            .flatten()
+    })
 }
 
 fn run(
@@ -985,12 +1047,21 @@ fn run(
                                 .and_then(volume_percent)
                             {
                                 let value = (i16::from(level) + i16::from(delta)).clamp(0, 100);
-                                let _ = audio(&[
+                                snapshot.volume_error = audio(&[
                                     "set-sink-volume",
                                     "@DEFAULT_SINK@",
                                     &format!("{value}%"),
-                                ]);
+                                ])
+                                .is_none();
                             }
+                        }
+                        Action::SetVolume(value) => {
+                            snapshot.volume_error = audio(&[
+                                "set-sink-volume",
+                                "@DEFAULT_SINK@",
+                                &format!("{}%", value.min(100)),
+                            ])
+                            .is_none();
                         }
                         Action::Mute => {
                             let _ = audio(&["set-sink-mute", "@DEFAULT_SINK@", "toggle"]);
@@ -1016,6 +1087,15 @@ fn run(
                         }
                         Action::Backlight(delta) => {
                             snapshot.backlight_error = !adjust_backlight(delta);
+                        }
+                        Action::SetBacklight(value) => {
+                            snapshot.backlight_error = !set_backlight_percent(value);
+                        }
+                        Action::BatterySaver => {
+                            snapshot.battery_saver_error = power_saver().is_none_or(|saver| {
+                                let profile = if saver { "balanced" } else { "power-saver" };
+                                control_command("powerprofilesctl", &["set", profile]).is_none()
+                            });
                         }
                         Action::KeyboardBacklight(action) => adjust_keyboard_backlight(action),
                         Action::TrayMenu(action) => {
@@ -1141,6 +1221,24 @@ fn run(
                         "Mute: no" => Some(false),
                         _ => None,
                     });
+                snapshot.output = snapshot.volume.and_then(|_| audio_output());
+                snapshot.wifi_enabled =
+                    control_command("nmcli", &["radio", "wifi"]).and_then(|value| {
+                        match value.trim() {
+                            "enabled" => Some(true),
+                            "disabled" => Some(false),
+                            _ => None,
+                        }
+                    });
+                snapshot.bluetooth_powered =
+                    control_command("bluetoothctl", &["show"]).and_then(|value| {
+                        value.lines().find_map(|line| match line.trim() {
+                            "Powered: yes" => Some(true),
+                            "Powered: no" => Some(false),
+                            _ => None,
+                        })
+                    });
+                snapshot.battery_saver = power_saver();
                 if let Ok(mut latest) = shared.lock() {
                     *latest = snapshot.clone();
                 }

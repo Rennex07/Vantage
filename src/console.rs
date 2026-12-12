@@ -95,13 +95,20 @@ fn open_console(app: &gtk::Application, network: bool) {
 }
 
 // Keep the parent-directory monitor alive until the window is destroyed.
+pub(crate) fn desktop_appearance() -> preferences::Appearance {
+    let minutes = glib::DateTime::now_local()
+        .ok()
+        .map(|time| (time.hour() * 60 + time.minute()) as u16);
+    preferences::display_appearance(minutes)
+}
+
 // Atomic preference replacement is reported as a move/create in that directory.
 pub(crate) fn watch_appearance(
     window: &gtk::ApplicationWindow,
     mut update: impl FnMut(preferences::Appearance) + 'static,
 ) {
     use std::{cell::RefCell, rc::Rc};
-    let callback = Rc::new(RefCell::new(move || update(preferences::appearance())));
+    let callback = Rc::new(RefCell::new(move || update(desktop_appearance())));
     let monitor = preferences::appearance_path().and_then(|path| {
         let dir = path.parent()?;
         fs::create_dir_all(dir).ok()?;
@@ -138,7 +145,7 @@ pub(crate) fn watch_appearance(
 fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, network: bool) {
     let style = gtk::CssProvider::new();
     let display = WidgetExt::display(window);
-    let mut current = preferences::appearance();
+    let mut current = desktop_appearance();
     apply_theme(terminal, &style, current, network);
     gtk::style_context_add_provider_for_display(
         &display,
@@ -154,7 +161,10 @@ fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, netwo
         let Some(terminal) = terminal.upgrade() else {
             return;
         };
-        if next.theme != current.theme || next.reduce_motion != current.reduce_motion {
+        if next.theme != current.theme
+            || next.reduce_motion != current.reduce_motion
+            || next.text_size != current.text_size
+        {
             current = next;
             apply_theme(&terminal, &style, current, network);
         }
@@ -218,6 +228,11 @@ pub(super) fn configure_gtk_appearance(appearance: preferences::Appearance) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(appearance.theme.mode == Mode::Dark);
         settings.set_gtk_enable_animations(!appearance.reduce_motion);
+        if appearance.text_size == preferences::TextSize::Default {
+            settings.reset_property("gtk-xft-dpi");
+        } else {
+            settings.set_gtk_xft_dpi(96 * 1024 * appearance.text_size.percent() as i32 / 100);
+        }
     }
 }
 
@@ -231,7 +246,11 @@ pub(super) fn app_chrome_css(colors: Palette, reduce_motion: bool) -> String {
         colors.accent,
     ]
     .map(hex);
-    let duration = if reduce_motion { 0 } else { 120 };
+    let duration = if reduce_motion {
+        0
+    } else {
+        vantage::ui_motion::CONTROL_FEEDBACK_MS
+    };
     format!(
         "window {{ font-family: Roboto, sans-serif; font-size: 12pt; }}
          headerbar, headerbar:backdrop {{

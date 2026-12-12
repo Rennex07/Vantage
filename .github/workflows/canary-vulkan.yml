@@ -1,0 +1,31 @@
+name: Canary Vulkan compile
+on:
+  push:
+    branches: [canary]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: canary-vulkan-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and test in Debian 13 (no VM or GPU runtime test)
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/source:ro" debian:13 bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates curl build-essential pkg-config glslc libvulkan1 libwayland-dev libxkbcommon-dev libdrm-dev libgbm-dev libudev-dev libinput-dev libseat-dev libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 libgtk-4-dev libvte-2.91-gtk4-dev
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            export PATH="$HOME/.cargo/bin:$PATH"
+            cp -a /source /work
+            cd /work
+            cargo check --locked --all-targets
+            cargo test --locked --bins --lib
+          '

@@ -1,3 +1,7 @@
+use crate::render_backend::{
+    FrameShaderExt, RendererShaderExt, SceneError, SceneFrame, SceneRenderer, SceneTexture,
+    ShaderParameters, TextureProgram,
+};
 use std::{
     collections::HashMap,
     error::Error,
@@ -9,11 +13,8 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            ImportMem, Texture,
-            gles::{
-                GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
-                UniformName, UniformType,
-            },
+            Frame, ImportMem, Texture,
+            gles::{Uniform, UniformName, UniformType},
         },
     },
     utils::{Logical, Physical, Point, Rectangle, Transform},
@@ -21,7 +22,10 @@ use smithay::{
 
 use vte4::gtk::{cairo::FontWeight, gdk_pixbuf::Pixbuf};
 
-use crate::{palette::Theme, preferences::DockPin};
+use crate::{
+    palette::Theme,
+    preferences::{DockAlignment, DockPin},
+};
 
 use super::{
     launch::{self, App, Target},
@@ -29,7 +33,6 @@ use super::{
     timeline::{Animation, Ease, progress},
 };
 
-const REVEAL: Duration = Duration::from_millis(336);
 const RESERVE: f64 = 86.0;
 const BASE_WIDTH: f64 = 146.0;
 const HEIGHT: f64 = 72.0;
@@ -109,6 +112,7 @@ impl DockHits {
 
 pub struct DockFrame<'a> {
     pub scale: f64,
+    pub alignment: DockAlignment,
     pub now: Instant,
     pub pressed: Option<&'a Action>,
     pub pointer: Point<f64, Logical>,
@@ -122,19 +126,19 @@ pub struct DockFrame<'a> {
 }
 
 pub struct Dock {
-    shader: GlesTexProgram,
+    shader: TextureProgram,
     started: Option<Instant>,
     pins: Vec<DockPin>,
     icon_theme: Theme,
-    icons: Vec<GlesTexture>,
-    hints: Vec<GlesTexture>,
-    add_hint: GlesTexture,
+    icons: Vec<SceneTexture>,
+    hints: Vec<SceneTexture>,
+    add_hint: SceneTexture,
     motion: HashMap<String, (Animation, Animation)>,
 }
 
 impl Dock {
-    pub fn new(renderer: &mut GlesRenderer) -> Result<Self, Box<dyn Error>> {
-        let shader = renderer.compile_custom_texture_shader(
+    pub fn new(renderer: &mut SceneRenderer) -> Result<Self, Box<dyn Error>> {
+        let shader = renderer.compile_shell_texture(
             include_str!("dock.frag"),
             &[
                 UniformName::new("wallpaper_origin", UniformType::_2f),
@@ -165,7 +169,7 @@ impl Dock {
 
     pub fn sync_apps(
         &mut self,
-        renderer: &mut GlesRenderer,
+        renderer: &mut SceneRenderer,
         pins: &[DockPin],
         palette: Theme,
     ) -> Result<(), Box<dyn Error>> {
@@ -213,7 +217,7 @@ impl Dock {
         Ok(())
     }
 
-    pub fn hint(&self, slot: usize) -> &GlesTexture {
+    pub fn hint(&self, slot: usize) -> &SceneTexture {
         self.hints.get(slot).unwrap_or(&self.add_hint)
     }
 
@@ -226,8 +230,9 @@ impl Dock {
     }
 
     pub fn reveal(&self, now: Instant) -> f64 {
-        self.started
-            .map_or(1.0, |start| Ease::Out.sample(progress(now, start, REVEAL)))
+        self.started.map_or(1.0, |start| {
+            Ease::Out.sample(progress(now, start, vantage::ui_motion::DOCK_REVEAL))
+        })
     }
 
     pub fn finish_frame(&mut self, now: Instant) {
@@ -246,11 +251,11 @@ impl Dock {
 
     pub fn draw(
         &mut self,
-        frame: &mut GlesFrame<'_, '_>,
-        wallpaper: &GlesTexture,
+        frame: &mut SceneFrame<'_, '_>,
+        wallpaper: &SceneTexture,
         bounds: Rectangle<i32, Physical>,
         view: DockFrame<'_>,
-    ) -> Result<Option<DockHits>, GlesError> {
+    ) -> Result<Option<DockHits>, SceneError> {
         let reveal = if view.reduce_motion {
             1.0
         } else {
@@ -265,8 +270,14 @@ impl Dock {
         if width == 0 || height == 0 || reveal == 0.0 {
             return Ok(None);
         }
+        let gap = (12.0 * scale).round() as i32;
+        let x = match view.alignment {
+            DockAlignment::Left => gap,
+            DockAlignment::Center => (bounds.size.w - width) / 2,
+            DockAlignment::Right => bounds.size.w - width - gap,
+        };
         let panel = Rectangle::new(
-            ((bounds.size.w - width) / 2, bounds.size.h - height - bottom).into(),
+            (x, bounds.size.h - height - bottom).into(),
             (width, height).into(),
         );
 
@@ -320,29 +331,29 @@ impl Dock {
         let hovered = hits.slot_at(view.pointer);
         let colors = view.theme.colors();
         let gpu = |(r, g, b)| (r as f32, g as f32, b as f32);
-        frame.render_texture_from_to(
+        frame.render_shell_texture(
             wallpaper,
             region,
             panel,
             &[Rectangle::new(visible.loc - panel.loc, visible.size)],
-            &[],
-            Transform::Normal,
-            opacity,
-            Some(&self.shader),
-            &[
-                Uniform::new("wallpaper_origin", origin),
-                Uniform::new("wallpaper_step", step),
-                Uniform::new("panel_width", panel_width as f32),
-                Uniform::new("surface_color", gpu(colors.surface)),
-                Uniform::new("pressed", pressed.map_or(-1.0, |slot| slot as f32)),
-                Uniform::new("hovered", hovered.map_or(-1.0, |slot| slot as f32)),
-                Uniform::new("launching", view.launching),
-                Uniform::new("solid", if view.solid { 1.0_f32 } else { 0.0_f32 }),
-                Uniform::new(
-                    "reduce_motion",
-                    if view.reduce_motion { 1.0_f32 } else { 0.0_f32 },
-                ),
-            ],
+            ShaderParameters {
+                program: &self.shader,
+                alpha: opacity,
+                uniforms: &[
+                    Uniform::new("wallpaper_origin", origin),
+                    Uniform::new("wallpaper_step", step),
+                    Uniform::new("panel_width", panel_width as f32),
+                    Uniform::new("surface_color", gpu(colors.surface)),
+                    Uniform::new("pressed", pressed.map_or(-1.0, |slot| slot as f32)),
+                    Uniform::new("hovered", hovered.map_or(-1.0, |slot| slot as f32)),
+                    Uniform::new("launching", view.launching),
+                    Uniform::new("solid", if view.solid { 1.0_f32 } else { 0.0_f32 }),
+                    Uniform::new(
+                        "reduce_motion",
+                        if view.reduce_motion { 1.0_f32 } else { 0.0_f32 },
+                    ),
+                ],
+            },
         )?;
         let dragging = pressed
             .filter(|&slot| slot >= App::ALL.len() && slot < App::ALL.len() + self.icons.len())
@@ -393,7 +404,7 @@ impl Dock {
             let duration = if view.reduce_motion || dragging == Some(slot) {
                 Duration::ZERO
             } else {
-                Duration::from_millis(150)
+                vantage::ui_motion::DOCK_REORDER
             };
             track.0.retarget(center.x, view.now, duration, Ease::Out);
             track.1.retarget(center.y, view.now, duration, Ease::Out);
@@ -411,7 +422,8 @@ impl Dock {
                 (size.w, size.h).into(),
             );
             if let Some(visible) = destination.intersection(bounds) {
-                frame.render_texture_from_to(
+                Frame::render_texture_from_to(
+                    frame,
                     icon,
                     Rectangle::from_size(icon.size().to_f64()),
                     destination,
@@ -419,8 +431,6 @@ impl Dock {
                     &[],
                     Transform::Normal,
                     opacity,
-                    None,
-                    &[],
                 )?;
             }
         }
@@ -469,7 +479,7 @@ impl Dock {
     }
 }
 
-fn load_icon(renderer: &mut GlesRenderer, path: &Path) -> Option<GlesTexture> {
+fn load_icon(renderer: &mut SceneRenderer, path: &Path) -> Option<SceneTexture> {
     if !path.is_file() {
         return None;
     }
@@ -500,9 +510,9 @@ fn load_icon(renderer: &mut GlesRenderer, path: &Path) -> Option<GlesTexture> {
 }
 
 fn settings_icon(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     palette: Theme,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     theme::texture(renderer, (32, 32).into(), |ctx| {
         use std::f64::consts::TAU;
         theme::ink(ctx, palette.colors().text, 1.0);
@@ -521,10 +531,10 @@ fn settings_icon(
     })
 }
 fn fallback_icon(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     name: &str,
     palette: Theme,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     let letter = name
         .chars()
         .find(|ch| ch.is_alphanumeric())
@@ -548,10 +558,10 @@ fn fallback_icon(
 }
 
 fn hint(
-    renderer: &mut GlesRenderer,
+    renderer: &mut SceneRenderer,
     name: &str,
     palette: Theme,
-) -> Result<GlesTexture, Box<dyn Error>> {
+) -> Result<SceneTexture, Box<dyn Error>> {
     let name: String = name.chars().filter(|ch| !ch.is_control()).collect();
     let width = (24 + 11 * name.chars().count().min(26) as i32).max(76);
     theme::texture(renderer, (width, 34).into(), |context| {
@@ -585,7 +595,7 @@ mod tests {
             actions: vec![Action::Add; 4],
         };
         let now = Instant::now();
-        let duration = Duration::from_millis(150);
+        let duration = vantage::ui_motion::DOCK_REORDER;
         let normal = hits.anchor_offset(2).y;
         let hovered = normal - 2.0;
         let mut track = Animation::default();
