@@ -78,6 +78,7 @@ window.thunar toolbar button:hover,
 window.thunar headerbar button:hover,
 window.thunar .titlebar button:hover {
   background: @vantage_raised;
+  color: @borders;
 }
 
 window.thunar toolbar button:active,

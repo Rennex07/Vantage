@@ -518,6 +518,7 @@ pub struct View {
     pub tray_page: usize,
     pub panel: Panel,
     pub workspace: usize,
+    pub occupied: [bool; WORKSPACE_COUNT],
     pub hovered: Option<Action>,
     pub focused: Option<Action>,
     pub overview: bool,
@@ -527,6 +528,7 @@ pub struct View {
     pub quiet: bool,
     pub error: Option<&'static str>,
     pub solid: bool,
+    pub full: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -539,11 +541,13 @@ struct BarView {
     panel_open: bool,
     alerts_open: bool,
     workspace: usize,
+    occupied: [bool; WORKSPACE_COUNT],
     hovered: Option<Action>,
     overview: bool,
     notifications: bool,
     unread: bool,
     solid: bool,
+    full: bool,
 }
 
 impl BarView {
@@ -567,6 +571,11 @@ impl BarView {
             usb_storage: view.status.usb_storage,
             panel_open: view.panel.open(),
             alerts_open: notifications && view.panel == Panel::Notifications,
+            occupied: if workspaces_fit(width) {
+                view.occupied
+            } else {
+                [false; WORKSPACE_COUNT]
+            },
             workspace: if workspaces_fit(width) {
                 view.workspace
             } else {
@@ -583,6 +592,7 @@ impl BarView {
             notifications,
             unread: notifications && view.unread,
             solid: view.solid,
+            full: view.full,
         }
     }
 }
@@ -666,6 +676,32 @@ pub fn panel_bounds(
 
 pub fn panel_radius(bounds: Rectangle<i32, Physical>) -> f32 {
     PANEL_RADIUS * bounds.size.w as f32 / PANEL_WIDTH as f32
+}
+
+// Keep the cached bar texture independent of the slide animation.
+pub fn workspace_marker(
+    bar: Rectangle<i32, Physical>,
+    position: f64,
+) -> Option<Rectangle<i32, Physical>> {
+    let scale = f64::from(bar.size.h) / BAR_HEIGHT;
+    if scale <= 0.0 || !workspaces_fit(f64::from(bar.size.w) / scale) {
+        return None;
+    }
+    let center = WORKSPACE_X + WORKSPACE_STEP * position + WORKSPACE_WIDTH / 2.0;
+    let stretch = 1.0 - 2.0 * (position.fract() - 0.5).abs();
+    let width = (12.0 + stretch * 10.0) * scale;
+    Some(Rectangle::new(
+        bar.loc
+            + Point::from((
+                (center * scale - width / 2.0).round() as i32,
+                (32.0 * scale).round() as i32,
+            )),
+        (
+            (width.round() as i32).max(1),
+            ((2.5 * scale).round() as i32).max(1),
+        )
+            .into(),
+    ))
 }
 
 fn workspaces_fit(width: f64) -> bool {
@@ -767,7 +803,14 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
     let scale = f64::from(size.h) / BAR_HEIGHT;
     let width = f64::from(size.w) / scale;
     context.scale(scale, scale);
-    theme::ink(context, colors.base, if view.solid { 1.0 } else { 0.85 });
+    let opacity = if view.solid {
+        1.0
+    } else if view.full {
+        0.70
+    } else {
+        0.85
+    };
+    theme::ink(context, colors.base, opacity);
     context.paint()?;
     theme::ink(context, colors.text, 0.13);
     context.rectangle(0.0, BAR_HEIGHT - 1.0, width, 1.0);
@@ -805,11 +848,6 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
             theme::ink(context, colors.accent, if active { 0.43 } else { 0.0 });
             context.set_line_width(1.0);
             context.stroke()?;
-            if active {
-                theme::rounded(context, (center - 5.0, 32.0, 10.0, 2.5), 1.2);
-                theme::ink(context, colors.warning, 1.0);
-                context.fill()?;
-            }
             theme::ink(
                 context,
                 if active { colors.text } else { colors.muted },
@@ -817,6 +855,10 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
             );
             theme::font(context, 17.0, FontWeight::Normal);
             centered(context, &(index + 1).to_string(), center, 27.0)?;
+            if !active && view.occupied[index] {
+                theme::ink(context, colors.accent, 0.85);
+                theme::dot(context, center, 33.0, 1.8)?;
+            }
         }
     }
     if width >= 450.0 {
@@ -2058,6 +2100,7 @@ mod tests {
             tray_page: 0,
             panel: Panel::Settings,
             workspace: 0,
+            occupied: [false; WORKSPACE_COUNT],
             hovered: None,
             focused: None,
             overview: false,
@@ -2067,6 +2110,7 @@ mod tests {
             quiet: false,
             error: None,
             solid: false,
+            full: true,
         };
         let original = BarView::new(size, &view);
         view.panel = Panel::Controls;
@@ -2075,6 +2119,9 @@ mod tests {
         view.hovered = Some(Action::Slider(SliderKind::Volume));
         assert!(BarView::new(size, &view) == original);
 
+        view.occupied[1] = true;
+        assert!(BarView::new(size, &view) != original);
+        view.occupied[1] = false;
         view.panel = Panel::Notifications;
         assert!(BarView::new(size, &view) != original);
         view.panel = Panel::Settings;
@@ -2156,6 +2203,17 @@ mod tests {
                 .iter()
                 .all(|(action, _)| !matches!(action, Action::Slider(_) | Action::Power))
         );
+    }
+
+    #[test]
+    fn workspace_marker_stretches_and_hides_on_compact_bars() {
+        let bar = Rectangle::from_size((800, 42).into());
+        let first = workspace_marker(bar, 0.0).unwrap();
+        let middle = workspace_marker(bar, 0.5).unwrap();
+        let second = workspace_marker(bar, 1.0).unwrap();
+        assert!(middle.size.w > first.size.w);
+        assert_eq!(second.loc.x - first.loc.x, WORKSPACE_STEP as i32);
+        assert!(workspace_marker(Rectangle::from_size((320, 42).into()), 0.0).is_none());
     }
 
     #[test]

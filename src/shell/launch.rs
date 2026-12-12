@@ -237,8 +237,10 @@ fn files_profile(command: &mut Command, palette: Theme) -> io::Result<tempfile::
         hex(colors.raised),
         include_str!("files.css"),
     );
+    let appearance = preferences::appearance();
+    let duration = vantage::ui_motion::feedback_ms(appearance.reduce_motion);
     let (chrome_opacity, pane_opacity) = files_material_opacity(
-        preferences::appearance(),
+        appearance,
         crate::graphics::effects_status()
             .as_ref()
             .map(|(capability, effects)| (capability.as_str(), *effects)),
@@ -251,7 +253,12 @@ fn files_profile(command: &mut Command, palette: Theme) -> io::Result<tempfile::
     // In Full, let the compositor's already-blurred background show through
     // the large content panes, not just around the outside of the window.
     stylesheet.push_str(&format!(
-        "\nwindow.thunar.background {{ background-color: {window_background}; }}\n\
+        "\nwindow.thunar toolbar button, window.thunar headerbar button,\n\
+         window.thunar .titlebar button, window.thunar entry {{\n\
+             transition: background-color {duration}ms ease-out, color {duration}ms ease-out,\n\
+                         border-color {duration}ms ease-out;\n\
+         }}\n\
+         window.thunar.background {{ background-color: {window_background}; }}\n\
          window.thunar headerbar, window.thunar .titlebar,\n\
          window.thunar headerbar:backdrop, window.thunar .titlebar:backdrop,\n\
          window.thunar menubar, window.thunar toolbar, window.thunar statusbar,\n\

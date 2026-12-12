@@ -158,6 +158,9 @@ impl State {
         self.move_dragged_window(location);
         self.resize_dragged_window(location);
         let hovered = self.status_action_at(location);
+        if !matches!(hovered, Some(Action::Workspace(_))) {
+            self.workspaces.reset_wheel();
+        }
         self.redraw |= self.status_hovered != hovered;
         self.status_hovered = hovered;
         let on_dock = self
@@ -880,6 +883,23 @@ impl State {
                     return;
                 }
                 let source = event.source();
+                if self.host_focused
+                    && !pointer.is_grabbed()
+                    && !self.status_panel.open()
+                    && self.dragged_window.is_none()
+                    && self.resizing_window.is_none()
+                    && matches!(
+                        self.status_action_at(pointer.current_location()),
+                        Some(Action::Workspace(_))
+                    )
+                    && let Some(delta) = event.amount_v120(Axis::Vertical)
+                {
+                    if let Some(next) = self.workspaces.scroll(delta) {
+                        self.select_workspace(next);
+                        self.redraw = true;
+                    }
+                    return;
+                }
                 let mut axes = AxisFrame::new(event.time_msec()).source(source);
                 for axis in [Axis::Horizontal, Axis::Vertical] {
                     let discrete = event.amount_v120(axis);

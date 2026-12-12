@@ -18,6 +18,7 @@ uniform float corner_radius;
 uniform vec3 surface_color;
 uniform float daylight;
 uniform float full_quality;
+uniform vec3 accent_color;
 varying vec2 v_coords;
 
 vec4 sample_blur(vec2 uv) {
@@ -37,18 +38,23 @@ void main() {
     vec3 material = mix(blurred, vec3(luminance), 0.55);
     material = mix(vec3(0.03), vec3(0.54), material) + daylight * 0.44;
     float transmission = 0.30;
+    float crown = 1.0 - smoothstep(0.0, min(112.0, panel_size.y), point.y);
+    float shoulder = crown * (1.0 - 0.68 * point.x / max(panel_size.x, 1.0));
     if (full_quality > 0.5) {
         vec3 backdrop = mix(blurred, vec3(luminance), 0.10);
         vec3 dark_glass = vec3(0.014) + backdrop * 0.90;
-        // Keep bright windows behind dark glass from washing out foreground labels.
-        dark_glass *= 0.34 / max(0.34, dot(dark_glass, luminance_weights));
         vec3 light_glass = mix(vec3(0.64), vec3(0.98), backdrop);
         material = mix(dark_glass, light_glass, daylight);
+        // Directional light follows the panel, independent of wallpaper motion.
+        material = mix(material, accent_color, 0.046 + 0.13 * shoulder);
+        material = mix(material, vec3(1.0), 0.085 * crown * crown);
+        float lit_luma = dot(material, luminance_weights);
+        material *= mix(0.34 / max(0.34, lit_luma), 1.0, daylight);
         transmission = 0.84;
     }
     vec3 color = mix(surface_color, material, transmission);
     vec3 edge_color = mix(vec3(1.0), vec3(0.28), daylight);
-    float edge_strength = mix(0.10, 0.14, full_quality);
+    float edge_strength = mix(0.10, 0.16 + 0.25 * shoulder, full_quality);
     color = mix(color, edge_color, rim * edge_strength);
     float opacity = alpha * coverage;
     gl_FragColor = vec4(color * opacity, opacity);

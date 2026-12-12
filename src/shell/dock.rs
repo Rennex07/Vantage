@@ -110,6 +110,56 @@ impl DockHits {
     }
 }
 
+// The light travels between slots while its intensity fades independently.
+// Keep the last location on exit so re-entry never sweeps in from slot zero.
+#[derive(Default)]
+struct Spotlight {
+    position: Animation,
+    intensity: Animation,
+}
+
+impl Spotlight {
+    fn sample(&mut self, slot: Option<usize>, now: Instant, reduced: bool) -> (f32, f32) {
+        let duration = if reduced {
+            Duration::ZERO
+        } else {
+            vantage::ui_motion::CONTROL_FEEDBACK
+        };
+        if let Some(index) = slot {
+            let travel = if self.intensity.value(now) == 0.0 {
+                Duration::ZERO
+            } else {
+                duration
+            };
+            self.position
+                .retarget(index as f64, now, travel, Ease::Smooth);
+        } else if reduced {
+            self.position.settle();
+        }
+        self.intensity
+            .retarget(f64::from(slot.is_some()), now, duration, Ease::Out);
+        (
+            self.position.value(now) as f32,
+            self.intensity.value(now) as f32,
+        )
+    }
+
+    fn finish_frame(&mut self, now: Instant) {
+        self.position.finish_frame(now);
+        self.intensity.finish_frame(now);
+    }
+
+    fn active(&self) -> bool {
+        self.position.is_animating() || self.intensity.is_animating()
+    }
+}
+
+// Same smooth falloff as dock.frag, so pinned and built-in icons move together.
+fn influence((position, intensity): (f32, f32), slot: usize) -> f64 {
+    let t = f64::from((position - slot as f32).abs().min(1.0));
+    f64::from(intensity) * (1.0 - t * t * (3.0 - 2.0 * t))
+}
+
 pub struct DockFrame<'a> {
     pub scale: f64,
     pub alignment: DockAlignment,
@@ -121,6 +171,7 @@ pub struct DockFrame<'a> {
     pub focused: Option<&'a Target>,
     pub opacity: f32,
     pub solid: bool,
+    pub full: bool,
     pub reduce_motion: bool,
     pub theme: Theme,
 }
@@ -133,6 +184,8 @@ pub struct Dock {
     icons: Vec<SceneTexture>,
     hints: Vec<SceneTexture>,
     add_hint: SceneTexture,
+    hover: Spotlight,
+    press: Spotlight,
     motion: HashMap<String, (Animation, Animation)>,
 }
 
@@ -145,9 +198,11 @@ impl Dock {
                 UniformName::new("wallpaper_step", UniformType::_2f),
                 UniformName::new("panel_width", UniformType::_1f),
                 UniformName::new("surface_color", UniformType::_3f),
-                UniformName::new("pressed", UniformType::_1f),
-                UniformName::new("hovered", UniformType::_1f),
+                UniformName::new("pressed", UniformType::_2f),
+                UniformName::new("hovered", UniformType::_2f),
                 UniformName::new("launching", UniformType::_2f),
+                UniformName::new("accent_color", UniformType::_3f),
+                UniformName::new("full_quality", UniformType::_1f),
                 UniformName::new("solid", UniformType::_1f),
                 UniformName::new("reduce_motion", UniformType::_1f),
             ],
@@ -163,6 +218,8 @@ impl Dock {
                 hint(renderer, "Files", Theme::default())?,
             ],
             add_hint: hint(renderer, "Add apps", Theme::default())?,
+            hover: Spotlight::default(),
+            press: Spotlight::default(),
             motion: HashMap::new(),
         })
     }
@@ -223,6 +280,8 @@ impl Dock {
 
     pub fn is_animating(&self) -> bool {
         self.started.is_some()
+            || self.hover.active()
+            || self.press.active()
             || self
                 .motion
                 .values()
@@ -239,6 +298,8 @@ impl Dock {
         if self.reveal(now) >= 1.0 {
             self.started = None;
         }
+        self.hover.finish_frame(now);
+        self.press.finish_frame(now);
         for (x, y) in self.motion.values_mut() {
             x.finish_frame(now);
             y.finish_frame(now);
@@ -246,6 +307,8 @@ impl Dock {
     }
 
     pub fn reset_motion(&mut self) {
+        self.hover = Spotlight::default();
+        self.press = Spotlight::default();
         self.motion.clear();
     }
 
@@ -329,6 +392,8 @@ impl Dock {
             .pressed
             .and_then(|pressed| hits.actions.iter().position(|action| action == pressed));
         let hovered = hits.slot_at(view.pointer);
+        let light = self.hover.sample(hovered, view.now, view.reduce_motion);
+        let pressure = self.press.sample(pressed, view.now, view.reduce_motion);
         let colors = view.theme.colors();
         let gpu = |(r, g, b)| (r as f32, g as f32, b as f32);
         frame.render_shell_texture(
@@ -344,8 +409,10 @@ impl Dock {
                     Uniform::new("wallpaper_step", step),
                     Uniform::new("panel_width", panel_width as f32),
                     Uniform::new("surface_color", gpu(colors.surface)),
-                    Uniform::new("pressed", pressed.map_or(-1.0, |slot| slot as f32)),
-                    Uniform::new("hovered", hovered.map_or(-1.0, |slot| slot as f32)),
+                    Uniform::new("pressed", pressure),
+                    Uniform::new("accent_color", gpu(colors.accent)),
+                    Uniform::new("full_quality", f32::from(view.full)),
+                    Uniform::new("hovered", light),
                     Uniform::new("launching", view.launching),
                     Uniform::new("solid", if view.solid { 1.0_f32 } else { 0.0_f32 }),
                     Uniform::new(
@@ -382,15 +449,6 @@ impl Dock {
             if dragging == Some(slot) {
                 center = view.pointer - hits.panel.loc;
             }
-            if dragging != Some(slot) && !view.reduce_motion {
-                if hovered == Some(slot) {
-                    center.y -= 2.0 * scale;
-                }
-                if pressed == Some(slot) {
-                    center.y += 2.0 * scale;
-                    icon_scale *= 0.9;
-                }
-            }
             let track = self
                 .motion
                 .entry(self.pins[index].id.clone())
@@ -410,6 +468,12 @@ impl Dock {
             track.1.retarget(center.y, view.now, duration, Ease::Out);
             center =
                 hits.panel.loc + Point::from((track.0.value(view.now), track.1.value(view.now)));
+            if dragging != Some(slot) && !view.reduce_motion {
+                let hover = influence(light, slot);
+                let down = influence(pressure, slot);
+                center.y += (3.5 * down - 4.0 * hover) * scale;
+                icon_scale *= 1.0 + 0.09 * hover - 0.14 * down;
+            }
             animated_centers.insert(slot, center);
             let ratio = icon_scale * 30.0 / f64::from(icon.size().w.max(icon.size().h));
             let size = icon.size().to_f64().upscale(ratio).to_i32_round();
@@ -586,6 +650,27 @@ fn hint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotlight_reverses_continuously_and_stops_at_rest() {
+        let mut light = Spotlight::default();
+        let now = Instant::now();
+        let d = vantage::ui_motion::CONTROL_FEEDBACK;
+        assert_eq!(light.sample(Some(3), now, false), (3.0, 0.0));
+        let next = now + d;
+        light.sample(Some(2), next, false);
+        let middle = next + d / 2;
+        let halfway = light.sample(Some(2), middle, false);
+        assert_eq!(influence(halfway, 2), 0.5);
+        assert_eq!(influence(halfway, 3), 0.5);
+        assert_eq!(light.sample(Some(3), middle, false), halfway);
+        light.sample(None, middle, false);
+        light.finish_frame(middle + d);
+        assert!(!light.active());
+        assert_eq!(light.sample(Some(1), middle + d, true), (1.0, 1.0));
+        assert_eq!(light.sample(None, middle + d, true), (1.0, 0.0));
+        assert!(!light.active());
+    }
 
     #[test]
     fn reveal_moves_the_hit_anchor_without_retargeting_the_icon_track() {

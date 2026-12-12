@@ -4,7 +4,9 @@ Vantage is a desktop environment for Debian 13 on x86-64. Its Wayland
 compositor is built in Rust with Smithay. The shell uses the Contours
 wallpaper, the Pi 4 wordmark, and a frosted dock. Click **VANTAGE** or press
 **Super+Space** to search installed apps. Use **1**, **2**, and **3** in the
-top bar to switch workspaces. **Console** and **Files** open from the dock.
+top bar to switch workspaces, or scroll the mouse wheel over the numbers.
+The accent line follows the current workspace. A dot marks other workspaces
+that have open windows. **Console** and **Files** open from the dock.
 Files uses Thunar with sortable details, breadcrumbs, and a frosted theme.
 
 Click the overview icon beside the workspace buttons or press **Super+Tab**

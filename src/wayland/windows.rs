@@ -361,6 +361,12 @@ impl State {
         .flatten()
     }
 
+    pub fn occupied_workspaces(&self) -> [bool; super::WORKSPACE_COUNT] {
+        self.spaces
+            .each_ref()
+            .map(|space| space.elements().next().is_some())
+    }
+
     pub fn running_dock_apps(&self) -> Vec<Target> {
         let mut running = Vec::new();
         for window in self.spaces.iter().flat_map(|space| space.elements()) {

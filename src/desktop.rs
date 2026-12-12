@@ -855,11 +855,7 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     let muted = hex(colors.muted);
     let accent = hex(colors.accent);
     let warning = hex(colors.warning);
-    let duration = if appearance.reduce_motion {
-        0
-    } else {
-        vantage::ui_motion::CONTROL_FEEDBACK_MS
-    };
+    let duration = vantage::ui_motion::feedback_ms(appearance.reduce_motion);
     // The compositor already tints the blurred backdrop. A second nearly
     // opaque fill here hides the material, even when the blur pass succeeds.
     let backdrop = if glass {
@@ -870,6 +866,9 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
         };
         format!(
             "window.vantage-backdrop:not(.fullscreen) {{ background: transparent; }}
+             window.vantage-backdrop:not(.fullscreen) headerbar {{
+                 background-color: alpha({surface}, {group_tint});
+             }}
              window.vantage-backdrop:not(.fullscreen) .settings-navigation,
              window.vantage-backdrop:not(.fullscreen) .boxed-list,
              window.vantage-backdrop:not(.fullscreen) .settings-group {{
@@ -895,11 +894,18 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
          .settings-surface button {{ padding: 2px 14px; }}
          .settings-surface button.image-button {{ padding: 2px 8px; }}
          entry, searchentry {{ border-color: alpha({text}, 0.55); }}
-         button, row, flowboxchild {{ transition: background-color {duration}ms ease-out; }}
+         button, row, flowboxchild, switch, entry, searchentry, checkbutton check {{
+             transition: background-color {duration}ms ease-out, border-color {duration}ms ease-out,
+                         box-shadow {duration}ms ease-out;
+         }}
          button.flat {{ background: transparent; border-color: transparent; }}
          button.suggested-action {{ background: {accent}; color: {base}; border-color: {accent}; }}
          button:hover, .boxed-list row:hover, dropdown row:hover {{
              background-color: {raised};
+         }}
+         button:not(.flat):hover, .color-grid flowboxchild:hover {{
+             border-color: alpha({accent}, 0.64);
+             box-shadow: inset 0 1px alpha({accent}, 0.18);
          }}
          button.suggested-action:hover {{ background-color: alpha({accent}, 0.85); }}
          button:active, button:checked {{ background-color: {selected}; }}
@@ -955,7 +961,10 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
          .boxed-list row:selected, .settings-navigation row:selected, dropdown row:selected {{
              background-color: {selected}; color: {text};
          }}
-         .settings-navigation row:selected {{ font-weight: 600; }}
+         .settings-navigation row:selected {{
+             font-weight: 600; box-shadow: inset 3px 0 {accent};
+             background-image: linear-gradient(to right, alpha({accent}, 0.16), transparent);
+         }}
          .color-grid flowboxchild {{
              background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
              border-radius: 10px; padding: 8px;

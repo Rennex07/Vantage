@@ -317,7 +317,7 @@ fn show(app: &gtk::Application, initial_page: &str) {
             let transition = if preferences::appearance().reduce_motion {
                 gtk::StackTransitionType::None
             } else {
-                gtk::StackTransitionType::Crossfade
+                gtk::StackTransitionType::SlideUpDown
             };
             pages.set_visible_child_full(id, transition);
             if let Some(id) = page_id(id) {

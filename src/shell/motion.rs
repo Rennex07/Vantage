@@ -101,10 +101,13 @@ impl Opening {
     pub fn pose(&self, now: Instant, target: Rectangle<f64, Logical>) -> Pose {
         let Some(launch) = self.launch else {
             let p = Ease::Out.sample(progress(now, self.start, OTHER_OPENING));
+            // Reverse the close gesture for windows opened outside the dock.
+            let size = target.size.upscale(1.0 - 0.055 * (1.0 - p));
+            let inset = (target.size - size).upscale(0.5);
             return Pose {
                 rect: Rectangle::new(
-                    target.loc + Point::from((0.0, 22.0 * (1.0 - p))),
-                    target.size,
+                    target.loc + Point::from((inset.w, inset.h + 12.0 * (1.0 - p))),
+                    size,
                 ),
                 opacity: (0.24 + 0.76 * p) as f32,
                 card: None,
@@ -122,8 +125,9 @@ impl Opening {
         let from = center(origin);
         let to = center(target);
         let flight = Ease::Smooth.sample((p / 0.46).min(1.0));
-        let expand = Ease::Out.sample(((p - 0.22) / 0.78).clamp(0.0, 1.0));
-        let reveal = Ease::Smooth.sample(((p - 0.46) / 0.44).clamp(0.0, 1.0)) as f32;
+        // Ease into expansion without a sudden velocity jump partway through flight.
+        let expand = Ease::Smooth.sample(Ease::Out.sample(p * 0.72 + p * p * 0.28));
+        let reveal = Ease::Smooth.sample(((p - 0.26) / 0.52).clamp(0.0, 1.0)) as f32;
         let size = origin.size + (target.size - origin.size).upscale(expand);
         let position = from + (to - from).upscale(flight);
         Pose {
@@ -180,6 +184,16 @@ mod tests {
         let end = closing_pose(rect, start, start + CLOSE_DURATION);
         assert_eq!(end.opacity, 0.0);
         assert!(end.rect.size.w > 0.0);
+    }
+
+    #[test]
+    fn regular_window_opens_from_its_closing_pose() {
+        let start = Instant::now();
+        let target = Rectangle::new((120.0, 50.0).into(), (800.0, 600.0).into());
+        let opening = Opening::new(start, None);
+        let closed = closing_pose(target, start, start + CLOSE_DURATION);
+        assert_eq!(opening.pose(start, target).rect, closed.rect);
+        assert_eq!(opening.pose(start + OTHER_OPENING, target).rect, target);
     }
 
     #[test]

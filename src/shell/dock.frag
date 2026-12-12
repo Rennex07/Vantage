@@ -13,8 +13,10 @@ uniform vec2 wallpaper_origin;
 uniform vec2 wallpaper_step;
 uniform float panel_width;
 uniform vec3 surface_color;
-uniform float hovered;
-uniform float pressed;
+uniform vec2 hovered;
+uniform vec2 pressed;
+uniform vec3 accent_color;
+uniform float full_quality;
 uniform vec2 launching;
 uniform float solid;
 uniform float reduce_motion;
@@ -58,16 +60,16 @@ vec4 over(vec4 backdrop, vec3 color, float coverage) {
 }
 
 vec4 app_icon(vec4 color, vec2 point, float index, vec3 highlight) {
-    float hover = 1.0 - step(0.5, abs(hovered - index));
-    float down = 1.0 - step(0.5, abs(pressed - index));
+    float hover = hovered.y * (1.0 - smoothstep(0.0, 1.0, abs(hovered.x - index)));
+    float down = pressed.y * (1.0 - smoothstep(0.0, 1.0, abs(pressed.x - index)));
     float busy = index < 0.5 ? launching.x : index < 1.5 ? launching.y : 0.0;
     vec3 accent = index < 0.5 ? vec3(0.15, 0.31, 0.49) : vec3(0.53, 0.30, 0.11);
-    vec2 p = point - vec2(42.0 + index * 62.0, 35.0 + (1.0 - reduce_motion) * (-2.0 * hover + 2.0 * down));
-    p /= 1.0 - (1.0 - reduce_motion) * (0.10 * down + 0.12 * busy);
+    vec2 p = point - vec2(42.0 + index * 62.0, 35.0 + (1.0 - reduce_motion) * (-4.0 * hover + 3.5 * down));
+    p /= 1.0 - (1.0 - reduce_motion) * (0.14 * down + 0.12 * busy - 0.09 * hover);
     float tile = box(p, vec2(24.0, 22.0), 16.0);
     float tile_coverage = aa(tile);
-    color = over(color, highlight, tile_coverage * (0.15 * hover + 0.10 * busy));
-    color = over(color, accent, tile_coverage * down * 0.20);
+    color = over(color, mix(accent_color, highlight, 0.18), tile_coverage * (0.20 * hover + 0.12 * busy));
+    color = over(color, accent_color, tile_coverage * down * 0.26);
 
     if (index < 0.5) {
         float screen = box(p, vec2(14.5, 11.0), 4.5);
@@ -94,7 +96,7 @@ vec4 app_icon(vec4 color, vec2 point, float index, vec3 highlight) {
         color = over(color, vec3(1.0), aa(cross - 0.9));
     }
     float marker = box(point - vec2(42.0 + index * 62.0, 60.0), vec2(4.5, 1.2), 1.0);
-    return over(color, accent, aa(marker) * max(hover * 0.56, busy));
+    return over(color, accent_color, aa(marker) * max(hover * 0.56, busy));
 }
 
 void main() {
@@ -111,6 +113,9 @@ void main() {
         return;
     }
 
+    float light_surface = step(0.5, dot(surface_color, vec3(0.2126, 0.7152, 0.0722)));
+    float crown = 1.0 - smoothstep(4.0, 42.0, point.y);
+    float focus = hovered.y * (1.0 - smoothstep(0.0, 66.0, abs(point.x - 42.0 - hovered.x * 62.0)));
     vec4 dock;
     if (solid > 0.5) {
         dock = vec4(surface_color, 1.0);
@@ -120,13 +125,20 @@ void main() {
         vec3 frost = mix(wallpaper, vec3(luminance), 0.75);
         vec3 material = mix(surface_color, frost, 0.23);
         float opacity = 0.92;
+        if (full_quality > 0.5) {
+            vec3 tinted = mix(wallpaper, accent_color, 0.16);
+            material = mix(surface_color, tinted, mix(0.64, 0.32, light_surface));
+            material = mix(material, vec3(1.0), 0.12 * crown * crown);
+            opacity = 0.86;
+        }
         dock = vec4(material * opacity, opacity);
     }
 
     float outline = aa(panel) - aa(panel + 1.0);
-    float light_surface = step(0.5, dot(surface_color, vec3(0.2126, 0.7152, 0.0722)));
     vec3 highlight = vec3(1.0 - light_surface);
-    dock = over(dock, highlight, outline * 0.16);
+    float glass = full_quality * (1.0 - solid);
+    dock = over(dock, accent_color, focus * (0.10 + 0.16 * crown) * glass);
+    dock = over(dock, highlight, outline * (0.16 + glass * (0.26 * crown + 0.18 * focus)));
     dock = app_icon(dock, point, max(0.0, floor((point.x - 11.0) / 62.0)), highlight);
     dock *= shape;
     gl_FragColor = alpha * vec4(dock.rgb, dock.a + (1.0 - shape) * shadow);

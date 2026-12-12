@@ -10,9 +10,32 @@ pub const WORKSPACE_COUNT: usize = 3;
 pub struct Workspaces {
     pub active: usize,
     slide: Animation,
+    wheel: f64,
 }
 
 impl Workspaces {
+    pub fn reset_wheel(&mut self) {
+        self.wheel = 0.0;
+    }
+
+    pub fn scroll(&mut self, delta: f64) -> Option<usize> {
+        if !delta.is_finite() || delta == 0.0 {
+            return None;
+        }
+        if self.wheel.signum() != delta.signum() {
+            self.reset_wheel();
+        }
+        self.wheel += delta;
+        // High-resolution wheels report fractions of a 120-unit detent.
+        let steps = (self.wheel / 120.0).trunc() as isize;
+        self.wheel %= 120.0;
+        let next = self
+            .active
+            .saturating_add_signed(steps)
+            .min(WORKSPACE_COUNT - 1);
+        (next != self.active).then_some(next)
+    }
+
     pub fn select(&mut self, index: usize, now: Instant, animate: bool) {
         if index >= WORKSPACE_COUNT || index == self.active {
             return;
@@ -160,6 +183,21 @@ mod tests {
         s.begin(3, true);
         s.update(-100.0, 0.0);
         assert_eq!(s.end(false, 2), None);
+    }
+
+    #[test]
+    fn wheel_accumulates_detents_and_stops_at_edges() {
+        let mut spaces = Workspaces::default();
+        assert_eq!(spaces.scroll(-120.0), None);
+        assert_eq!(spaces.scroll(60.0), None);
+        assert_eq!(spaces.scroll(60.0), Some(1));
+        spaces.select(1, Instant::now(), false);
+        assert_eq!(spaces.scroll(30.0), None);
+        assert_eq!(spaces.scroll(-120.0), Some(0));
+        assert_eq!(spaces.scroll(360.0), Some(2));
+        assert_eq!(spaces.scroll(f64::NAN), None);
+        spaces.reset_wheel();
+        assert_eq!(spaces.scroll(90.0), None);
     }
 
     #[test]

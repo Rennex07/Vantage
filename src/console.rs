@@ -246,17 +246,16 @@ pub(super) fn app_chrome_css(colors: Palette, reduce_motion: bool) -> String {
         colors.accent,
     ]
     .map(hex);
-    let duration = if reduce_motion {
-        0
-    } else {
-        vantage::ui_motion::CONTROL_FEEDBACK_MS
-    };
+    let duration = vantage::ui_motion::feedback_ms(reduce_motion);
     format!(
         "window {{ font-family: Roboto, sans-serif; font-size: 12pt; }}
          headerbar, headerbar:backdrop {{
              min-height: 44px; padding: 0 8px; background: {surface}; color: {text};
              border-bottom: 1px solid alpha({text}, 0.16); box-shadow: none;
-             transition: none;
+             transition: color {duration}ms ease-out, box-shadow {duration}ms ease-out;
+         }}
+         headerbar:focus-within {{
+             box-shadow: inset 0 1px alpha({accent}, 0.38);
          }}
          headerbar:backdrop {{ color: {muted}; }}
          headerbar > windowhandle > box > label {{
@@ -267,13 +266,13 @@ pub(super) fn app_chrome_css(colors: Palette, reduce_motion: bool) -> String {
              min-width: 34px; min-height: 34px; padding: 0; margin: 5px 0;
              border: none; border-radius: 8px; background: transparent;
              color: inherit; box-shadow: none; text-shadow: none;
-             transition: background-color {duration}ms ease-out;
+             transition: background-color {duration}ms ease-out, color {duration}ms ease-out;
          }}
          headerbar windowcontrols > button > image {{
              min-width: 18px; min-height: 18px; -gtk-icon-size: 18px;
              background: none; box-shadow: none; -gtk-icon-shadow: none;
          }}
-         headerbar windowcontrols > button:hover {{ background-color: {raised}; color: {text}; }}
+         headerbar windowcontrols > button:hover {{ background-color: {raised}; color: {accent}; }}
          headerbar windowcontrols > button:active {{ background-color: {selected}; }}
          headerbar windowcontrols > button:focus-visible {{
              outline: 2px solid {accent}; outline-offset: -2px;

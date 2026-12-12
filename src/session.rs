@@ -971,6 +971,7 @@ impl Scene {
         let mut status_view = status::View {
             theme: state.appearance.theme,
             solid,
+            full: state.appearance.effects == Effects::Full,
             status: state.status.clone(),
             desktop_controls: state.desktop_controls.clone(),
             controls: state.control_snapshot.clone(),
@@ -984,6 +985,7 @@ impl Scene {
             tray_page: state.tray_page,
             panel: state.status_panel,
             workspace: state.workspaces.active,
+            occupied: state.occupied_workspaces(),
             hovered: state.status_hovered,
             focused: state.status_focus,
             overview: state.overview_open(),
@@ -1436,6 +1438,15 @@ impl Scene {
             } else {
                 draw_texture_with_opacity(&mut frame, &bar, top, bounds, chrome_opacity)?;
             }
+            if let Some(marker) = status::workspace_marker(top, position) {
+                let (r, g, b) = theme.colors().accent;
+                let a = chrome_opacity;
+                frame.draw_solid(
+                    marker,
+                    &[Rectangle::from_size(marker.size)],
+                    [r as f32 * a, g as f32 * a, b as f32 * a, a].into(),
+                )?;
+            }
         }
         if let Some(panel) = panel {
             let mut position = panel_bounds;
@@ -1490,6 +1501,7 @@ impl Scene {
                     focused: focused.as_ref(),
                     opacity: chrome_opacity,
                     solid: status_view.solid,
+                    full: status_view.full,
                     reduce_motion: state.appearance.reduce_motion,
                     theme: state.appearance.theme,
                 },

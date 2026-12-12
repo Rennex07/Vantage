@@ -167,6 +167,7 @@ impl Glass {
                     UniformName::new("corner_radius", UniformType::_1f),
                     UniformName::new("surface_color", UniformType::_3f),
                     UniformName::new("daylight", UniformType::_1f),
+                    UniformName::new("accent_color", UniformType::_3f),
                     UniformName::new("full_quality", UniformType::_1f),
                 ],
             )?,
@@ -427,6 +428,7 @@ impl Glass {
             let x = f64::from(panel.bounds.loc.x) / f64::from(size.w);
             let y = f64::from(panel.bounds.loc.y) / f64::from(size.h);
             let (r, g, b) = panel.theme.colors().surface;
+            let (ar, ag, ab) = panel.theme.colors().accent;
             let daylight = f32::from(panel.theme.mode == Mode::Light);
             let source = Rectangle::new(
                 (x * f64::from(low_size.w), y * f64::from(low_size.h)).into(),
@@ -456,6 +458,7 @@ impl Glass {
                         Uniform::new("corner_radius", panel.radius),
                         Uniform::new("surface_color", (r as f32, g as f32, b as f32)),
                         Uniform::new("daylight", daylight),
+                        Uniform::new("accent_color", (ar as f32, ag as f32, ab as f32)),
                         Uniform::new("full_quality", f32::from(style.full_effects)),
                         Uniform::new(
                             "panel_size",
