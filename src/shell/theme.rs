@@ -200,3 +200,25 @@ pub fn texture_pixels(
         false,
     )?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn battery_raster_tracks_level_and_charging() {
+        let draw = |level, charging| {
+            let mut surface = ImageSurface::create(Format::ARgb32, PILL_WIDTH as i32, 26).unwrap();
+            let ctx = Context::new(&surface).unwrap();
+            battery_pill(&ctx, 0., 0., (level, charging), (1., 1., 1.)).unwrap();
+            drop(ctx);
+            surface.data().unwrap().to_vec()
+        };
+        let empty = draw(0, false);
+        let low = draw(10, false);
+        let full = draw(100, false);
+        assert!(empty != low);
+        assert!(low != full);
+        assert!(full != draw(100, true));
+    }
+}
