@@ -163,7 +163,7 @@ fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, netwo
         };
         if next.theme != current.theme
             || next.reduce_motion != current.reduce_motion
-            || next.text_size != current.text_size
+            || next.font_percent() != current.font_percent()
         {
             current = next;
             apply_theme(&terminal, &style, current, network);

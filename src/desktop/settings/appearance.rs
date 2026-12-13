@@ -948,7 +948,6 @@ fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
         parts.append(option);
     }
     parts_box.set_child(Some(&parts));
-    widgets::wide_row(&list, &parts_box);
     let refresh_preview = {
         let selection = selection.clone();
         let options = options.each_ref().map(|option| option.downgrade());
@@ -986,13 +985,15 @@ fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
     let apply_row = widgets::row(
         &list,
         "Preview",
-        Some("Select a theme above, then apply it. Undo restores your previous look."),
+        Some("Apply the selected theme or undo your last change."),
     );
     let apply = widgets::button("Apply");
+    apply.add_css_class("suggested-action");
     let undo = widgets::button("Undo");
     undo.set_sensitive(false);
     apply_row.add(&undo);
     apply_row.add(&apply);
+    widgets::wide_row(&list, &parts_box);
     let previous = Rc::new(Cell::new(None::<(AppearancePreset, AppearancePreset)>));
     apply.connect_clicked({
         let (previous, undo, status, selection) = (

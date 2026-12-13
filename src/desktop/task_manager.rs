@@ -65,13 +65,23 @@ impl Column {
         }
     }
 
-    fn widget(self, title: &str, width: i32) -> gtk::ColumnViewColumn {
+    fn widget(self, title: &str) -> gtk::ColumnViewColumn {
         let factory = gtk::SignalListItemFactory::new();
         let name_column = matches!(self, Self::Name);
         factory.connect_setup(move |_, item| {
             let label = gtk::Label::builder()
                 .xalign(if name_column { 0.0 } else { 1.0 })
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .width_chars(match self {
+                    Self::Name => 12,
+                    Self::Pid => 7,
+                    Self::Cpu => 7,
+                    Self::Memory => 11,
+                })
+                .ellipsize(if name_column {
+                    gtk::pango::EllipsizeMode::End
+                } else {
+                    gtk::pango::EllipsizeMode::None
+                })
                 .margin_start(8)
                 .margin_end(8)
                 .build();
@@ -111,7 +121,6 @@ impl Column {
             .title(title)
             .factory(&factory)
             .sorter(&sorter)
-            .fixed_width(width)
             .expand(name_column)
             .resizable(true)
             .build()
@@ -220,11 +229,11 @@ fn show(app: &gtk::Application) {
     selection.set_can_unselect(true);
     let table = gtk::ColumnView::new(Some(selection.clone()));
     table.set_show_row_separators(true);
-    let cpu_column = Column::Cpu.widget("CPU", 92);
-    table.append_column(&Column::Name.widget("Process", 180));
-    table.append_column(&Column::Pid.widget("PID", 88));
+    let cpu_column = Column::Cpu.widget("CPU");
+    table.append_column(&Column::Name.widget("Process"));
+    table.append_column(&Column::Pid.widget("PID"));
     table.append_column(&cpu_column);
-    table.append_column(&Column::Memory.widget("Memory", 110));
+    table.append_column(&Column::Memory.widget("Memory"));
     sorted.set_sorter(table.sorter().as_ref());
     table.sort_by_column(Some(&cpu_column), gtk::SortType::Descending);
     let scroll = gtk::ScrolledWindow::builder()
@@ -263,8 +272,8 @@ fn show(app: &gtk::Application) {
         .application(app)
         .title("Task Manager")
         .titlebar(&gtk::HeaderBar::new())
-        .default_width(720)
-        .default_height(520)
+        .default_width(820)
+        .default_height(580)
         .css_classes(["task-manager"])
         .child(&content)
         .build();
