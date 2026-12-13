@@ -102,34 +102,11 @@ pub fn glass_surface(
     tint: crate::palette::Color,
     opacity: f64,
 ) -> Result<(), CairoError> {
-    let (x, y, w, h) = bounds;
-    let rim = crate::palette::mix(tint, (1.0, 0.99, 0.98), 0.70);
-    let shoulder = crate::palette::mix(tint, (1.0, 1.0, 1.0), 0.18);
-    let body = vte4::gtk::cairo::LinearGradient::new(x, y, x, y + h);
-    body.add_color_stop_rgba(0.0, rim.0, rim.1, rim.2, opacity);
-    body.add_color_stop_rgba(
-        (6.0 / h).min(0.20),
-        shoulder.0,
-        shoulder.1,
-        shoulder.2,
-        opacity,
-    );
-    body.add_color_stop_rgba(0.27, tint.0, tint.1, tint.2, opacity);
-    body.add_color_stop_rgba(1.0, tint.0, tint.1, tint.2, opacity);
-    rounded(context, bounds, radius);
-    context.set_source(body)?;
-    context.fill_preserve()?;
-    let edge = vte4::gtk::cairo::LinearGradient::new(x, y, x + w * 0.55, y + h);
-    edge.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.91);
-    edge.add_color_stop_rgba(0.48, 1.0, 1.0, 1.0, 0.33);
-    edge.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.53);
-    context.set_source(edge)?;
-    context.set_line_width(1.0);
-    context.stroke()
+    frost_surface(context, bounds, radius, tint, (1.0, 1.0, 1.0), opacity)
 }
 
 pub fn font(context: &Context, size: f64, weight: FontWeight) {
-    context.select_font_face("Roboto", FontSlant::Normal, weight);
+    context.select_font_face("Inter Variable", FontSlant::Normal, weight);
     context.set_font_size(size);
 }
 
@@ -166,7 +143,7 @@ pub fn fit_text<'a>(
 }
 
 pub fn display_font(context: &Context, size: f64) {
-    context.select_font_face("Roboto Black", FontSlant::Normal, FontWeight::Bold);
+    context.select_font_face("Inter Variable", FontSlant::Normal, FontWeight::Bold);
     context.set_font_size(size);
 }
 

@@ -870,9 +870,9 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     // opaque fill here hides the material, even when the blur pass succeeds.
     let backdrop = if glass {
         let group_tint = if appearance.effects == preferences::Effects::Full {
-            0.24
+            0.54
         } else {
-            0.43
+            0.76
         };
         format!(
             "window.vantage-backdrop:not(.fullscreen) {{ background: transparent; }}
@@ -892,19 +892,18 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     style.load_from_string(&format!(
         "{chrome}
          window {{ background: {base}; color: {text}; }}
-         window.settings-surface {{ font-size: 11pt; }}
          .title-1, .title-2 {{ font-weight: 700; }}
          popover contents, dropdown listview, .boxed-list {{ background: {surface}; color: {text}; }}
          button, entry, searchentry {{
              background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
-             border-radius: 10px; box-shadow: none; text-shadow: none;
+             border-radius: 6px; box-shadow: none; text-shadow: none;
          }}
          .settings-surface button, .settings-surface entry, .settings-surface searchentry {{
              min-height: 34px;
          }}
          .settings-surface button {{ padding: 2px 14px; }}
          .settings-surface button.image-button {{ padding: 2px 8px; }}
-         entry, searchentry {{ border-color: alpha({text}, 0.55); }}
+         entry, searchentry {{ border-color: alpha({text}, 0.30); }}
          button, row, flowboxchild, switch, entry, searchentry, checkbutton check {{
              transition: background-color {duration}ms ease-out, border-color {duration}ms ease-out,
                          box-shadow {duration}ms ease-out;
@@ -916,7 +915,7 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
          }}
          button:not(.flat):hover, .color-grid flowboxchild:hover {{
              border-color: alpha({accent}, 0.64);
-             box-shadow: inset 0 1px alpha({accent}, 0.18);
+             box-shadow: none;
          }}
          button.suggested-action:hover {{ background-color: alpha({accent}, 0.85); }}
          button:active, button:checked {{ background-color: {selected}; }}
@@ -936,37 +935,37 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
              background: #f7f8fb; border: none; box-shadow: 0 1px 2px alpha(black, 0.35);
          }}
          switch:disabled {{ opacity: 0.5; }}
-         .settings-page-title {{ font-size: 19pt; font-weight: 700; }}
-         .settings-group-title {{ font-weight: 700; margin: 0 4px; }}
+         .settings-page-title {{ font-size: 18pt; font-weight: 600; }}
+         .settings-group-title {{ font-weight: 600; margin: 0 4px; }}
          .settings-group-note, .settings-row-subtitle {{ color: {muted}; font-size: 10pt; }}
          .settings-group-note {{ margin: 2px 4px 0 4px; }}
          .settings-row-status {{ font-size: 10pt; }}
          .settings-pending {{ color: {muted}; }}
          list.settings-group {{
-             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.14);
-             border-radius: 12px;
+             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.08);
+             border-radius: 8px;
          }}
          list.settings-group > row {{ padding: 0; background: transparent; }}
          list.settings-group > row:first-child {{
-             border-top-left-radius: 12px; border-top-right-radius: 12px;
+             border-top-left-radius: 8px; border-top-right-radius: 8px;
          }}
          list.settings-group > row:last-child {{
-             border-bottom-left-radius: 12px; border-bottom-right-radius: 12px;
+             border-bottom-left-radius: 8px; border-bottom-right-radius: 8px;
          }}
          list.settings-group > row:not(:last-child) {{
              border-bottom: 1px solid alpha({text}, 0.16);
          }}
-         .settings-row {{ min-height: 40px; padding: 7px 16px; }}
-         .settings-row-wide {{ padding: 14px 16px; }}
+         .settings-row {{ min-height: 40px; padding: 8px 16px; }}
+         .settings-row-wide {{ padding: 12px 16px; }}
          .settings-row-title {{ font-weight: 500; }}
-         .settings-thumbnail {{ border-radius: 8px; border: 1px solid alpha({text}, 0.14); }}
+         .settings-thumbnail {{ border-radius: 8px; border: 1px solid alpha({text}, 0.08); }}
          expander-widget.settings-advanced > box > title {{ padding: 6px 0; }}
          .settings-navigation {{
              background: {surface}; padding: 12px; border-right: 1px solid alpha({text}, 0.16);
          }}
          .settings-navigation list {{ background: transparent; color: {text}; }}
          .settings-navigation row {{
-             padding: 9px 12px; margin: 2px 0; border-radius: 10px;
+             padding: 8px 12px; margin: 2px 0; border-radius: 6px;
          }}
          .settings-navigation row:hover {{ background-color: {raised}; }}
          .boxed-list row:selected, .settings-navigation row:selected, dropdown row:selected {{
@@ -974,24 +973,24 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
          }}
          .settings-navigation row:selected {{
              font-weight: 600; box-shadow: inset 3px 0 {accent};
-             background-image: linear-gradient(to right, alpha({accent}, 0.16), transparent);
+             background: {selected};
          }}
          button.theme-card {{
              background: {surface}; padding: 8px; color: {text};
-             border: 2px solid alpha({text}, 0.14); border-radius: 14px;
+             border: 2px solid alpha({text}, 0.14); border-radius: 8px;
          }}
          button.theme-card:hover {{ background: {raised}; border-color: alpha({accent}, 0.6); }}
          button.theme-card:checked {{ background: {selected}; border-color: {accent}; }}
          .color-grid flowboxchild {{
              background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
-             border-radius: 10px; padding: 8px;
+             border-radius: 6px; padding: 8px;
          }}
          .color-grid flowboxchild:hover {{ background-color: {raised}; }}
          .color-grid flowboxchild.chosen {{
              background-color: {selected}; border: 2px solid {accent}; padding: 7px;
          }}
          checkbutton check {{
-             background: {surface}; color: {text}; border-color: alpha({text}, 0.55);
+             background: {surface}; color: {text}; border-color: alpha({text}, 0.30);
              box-shadow: none;
          }}
          checkbutton:hover check {{ background-color: {raised}; }}

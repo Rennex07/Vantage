@@ -1,8 +1,8 @@
 #vantage-greeter {
-    font-family: Roboto, sans-serif;
+    font-family: 'Inter Variable', sans-serif;
     font-size: 12pt;
     color: #f5f7ff;
-    background: #101624;
+    background: #16171a;
 }
 
 #vantage-greeter.large-text {
@@ -12,9 +12,9 @@
 .sign-in-card {
     padding: 23px;
     border: 1px solid rgba(201, 219, 250, 0.40);
-    border-radius: 24px;
-    background: linear-gradient(160deg, rgba(47, 59, 84, 0.97), rgba(19, 27, 44, 0.98) 76%);
-    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.46);
+    border-radius: 12px;
+    background: #202124;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
     color: #f5f7ff;
 }
 
@@ -43,9 +43,9 @@
     min-height: 32px;
     padding: 3px 11px;
     color: #f5f7ff;
-    background: #111a2b;
-    border: 1px solid #8797b1;
-    border-radius: 9px;
+    background: #191a1d;
+    border: 1px solid #65666b;
+    border-radius: 6px;
     box-shadow: none;
     text-shadow: none;
 }
@@ -60,7 +60,7 @@
     color: #101d31;
     background: #a5c8ff;
     border: 1px solid #c8ddff;
-    border-radius: 9px;
+    border-radius: 6px;
     box-shadow: none;
     text-shadow: none;
 }

@@ -355,10 +355,6 @@ fn color_grid(mode: Mode, error: &gtk::Label, updating: &Rc<Cell<bool>>) -> gtk:
     grid.update_property(&[gtk::accessible::Property::Label(accessible_label)]);
     for (index, choice) in choices.iter().enumerate() {
         let theme = theme_for_index(index);
-        let tint = match mode {
-            Mode::Dark => theme.dark_tint(),
-            Mode::Light => theme.light_tint(),
-        };
         let accent = theme.colors().accent;
         let card = gtk::Box::new(gtk::Orientation::Horizontal, 9);
         let chip = gtk::DrawingArea::builder()
@@ -373,14 +369,8 @@ fn color_grid(mode: Mode, error: &gtk::Label, updating: &Rc<Cell<bool>>) -> gtk:
                 (1.0, 1.0, f64::from(w) - 2.0, f64::from(h) - 2.0),
                 12.0,
             );
-            let glaze = gtk::cairo::LinearGradient::new(0.0, 0.0, f64::from(w), f64::from(h));
-            glaze.add_color_stop_rgb(0.0, accent.0, accent.1, accent.2);
-            glaze.add_color_stop_rgb(1.0, tint.0, tint.1, tint.2);
-            let _ = context.set_source(glaze);
-            let _ = context.fill_preserve();
-            theme::ink(context, accent, 0.85);
-            context.set_line_width(1.0);
-            let _ = context.stroke();
+            theme::ink(context, accent, 1.0);
+            let _ = context.fill();
         });
         card.append(&chip);
         let name = gtk::Label::new(Some(choice.name));

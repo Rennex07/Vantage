@@ -66,7 +66,7 @@ vec4 app_icon(vec4 color, vec2 point, float index, vec3 highlight) {
     vec3 accent = index < 0.5 ? vec3(0.15, 0.31, 0.49) : vec3(0.53, 0.30, 0.11);
     vec2 p = point - vec2(42.0 + index * 62.0, 35.0 + (1.0 - reduce_motion) * (-4.0 * hover + 3.5 * down));
     p /= 1.0 - (1.0 - reduce_motion) * (0.14 * down + 0.12 * busy - 0.09 * hover);
-    float tile = box(p, vec2(24.0, 22.0), 16.0);
+    float tile = box(p, vec2(24.0, 22.0), 8.0);
     float tile_coverage = aa(tile);
     color = over(color, mix(accent_color, highlight, 0.18), tile_coverage * (0.20 * hover + 0.12 * busy));
     color = over(color, accent_color, tile_coverage * down * 0.26);
@@ -103,9 +103,7 @@ void main() {
     vec2 point = (v_coords - wallpaper_origin) / wallpaper_step;
     vec2 local = point - vec2(panel_width * 0.5, 36.0);
 
-    float spine = panel_width * 0.5 - 34.0;
-    vec2 radial = local - vec2(clamp(local.x, -spine, spine), 0.0);
-    float panel = length(radial) - 30.0;
+    float panel = box(local, vec2(panel_width * 0.5 - 4.0, 30.0), 12.0);
     float shape = aa(panel);
     float shadow = (1.0 - smoothstep(0.0, 5.0, panel)) * 0.20;
     if (panel >= 0.6) {
@@ -114,8 +112,6 @@ void main() {
     }
 
     float light_surface = step(0.5, dot(surface_color, vec3(0.2126, 0.7152, 0.0722)));
-    float crown = 1.0 - smoothstep(4.0, 42.0, point.y);
-    float focus = hovered.y * (1.0 - smoothstep(0.0, 66.0, abs(point.x - 42.0 - hovered.x * 62.0)));
     vec4 dock;
     if (solid > 0.5) {
         dock = vec4(surface_color, 1.0);
@@ -128,7 +124,6 @@ void main() {
         if (full_quality > 0.5) {
             vec3 tinted = mix(wallpaper, accent_color, 0.16);
             material = mix(surface_color, tinted, mix(0.64, 0.32, light_surface));
-            material = mix(material, vec3(1.0), 0.12 * crown * crown);
             opacity = 0.86;
         }
         dock = vec4(material * opacity, opacity);
@@ -136,9 +131,7 @@ void main() {
 
     float outline = aa(panel) - aa(panel + 1.0);
     vec3 highlight = vec3(1.0 - light_surface);
-    float glass = full_quality * (1.0 - solid);
-    dock = over(dock, accent_color, focus * (0.10 + 0.16 * crown) * glass);
-    dock = over(dock, highlight, outline * (0.16 + glass * (0.26 * crown + 0.18 * focus)));
+    dock = over(dock, highlight, outline * 0.12);
     dock = app_icon(dock, point, max(0.0, floor((point.x - 11.0) / 62.0)), highlight);
     dock *= shape;
     gl_FragColor = alpha * vec4(dock.rgb, dock.a + (1.0 - shape) * shadow);

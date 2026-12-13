@@ -93,9 +93,9 @@ impl Preview {
         }
         self.ambient_shade.queue_draw();
         let (face, size) = match preset.clock {
-            LockClock::Contours => ("Roboto Black", 22),
-            LockClock::Classic => ("Sans", 22),
-            LockClock::Compact => ("Roboto Black", 16),
+            LockClock::Contours => ("Inter Variable Bold", 22),
+            LockClock::Classic => ("Inter Variable", 22),
+            LockClock::Compact => ("Inter Variable Bold", 16),
         };
         for clock in &self.clocks {
             clock.set_markup(&format!(

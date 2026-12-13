@@ -30,7 +30,7 @@ Install a stable Rust toolchain and the build and runtime packages.
 sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev \
     libdrm-dev libgbm-dev libudev-dev libinput-dev libseat-dev \
     libegl-mesa0 libgl1-mesa-dri libxkbcommon-x11-0 libgtk-4-dev \
-    libvte-2.91-gtk4-dev fonts-jetbrains-mono fonts-roboto thunar dbus-daemon
+    libvte-2.91-gtk4-dev fonts-jetbrains-mono fonts-inter-variable thunar dbus-daemon
 cargo build --release --locked --bins
 ```
 
@@ -140,7 +140,7 @@ The graphical splash shows the Vantage wordmark and the local time once the
 system disk is mounted. Use **Esc** during the splash to view boot messages.
 If your bootloader already passes `splash` and suppresses routine console
 output, omit `--enable-grub-splash`.
-The splash wordmark is rendered with Debian's Roboto Black face. To regenerate
+The splash wordmark is rendered with Debian's Inter face in bold. To regenerate
 it after updating the artwork, run
 `target/release/vantage --render-boot-wordmark session/plymouth/vantage/wordmark.png`.
 

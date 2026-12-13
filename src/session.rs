@@ -1719,7 +1719,7 @@ fn notice_texture(
 ) -> Result<SceneTexture, Box<dyn Error>> {
     use vte4::gtk::cairo::FontWeight;
     theme::texture(renderer, (376, 68).into(), |context| {
-        theme::glass_surface(context, (1.0, 1.0, 374.0, 66.0), 22.0, colors.base, 0.95)?;
+        theme::glass_surface(context, (1.0, 1.0, 374.0, 66.0), 10.0, colors.base, 0.95)?;
         theme::ink(context, colors.warning, 1.0);
         theme::dot(context, 19.0, 24.0, 3.0)?;
         theme::font(context, 14.0, FontWeight::Bold);

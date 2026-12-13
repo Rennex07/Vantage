@@ -318,7 +318,25 @@ fn preview(parent: &gtk::ApplicationWindow, wallpaper: bool) {
     let date = gtk::Label::new(Some("Tuesday, September 17"));
     date.add_css_class("aod-date");
     center.append(&clock);
-    center.append(&date);
+    let details = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    details.set_halign(gtk::Align::Center);
+    if appearance.lock_date {
+        details.append(&date);
+    }
+    if appearance.lock_battery {
+        let battery = gtk::DrawingArea::builder()
+            .content_width(crate::shell::theme::PILL_WIDTH as i32)
+            .content_height(26)
+            .build();
+        battery.update_property(&[gtk::accessible::Property::Label(
+            "Example battery level 75%",
+        )]);
+        battery.set_draw_func(|_, ctx, _, _| {
+            let _ = crate::shell::theme::battery_pill(ctx, 0., 0., (75, false), (1., 1., 1.));
+        });
+        details.append(&battery);
+    }
+    center.append(&details);
     let wake_content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     wake_content.set_halign(gtk::Align::Center);
     wake_content.set_margin_top(20);
@@ -378,15 +396,15 @@ fn install_preview_style(parent: &gtk::ApplicationWindow) {
         ".aod-preview { background: #030509; color: white; }
          .aod-scrim { background: rgba(0, 0, 0, 0.67); }
          .aod-scrim.aod-awake { background: rgba(0, 0, 0, 0.26); }
-         .aod-clock { font-family: Roboto, sans-serif; font-size: 76px; font-weight: 900; color: #f5f7ff; }
+         .aod-clock { font-family: 'Inter Variable', sans-serif; font-size: 76px; font-weight: 900; color: #f5f7ff; }
          .aod-clock.aod-clock-classic { font-weight: 400; }
          .aod-clock.aod-clock-compact { font-size: 57px; }
          .aod-date { font-size: 17px; color: #d7deec; }
          .aod-caption { color: #d7deec; }
-         .aod-wake { background: linear-gradient(rgba(90, 102, 128, 0.88), rgba(18, 28, 46, 0.88) 18%);
-                     border: 1px solid alpha(white, 0.40); border-radius: 27px; padding: 20px; }
+         .aod-wake { background: rgba(32, 33, 36, 0.94);
+                     border: 1px solid alpha(white, 0.40); border-radius: 12px; padding: 20px; }
          .aod-account { font-size: 20px; font-weight: 700; color: white; }
-         .aod-password { border-radius: 18px; background: rgba(8, 16, 28, 0.82);
+         .aod-password { border-radius: 8px; background: rgba(8, 16, 28, 0.82);
                          padding: 9px 15px; color: white; }",
     );
     gtk::style_context_add_provider_for_display(

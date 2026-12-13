@@ -129,7 +129,7 @@ impl LockScreen {
         if self.hint.as_ref().is_none_or(|(old, _)| *old != colors) {
             let tint = colors.colors().surface;
             let texture = theme::texture(renderer, (184, 44).into(), |ctx| {
-                theme::glass_surface(ctx, (2.0, 2.0, 180.0, 40.0), 20.0, tint, 0.72)?;
+                theme::glass_surface(ctx, (2.0, 2.0, 180.0, 40.0), 8.0, tint, 0.72)?;
                 theme::font(ctx, 13.0, FontWeight::Bold);
                 theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
                 centered(ctx, "Press a key to unlock", 96.0, 27.0)?;
@@ -317,7 +317,7 @@ fn paint_sign_in(
     } else {
         0.70
     };
-    theme::glass_surface(ctx, (2.0, 2.0, 384.0, 246.0), 37.0, frost, card_opacity)?;
+    theme::glass_surface(ctx, (2.0, 2.0, 384.0, 246.0), 12.0, frost, card_opacity)?;
 
     let center = f64::from(SIGN_WIDTH) / 2.0;
     let badge = mix(frost, palette.accent, if light { 0.28 } else { 0.24 });
@@ -346,7 +346,7 @@ fn paint_sign_in(
     ctx.restore()?;
 
     let field_color = mix(frost, contrast, if light { 0.10 } else { 0.05 });
-    theme::glass_surface(ctx, FIELD, 28.0, field_color, 0.94)?;
+    theme::glass_surface(ctx, FIELD, 8.0, field_color, 0.94)?;
     if sign.dots == 0 {
         theme::font(ctx, 16.0, FontWeight::Normal);
         theme::ink(ctx, contrast, 0.80);

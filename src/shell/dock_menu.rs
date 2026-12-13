@@ -69,7 +69,7 @@ pub fn texture(
         theme::glass_surface(
             context,
             (1.0, 1.0, w - 2.0, f64::from(size.h) - 2.0),
-            14.0,
+            10.0,
             colors.base,
             1.0,
         )?;
