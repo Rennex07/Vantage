@@ -43,7 +43,7 @@ fn panel_width(pins: usize) -> f64 {
 }
 
 fn fit_scale(output: smithay::utils::Size<i32, Physical>, scale: f64, pins: usize) -> f64 {
-    (scale * super::CHROME_SCALE)
+    scale
         .min(f64::from(output.w) / (panel_width(pins) + 24.0))
         .min(f64::from(output.h) / (HEIGHT + 36.0))
 }

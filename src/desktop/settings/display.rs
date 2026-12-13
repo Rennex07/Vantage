@@ -12,20 +12,7 @@ use crate::{display_control as control, preferences, system_controls};
 pub(super) fn page(window: &gtk::ApplicationWindow) -> gtk::Box {
     let content = widgets::page("Display");
     let size = widgets::group(&content, Some("Size and readability"));
-    super::percent_control(
-        &size,
-        "Desktop scale",
-        "Resizes the bar, dock, panels and Vantage app text. Reopen Files to refresh it.",
-        preferences::DESKTOP_SCALES,
-        preferences::appearance().desktop_scale,
-        125,
-        |prefs, value| prefs.desktop_scale = value,
-    );
-    widgets::row(
-        &size,
-        "Vantage desktop   Aa   0123456789",
-        Some("Text preview. Adjust text separately in Accessibility."),
-    );
+    scale_control(&size, window);
     let screens = widgets::group(&content, Some("Screens"));
     let monitors = WidgetExt::display(window).monitors();
     show_monitors(&screens, &monitors);
@@ -42,6 +29,104 @@ pub(super) fn page(window: &gtk::ApplicationWindow) -> gtk::Box {
     }
     display_modes(&content);
     content
+}
+
+// Aim for about 116 physical pixels per logical inch on laptop panels.
+fn recommended_scale(pixels: i32, mm: i32) -> Option<u16> {
+    if pixels <= 0 || !(160..=1600).contains(&mm) {
+        return None;
+    }
+    let dpi = f64::from(pixels) * 25.4 / f64::from(mm);
+    if !(65.0..=400.0).contains(&dpi) {
+        return None;
+    }
+    let target = (dpi * 100.0 / 116.0).round() as u16;
+    preferences::DESKTOP_SCALES
+        .into_iter()
+        .min_by_key(|n| n.abs_diff(target))
+}
+
+fn scale_control(group: &gtk::ListBox, window: &gtk::ApplicationWindow) {
+    use preferences::DESKTOP_SCALES as SCALES;
+    let suggested = WidgetExt::display(window)
+        .monitors()
+        .item(0)
+        .and_downcast::<gdk::Monitor>()
+        .and_then(|m| recommended_scale(m.geometry().width() * m.scale_factor(), m.width_mm()));
+    let names = SCALES.map(|n| {
+        if Some(n) == suggested {
+            format!("{n}% (recommended)")
+        } else {
+            format!("{n}%")
+        }
+    });
+    let index = |value| {
+        SCALES
+            .iter()
+            .position(|&n| n == value)
+            .expect("validated desktop scale") as u32
+    };
+    let row = widgets::row(
+        group,
+        "Desktop scale",
+        Some("Adjust the bar, dock, pointer and Vantage app text. Reopen Files to refresh it."),
+    );
+    let picker = gtk::DropDown::from_strings(&names.each_ref().map(String::as_str));
+    picker.set_selected(index(preferences::appearance().desktop_scale));
+    picker.set_valign(gtk::Align::Center);
+    row.label_control(&picker);
+    row.add(&picker);
+    let window = window.downgrade();
+    picker.connect_selected_notify(move |picker| {
+        let Some(window) = window.upgrade() else {
+            return;
+        };
+        let Some(&next) = SCALES.get(picker.selected() as usize) else {
+            return;
+        };
+        let old = preferences::appearance().desktop_scale;
+        if next == old {
+            return;
+        }
+        if let Err(error) = super::save_appearance(|a| a.desktop_scale = next) {
+            row.status.error(Some(&error));
+            picker.set_selected(index(old));
+            return;
+        }
+        row.status.clear();
+        let dialog = gtk::AlertDialog::builder()
+            .message(format!("Keep {next}% scale?"))
+            .detail(format!("Your desktop will return to {old}% in 15 seconds."))
+            .buttons(["Revert", "Keep"])
+            .cancel_button(0)
+            .default_button(1)
+            .modal(true)
+            .build();
+        let cancel = gio::Cancellable::new();
+        let timeout = cancel.clone();
+        glib::timeout_add_local_once(Duration::from_secs(15), move || timeout.cancel());
+        let picker = picker.downgrade();
+        let status = row.status.clone();
+        dialog.choose(Some(&window), Some(&cancel), move |result| {
+            if !matches!(result, Ok(1)) {
+                if let Err(error) = super::save_appearance(|a| {
+                    if a.desktop_scale == next {
+                        a.desktop_scale = old;
+                    }
+                }) {
+                    status.error(Some(&error));
+                }
+                if let Some(picker) = picker.upgrade() {
+                    picker.set_selected(index(preferences::appearance().desktop_scale));
+                }
+            }
+        });
+    });
+    widgets::row(
+        group,
+        "The quick brown fox   0123456789",
+        Some("Adjust text separately in Accessibility."),
+    );
 }
 
 fn monitor_summary(monitor: &gdk::Monitor) -> (String, String) {
@@ -384,4 +469,12 @@ fn display_modes(content: &gtk::Box) {
         }
         glib::ControlFlow::Continue
     });
+}
+
+#[test]
+fn recommendations_use_panel_density_and_ignore_missing_sizes() {
+    assert_eq!(recommended_scale(1920, 309), Some(135));
+    assert_eq!(recommended_scale(1920, 530), Some(100));
+    assert_eq!(recommended_scale(3840, 344), Some(200));
+    assert_eq!(recommended_scale(1920, 0), None);
 }

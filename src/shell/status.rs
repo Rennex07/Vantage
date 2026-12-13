@@ -661,10 +661,7 @@ impl StatusBar {
 }
 
 pub fn bounds(width: i32, scale: f64) -> Rectangle<i32, Physical> {
-    let bar_scale = super::CHROME_SCALE * 1.15;
-    let height = (BAR_HEIGHT * scale * bar_scale)
-        .clamp(32.0, 84.0 * bar_scale)
-        .round() as i32;
+    let height = (BAR_HEIGHT * scale).clamp(32.0, 84.0).round() as i32;
     Rectangle::from_size((width, height).into())
 }
 
@@ -2272,8 +2269,9 @@ mod tests {
         let popup = panel_bounds(output, bar, Panel::Settings, 1.5);
         assert!(popup.loc.y + popup.size.h <= 712);
         let hits = (bar, popup);
-        assert_eq!(bounds(1920, 1.0).size.h, 54);
-        assert_eq!(bar.size.h, 81);
+        assert_eq!(bounds(1920, 1.0).size.h, 42);
+        assert_eq!(bounds(1920, 1.25).size.h, 53);
+        assert_eq!(bar.size.h, 63);
         let point = |x: f64, y: f64| {
             (
                 f64::from(popup.loc.x) + x * f64::from(popup.size.w) / f64::from(PANEL_WIDTH),

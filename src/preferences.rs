@@ -693,7 +693,7 @@ impl BatteryPosition {
     }
 }
 
-pub const DESKTOP_SCALES: [u16; 5] = [100, 110, 125, 150, 175];
+pub const DESKTOP_SCALES: [u16; 7] = [100, 110, 125, 135, 150, 175, 200];
 pub const POINTER_SPEEDS: [u16; 7] = [50, 75, 100, 115, 130, 150, 200];
 
 fn choice(settings: &Value, key: &str, allowed: &[u16], fallback: u16) -> u16 {

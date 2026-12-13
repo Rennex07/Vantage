@@ -88,7 +88,9 @@ and clock. Customize the palette, wallpaper and glass below the gallery.
 **Advanced** includes automatic color mode and theme import and export.
 
 **Display → Desktop scale** defaults to 125% for the bar, panels, dock and
-Vantage app text. **Accessibility** adjusts text size separately and offers
+Vantage app text. Choose 100–200% and confirm within 15 seconds to keep a
+change. Settings suggests a scale when the display reports its physical size.
+**Accessibility** adjusts text size separately and offers
 reduced transparency and motion. Reopen Files to refresh its size and palette.
 **Desktop Controls → Pointer speed** adjusts relative mouse and touchpad motion.
 Choose 100% for the original libinput speed.
@@ -159,8 +161,7 @@ set `VANTAGE_DISPLAY_SIZE=1920x1080` in the session environment. Vantage
 reports when it cannot use the requested size and tries the remaining modes.
 Changes to this setting take effect at the next session start.
 
-The dock and top controls scale up on tall,
-high-resolution outputs. On startup it
+The dock and top controls follow the selected desktop scale. On startup Vantage
 reports the DRM device, output, renderer, logical CPUs available to the
 process, and Wayland socket. The Debian package selects EGL/GLES for a
 primary display using the `vmwgfx` driver, including VirtualBox VMSVGA. With VMSVGA 3D

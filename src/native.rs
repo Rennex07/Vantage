@@ -690,7 +690,6 @@ struct Kms {
     name: String,
     dimensions: (i32, i32),
     renderer_name: String,
-    virtual_display: bool,
     #[cfg(feature = "native-vulkan")]
     copy_scanout: Option<CopyScanout>,
 }
@@ -874,6 +873,7 @@ impl Kms {
                     );
                     let dimensions = connector
                         .size()
+                        .filter(|_| !virtual_display)
                         .map_or((0, 0), |(w, h)| (w as i32, h as i32));
                     println!("DRM device: {}", path.display());
                     println!(
@@ -903,7 +903,6 @@ impl Kms {
                             name,
                             dimensions,
                             renderer_name,
-                            virtual_display,
                             #[cfg(feature = "native-vulkan")]
                             copy_scanout,
                         },
@@ -953,11 +952,6 @@ impl Kms {
         };
         let draw_start = metrics.start();
         let size = Mode::from(self.mode).size;
-        let shell_scale = if self.virtual_display {
-            1.0
-        } else {
-            (f64::from(size.h) / 1080.0).clamp(1.0, 2.0)
-        };
         #[cfg(feature = "native-vulkan")]
         let mut target = if let Some(copy) = &mut self.copy_scanout {
             let texture_size = (size.w, size.h).into();
@@ -979,7 +973,6 @@ impl Kms {
             &mut self.renderer,
             &mut target,
             size,
-            shell_scale,
             NativeDamage {
                 age: if copying { 0 } else { age },
                 cursor_only,

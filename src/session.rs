@@ -350,7 +350,9 @@ impl Scene {
             fullscreen_motion: Animation::default(),
             lockscreen: LockScreen::default(),
             started: Instant::now(),
-            cursor: draw_cursor.then(|| load_cursor(renderer)).transpose()?,
+            cursor: draw_cursor
+                .then(|| load_cursor(renderer, 100))
+                .transpose()?,
             launch_card: renderer.compile_shell_pixel(
                 include_str!("shell/launch.frag"),
                 &[
@@ -538,7 +540,6 @@ impl Scene {
         renderer: &mut SceneRenderer,
         target: &mut SceneTarget<'_>,
         size: Size<i32, Physical>,
-        scale: f64,
         damage: NativeDamage,
     ) -> Result<SyncPoint, Box<dyn Error>> {
         let NativeDamage {
@@ -549,7 +550,7 @@ impl Scene {
         let geometry = DrawGeometry {
             size,
             transform: Transform::Normal,
-            scale,
+            scale: 1.0,
         };
         // Experimental until compared against reference frames on the test VM.
         // The compositor owns the visible cursor; never retain private lock frames.
@@ -587,8 +588,12 @@ impl Scene {
                 .wait()?;
         }
         let pointer = state.pointer_location().to_i32_round();
-        let current = (!matches!(state.cursor(), CursorImageStatus::Hidden))
-            .then(|| Rectangle::new((pointer.x, pointer.y).into(), cursor_dimensions().into()));
+        let current = (!matches!(state.cursor(), CursorImageStatus::Hidden)).then(|| {
+            Rectangle::new(
+                (pointer.x, pointer.y).into(),
+                scaled_cursor_size(state.appearance.desktop_scale).into(),
+            )
+        });
         let damage = retained.damage.regions(age, current, bounds);
         let mut frame = renderer.render(target, size, Transform::Normal)?;
         if !damage.is_empty() {
@@ -681,7 +686,12 @@ impl Scene {
             .override_texture(renderer, choices.1)
             .unwrap_or(palette_wallpaper);
         let bounds = Rectangle::from_size(size);
-        let cursor_size = cursor_dimensions();
+        let cursor_size = scaled_cursor_size(state.appearance.desktop_scale);
+        if let Some(cursor) = &mut self.cursor
+            && cursor.size() != cursor_size.into()
+        {
+            *cursor = load_cursor(renderer, state.appearance.desktop_scale)?;
+        }
         let light = state.appearance.theme.mode == ColorMode::Light;
         let lock_art_light = match choices.1 {
             WallpaperChoice::Palette => light,
@@ -1794,8 +1804,12 @@ fn overview_controls_texture(
     })
 }
 
-// Match the footprint of a conventional 100%-scale Windows-style arrow.
-// Shell chrome scaling is not the output's pointer scale.
+fn scaled_cursor_size(percent: u16) -> (i32, i32) {
+    let (w, h) = cursor_dimensions();
+    let scale = |v: i32| (v * i32::from(percent) + 50) / 100;
+    (scale(w), scale(h))
+}
+
 fn cursor_dimensions() -> (i32, i32) {
     (14, 20)
 }
@@ -1820,13 +1834,24 @@ fn paint_cursor(ctx: &vte4::gtk::cairo::Context) -> Result<(), vte4::gtk::cairo:
     ctx.fill()
 }
 
-fn load_cursor(renderer: &mut SceneRenderer) -> Result<SceneTexture, Box<dyn Error>> {
-    theme::texture(renderer, cursor_dimensions().into(), paint_cursor)
+fn load_cursor(renderer: &mut SceneRenderer, percent: u16) -> Result<SceneTexture, Box<dyn Error>> {
+    theme::texture(renderer, scaled_cursor_size(percent).into(), |ctx| {
+        let factor = f64::from(percent) / 100.;
+        ctx.scale(factor, factor);
+        paint_cursor(ctx)
+    })
 }
 
 #[cfg(test)]
 mod cursor_damage_tests {
     use super::*;
+    #[test]
+    fn cursor_bounds_follow_desktop_scale() {
+        assert_eq!(scaled_cursor_size(100), cursor_dimensions());
+        assert_eq!(scaled_cursor_size(125), (18, 25));
+        assert_eq!(scaled_cursor_size(135), (19, 27));
+        assert_eq!(scaled_cursor_size(200), (28, 40));
+    }
     #[test]
     fn cursor_remains_white_with_black_outline_on_both_backgrounds() {
         use vte4::gtk::cairo::{Context, Format, ImageSurface};
