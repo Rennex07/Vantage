@@ -973,7 +973,11 @@ fn frost_theme(window: &Window, theme: crate::palette::Theme) -> Option<crate::p
             window.user_data().insert_if_missing(|| theme);
             window.user_data().get::<crate::palette::Theme>().copied()
         } else {
-            matches!(app_id, "org.vantage.Settings" | "org.vantage.Apps").then_some(theme)
+            matches!(
+                app_id,
+                "org.vantage.Settings" | "org.vantage.Apps" | crate::desktop::TASK_MANAGER_APP_ID
+            )
+            .then_some(theme)
         }
     })
     .flatten()

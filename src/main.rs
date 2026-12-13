@@ -100,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("--apps") => std::process::exit(i32::from(desktop::run_launcher().get())),
         Some("--notes") => std::process::exit(i32::from(desktop::run_notes(None).get())),
+        Some("--task-manager") => std::process::exit(i32::from(desktop::run_task_manager().get())),
         Some("--first-run") => std::process::exit(i32::from(desktop::run_first_run().get())),
         Some("--settings") => std::process::exit(i32::from(desktop::run_settings(None).get())),
         Some("--sound") => {

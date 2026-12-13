@@ -44,6 +44,8 @@ sudo apt install network-manager blueman pavucontrol pulseaudio-utils \
 sudo install -Dm755 target/release/vantage /usr/local/bin/vantage
 sudo install -Dm755 target/release/vantage-console /usr/local/bin/vantage-console
 sudo install -Dm644 session/org.vantage.Notes.desktop /usr/local/share/applications/org.vantage.Notes.desktop
+sudo install -Dm644 session/org.vantage.TaskManager.desktop /usr/local/share/applications/org.vantage.TaskManager.desktop
+sudo install -Dm644 assets/icons/org.vantage.TaskManager.svg /usr/local/share/icons/hicolor/scalable/apps/org.vantage.TaskManager.svg
 sudo install -Dm644 session/vantage.desktop /usr/share/wayland-sessions/vantage.desktop
 sudo install -Dm644 session/pam/vantage-lock /etc/pam.d/vantage-lock
 ```
@@ -74,6 +76,8 @@ Settings, and Power. Use **Tab** or the arrow keys to move between controls,
 **Left** and **Right** to adjust a focused slider, and **Enter** to choose. Use **Super+Space** to
 search installed apps and jump to Settings categories such as Sound or Display.
 Use arrow keys to select a result, **Enter** to open it, and **Esc** to close search.
+Open **Task Manager** from app search or with **Ctrl+Shift+Esc** to see live CPU
+and memory use, search or sort processes, and end processes owned by your account.
 Settings opens as a single window; opening it again from search, the dock, or
 Control Center brings that window forward on the requested page. Settings save
 as soon as you change them.

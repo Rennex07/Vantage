@@ -468,9 +468,21 @@ impl State {
                                 && !modifiers.ctrl
                                 && !modifiers.alt
                                 && symbol == keysyms::KEY_Tab;
-                            let handled = if data.dock_menu.is_some()
+                            let handled = if modifiers.ctrl
+                                && modifiers.shift
+                                && !modifiers.alt
+                                && !modifiers.logo
                                 && symbol == keysyms::KEY_Escape
                             {
+                                if !data.intercepted_keys.contains(&code.raw()) {
+                                    data.dock_menu = None;
+                                    data.apply_status_action(
+                                        Action::Launch(Tool::TaskManager),
+                                        &open_tool,
+                                    );
+                                }
+                                true
+                            } else if data.dock_menu.is_some() && symbol == keysyms::KEY_Escape {
                                 data.dock_menu = None;
                                 data.redraw = true;
                                 true
@@ -1298,6 +1310,7 @@ impl State {
                             Tool::Sound => "Could not open Sound settings.",
                             Tool::Mixer => "The advanced mixer needs pavucontrol.",
                             Tool::Settings => "Could not open Settings.",
+                            Tool::TaskManager => "Could not open Task Manager.",
                             Tool::FirstRun => "Could not open first-run setup.",
                         });
                     }

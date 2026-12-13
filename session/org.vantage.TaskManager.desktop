@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Task Manager
+Comment=Monitor CPU and memory usage and manage running processes
+Exec=vantage --task-manager
+Icon=org.vantage.TaskManager
+Categories=System;Monitor;
+Terminal=false
+StartupNotify=true

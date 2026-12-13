@@ -19,7 +19,10 @@ use crate::{
 mod first_run;
 mod notes;
 mod settings;
+mod task_manager;
 pub mod x11;
+
+pub const TASK_MANAGER_APP_ID: &str = "org.vantage.TaskManager";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -29,6 +32,7 @@ pub enum Tool {
     Sound,
     Mixer,
     Settings,
+    TaskManager,
     FirstRun,
 }
 
@@ -43,6 +47,7 @@ impl Tool {
             | Self::Network
             | Self::Bluetooth
             | Self::Settings
+            | Self::TaskManager
             | Self::Sound
             | Self::FirstRun => {
                 let mut command = Command::new(env::current_exe()?);
@@ -51,6 +56,7 @@ impl Tool {
                     Self::Network => "--network",
                     Self::Bluetooth => "--bluetooth",
                     Self::Sound => "--sound",
+                    Self::TaskManager => "--task-manager",
                     Self::FirstRun => "--first-run",
                     _ => "--settings",
                 });
@@ -170,6 +176,10 @@ pub fn run_settings(page: Option<&'static str>) -> glib::ExitCode {
 
 pub fn run_notes(note: Option<&str>) -> glib::ExitCode {
     notes::run(note)
+}
+
+pub fn run_task_manager() -> glib::ExitCode {
+    task_manager::run()
 }
 
 pub fn run_first_run() -> glib::ExitCode {
@@ -871,7 +881,8 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
              }}
              window.vantage-backdrop:not(.fullscreen) .settings-navigation,
              window.vantage-backdrop:not(.fullscreen) .boxed-list,
-             window.vantage-backdrop:not(.fullscreen) .settings-group {{
+             window.vantage-backdrop:not(.fullscreen) .settings-group,
+             window.vantage-backdrop.task-manager:not(.fullscreen) columnview {{
                  background: alpha({surface}, {group_tint});
              }}"
         )
@@ -984,6 +995,21 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
          checkbutton:disabled {{ color: {muted}; opacity: 0.65; }}
          .settings-surface scale trough {{ background: {raised}; }}
          .settings-surface scale highlight, .settings-surface scale slider {{ background: {accent}; }}
+          .task-manager columnview {{ background: {surface}; color: {text}; }}
+          .task-manager columnview listview {{ background: transparent; color: {text}; }}
+          .task-manager columnview row:hover {{ background: alpha({raised}, 0.70); }}
+          .task-manager columnview row:selected {{ background: {selected}; color: {text}; }}
+          .task-manager columnview row:focus-visible {{
+              outline: 2px solid {accent}; outline-offset: -2px;
+          }}
+          .task-manager frame > border, .task-manager scrolledwindow.frame {{
+              border-color: alpha({text}, 0.16);
+          }}
+          .task-manager progressbar trough {{ background-color: alpha({text}, 0.14); }}
+          .task-manager progressbar progress {{
+              background-color: {accent}; border-color: {accent};
+          }}
+          .task-manager button.destructive-action:not(:disabled) {{ color: {warning}; }}
          .dim-label {{ color: {muted}; opacity: 1; }}
          .error {{ color: {warning}; }}
          {backdrop}"
