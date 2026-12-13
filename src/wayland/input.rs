@@ -663,7 +663,9 @@ impl State {
                 else {
                     return;
                 };
-                let location = pointer.current_location() + event.delta();
+                // Keep libinput acceleration and absolute tablet coordinates intact.
+                let speed = f64::from(self.appearance.pointer_speed) / 100.0;
+                let location = pointer.current_location() + event.delta().upscale(speed);
                 let location = Point::from((
                     location.x.clamp(0.0, f64::from(output.size.w - 1)),
                     location.y.clamp(0.0, f64::from(output.size.h - 1)),

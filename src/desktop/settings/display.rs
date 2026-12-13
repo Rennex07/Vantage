@@ -11,6 +11,21 @@ use crate::{display_control as control, preferences, system_controls};
 
 pub(super) fn page(window: &gtk::ApplicationWindow) -> gtk::Box {
     let content = widgets::page("Display");
+    let size = widgets::group(&content, Some("Size and readability"));
+    super::percent_control(
+        &size,
+        "Desktop scale",
+        "Resizes the bar, dock, panels and Vantage app text. Reopen Files to refresh it.",
+        preferences::DESKTOP_SCALES,
+        preferences::appearance().desktop_scale,
+        125,
+        |prefs, value| prefs.desktop_scale = value,
+    );
+    widgets::row(
+        &size,
+        "Vantage desktop   Aa   0123456789",
+        Some("Text preview. Adjust text separately in Accessibility."),
+    );
     let screens = widgets::group(&content, Some("Screens"));
     let monitors = WidgetExt::display(window).monitors();
     show_monitors(&screens, &monitors);
@@ -41,7 +56,7 @@ fn monitor_summary(monitor: &gdk::Monitor) -> (String, String) {
     if refresh > 0.0 {
         detail.push_str(&format!(" · {refresh:.0} Hz"));
     }
-    detail.push_str(&format!(" · {}% scale", scale * 100));
+
     (name, detail)
 }
 

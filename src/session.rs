@@ -625,6 +625,7 @@ impl Scene {
             transform,
             scale,
         } = geometry;
+        let scale = scale * f64::from(state.appearance.desktop_scale) / 100.0;
         let now = Instant::now();
         let palette_wallpaper = self.wallpaper.texture(
             renderer,

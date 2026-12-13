@@ -41,7 +41,7 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 11] = [
         "display",
         "Display",
         "video-display-symbolic",
-        "brightness backlight dimming resolution refresh rate screen monitor",
+        "brightness backlight dimming resolution refresh rate screen monitor scaling desktop scale size text",
     ),
     (
         "sound",
@@ -65,7 +65,7 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 11] = [
         "desktop-controls",
         "Desktop Controls",
         "view-grid-symbolic",
-        "control center tiles order overview hot corner gestures touchpad swipe pinch dock position size",
+        "control center tiles order overview hot corner gestures touchpad mouse pointer sensitivity speed swipe pinch dock position size",
     ),
     (
         "lock",
@@ -465,6 +465,34 @@ fn default_size() -> (i32, i32) {
         .map(|monitor| monitor.geometry());
     let (width, height) = monitor.map_or((1000, 720), |area| (area.width(), area.height()));
     (1000.min(width - 64).max(360), 720.min(height - 96).max(360))
+}
+
+fn percent_control<const N: usize>(
+    group: &gtk::ListBox,
+    title: &str,
+    hint: &str,
+    values: [u16; N],
+    current: u16,
+    default: u16,
+    change: fn(&mut preferences::Appearance, u16),
+) {
+    let names = values.map(|n| {
+        if n == default {
+            format!("{n}% (default)")
+        } else {
+            format!("{n}%")
+        }
+    });
+    let labels = names.each_ref().map(String::as_str);
+    let selected = values.iter().position(|&n| n == current).unwrap_or(0);
+    widgets::dropdown_row(
+        group,
+        title,
+        Some(hint),
+        &labels,
+        selected as u32,
+        move |index| save_appearance(|prefs| change(prefs, values[index as usize])),
+    );
 }
 
 fn build_page(id: &str, window: &gtk::ApplicationWindow) -> gtk::Box {

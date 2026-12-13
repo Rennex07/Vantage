@@ -211,6 +211,8 @@ pub struct Appearance {
     pub color_schedule: Option<(u8, u8)>,
     pub reduce_transparency: bool,
     pub reduce_motion: bool,
+    pub desktop_scale: u16,
+    pub pointer_speed: u16,
     pub text_size: TextSize,
     pub desktop_wallpaper: WallpaperChoice,
     pub wallpaper_motion: WallpaperMotion,
@@ -235,6 +237,8 @@ impl Default for Appearance {
             color_schedule: None,
             reduce_transparency: false,
             reduce_motion: false,
+            desktop_scale: 125,
+            pointer_speed: 115,
             text_size: TextSize::Default,
             desktop_wallpaper: WallpaperChoice::Palette,
             wallpaper_motion: WallpaperMotion::Off,
@@ -606,6 +610,8 @@ fn update_appearance_at(
         "color_schedule": appearance.color_schedule,
         "reduce_transparency": appearance.reduce_transparency,
         "reduce_motion": appearance.reduce_motion,
+        "desktop_scale": appearance.desktop_scale,
+        "pointer_speed": appearance.pointer_speed,
         "text_size": appearance.text_size.percent(),
         "desktop_wallpaper": appearance.desktop_wallpaper.key(),
         "wallpaper_motion": appearance.wallpaper_motion.key(),
@@ -665,6 +671,23 @@ fn parse_appearance(bytes: &[u8]) -> Appearance {
     appearance_from_settings(&settings)
 }
 
+pub const DESKTOP_SCALES: [u16; 5] = [100, 110, 125, 150, 175];
+pub const POINTER_SPEEDS: [u16; 7] = [50, 75, 100, 115, 130, 150, 200];
+
+fn choice(settings: &Value, key: &str, allowed: &[u16], fallback: u16) -> u16 {
+    settings[key]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|n| allowed.contains(n))
+        .unwrap_or(fallback)
+}
+
+impl Appearance {
+    pub fn font_percent(self) -> u32 {
+        u32::from(self.desktop_scale) * self.text_size.percent() / 100
+    }
+}
+
 fn appearance_from_settings(settings: &Value) -> Appearance {
     Appearance {
         theme: theme_for_mode(settings, appearance_mode(settings)),
@@ -683,6 +706,8 @@ fn appearance_from_settings(settings: &Value) -> Appearance {
             .as_bool()
             .unwrap_or_default(),
         reduce_motion: settings["reduce_motion"].as_bool().unwrap_or_default(),
+        desktop_scale: choice(settings, "desktop_scale", &DESKTOP_SCALES, 125),
+        pointer_speed: choice(settings, "pointer_speed", &POINTER_SPEEDS, 115),
         text_size: match settings["text_size"].as_u64() {
             Some(125) => TextSize::Large,
             Some(150) => TextSize::ExtraLarge,
@@ -761,6 +786,17 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn scaling_and_pointer_preferences_are_bounded() {
+        let value = parse_appearance(
+            br#"{"version":1,"desktop_scale":150,"pointer_speed":75,"text_size":125}"#,
+        );
+        assert_eq!(value.font_percent(), 187);
+        assert_eq!(value.pointer_speed, 75);
+        let bad = parse_appearance(br#"{"version":1,"desktop_scale":0,"pointer_speed":-50}"#);
+        assert_eq!(bad, Appearance::default());
     }
 
     #[test]

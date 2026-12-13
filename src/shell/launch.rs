@@ -156,7 +156,12 @@ pub fn open(
 pub fn run_files() -> io::Result<ExitStatus> {
     // A private bus keeps an existing desktop session from capturing the window.
     let mut command = Command::new("dbus-run-session");
-    let palette = preferences::appearance().theme;
+    let appearance = preferences::appearance();
+    let palette = appearance.theme;
+    command.env(
+        "GDK_DPI_SCALE",
+        (f64::from(appearance.font_percent()) / 100.0).to_string(),
+    );
     command.env(
         "GTK_THEME",
         if palette.mode == Mode::Dark {

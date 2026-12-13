@@ -49,6 +49,16 @@ struct TileRow {
 
 pub(super) fn page() -> gtk::Box {
     let content = widgets::page("Desktop Controls");
+    let pointer = widgets::group(&content, Some("Mouse and touchpad"));
+    super::percent_control(
+        &pointer,
+        "Pointer speed",
+        "100% uses the normal device speed with acceleration.",
+        preferences::POINTER_SPEEDS,
+        preferences::appearance().pointer_speed,
+        115,
+        |prefs, value| prefs.pointer_speed = value,
+    );
     let current = preferences::desktop_controls();
 
     let tiles_list = widgets::group(&content, Some("Control Center tiles"));

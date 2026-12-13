@@ -228,10 +228,10 @@ pub(super) fn configure_gtk_appearance(appearance: preferences::Appearance) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(appearance.theme.mode == Mode::Dark);
         settings.set_gtk_enable_animations(!appearance.reduce_motion);
-        if appearance.text_size == preferences::TextSize::Default {
+        if appearance.font_percent() == 100 {
             settings.reset_property("gtk-xft-dpi");
         } else {
-            settings.set_gtk_xft_dpi(96 * 1024 * appearance.text_size.percent() as i32 / 100);
+            settings.set_gtk_xft_dpi(96 * 1024 * appearance.font_percent() as i32 / 100);
         }
     }
 }
