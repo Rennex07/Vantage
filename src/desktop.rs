@@ -976,6 +976,12 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
              font-weight: 600; box-shadow: inset 3px 0 {accent};
              background-image: linear-gradient(to right, alpha({accent}, 0.16), transparent);
          }}
+         button.theme-card {{
+             background: {surface}; padding: 8px; color: {text};
+             border: 2px solid alpha({text}, 0.14); border-radius: 14px;
+         }}
+         button.theme-card:hover {{ background: {raised}; border-color: alpha({accent}, 0.6); }}
+         button.theme-card:checked {{ background: {selected}; border-color: {accent}; }}
          .color-grid flowboxchild {{
              background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
              border-radius: 10px; padding: 8px;

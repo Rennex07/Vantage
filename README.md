@@ -81,17 +81,20 @@ and memory use, search or sort processes, and end processes owned by your accoun
 Settings opens as a single window; opening it again from search, the dock, or
 Control Center brings that window forward on the requested page. Settings save
 as soon as you change them.
-**Appearance** offers six Light and seven Dark palettes with matching wallpaper
-and glass, desktop and lock wallpapers (including your own PNG or JPEG image),
-live wallpaper, and glass effects. Under **Appearance → Advanced**, schedule
-automatic light and dark mode, preview and apply the Contours or Opal presets,
-save a personal preset, and open or export theme files. Wallpaper mode on the
-always-on display uses the lock artwork.
-Choose a clock face, the always-on display, and its timing in **Settings → Lock Screen**.
-Use **Date & Time** to change the system time zone, automatic time, and the top bar clock.
-**Accessibility** offers reduced transparency, reduced motion, and larger text.
-Appearance changes apply to the shell, Settings, app search, and Console as they run.
-Files uses the palette at launch.
+**Appearance** starts with six themes. Pick a card to preview the desktop,
+lock screen and always-on display. Choose **Apply** to use it or **Undo** to
+restore the previous look. **My theme** saves your current colors, wallpapers
+and clock. Customize the palette, wallpaper and glass below the gallery.
+**Advanced** includes automatic color mode and theme import and export.
+
+**Display → Desktop scale** defaults to 125% for the bar, panels, dock and
+Vantage app text. **Accessibility** adjusts text size separately and offers
+reduced transparency and motion. Reopen Files to refresh its size and palette.
+**Desktop Controls → Pointer speed** adjusts relative mouse and touchpad motion.
+Choose 100% for the original libinput speed.
+**Date & Time → Battery pill** places charge information to the left or right
+of the clock or hides it. **Lock Screen** has a separate battery switch for
+the lock screen and always-on display.
 **Sound** adjusts volume, mute, and the default output
 device directly, with **Advanced mixer** for input devices and per-app volume.
 **Display** adjusts the screen backlight where Linux exposes one, or dims the

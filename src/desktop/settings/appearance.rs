@@ -59,7 +59,8 @@ pub(super) fn page() -> gtk::Box {
     let content = widgets::page("Appearance");
     let current = preferences::appearance();
 
-    let style = widgets::group(&content, Some("Style"));
+    let presets = presets(&content);
+    let style = widgets::group(&content, Some("Customize colors"));
     let (mode_row, mode) = widgets::dropdown_row(
         &style,
         "Color mode",
@@ -132,7 +133,7 @@ pub(super) fn page() -> gtk::Box {
     let advanced_label = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let advanced_title = label("Advanced");
     advanced_title.add_css_class("settings-group-title");
-    let advanced_hint = label("Automatic color mode, presets and theme files");
+    let advanced_hint = label("Automatic color mode and theme files");
     advanced_hint.add_css_class("settings-row-subtitle");
     advanced_label.append(&advanced_title);
     advanced_label.append(&advanced_hint);
@@ -145,7 +146,7 @@ pub(super) fn page() -> gtk::Box {
     advanced.set_child(Some(&advanced_content));
     content.append(&advanced);
     let schedule = color_schedule(&advanced_content);
-    let presets = presets(&advanced_content);
+
     super::theme_sharing::append(&advanced_content);
 
     follow(&content, {
@@ -849,47 +850,94 @@ fn color_schedule(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
     }
 }
 
-fn selected_preset(index: u32) -> AppearancePreset {
-    if index == 2
-        && let Some(personal) = preferences::personal_preset()
-    {
-        return personal;
-    }
+const THEMES: [&str; 6] = ["Contours", "Opal", "Lagoon", "Orchid", "Ember", "Mist"];
+const PERSONAL: usize = THEMES.len();
+
+fn selected_preset(index: usize) -> AppearancePreset {
+    use WallpaperChoice::{Contours, Opal, Palette};
+    let (theme, desktop, lock, clock) = match index {
+        PERSONAL => return preferences::personal_preset().unwrap_or_else(|| selected_preset(0)),
+        1 => (Theme::light(0), Palette, Palette, LockClock::Contours),
+        2 => (Theme::dark(3), Palette, Contours, LockClock::Compact),
+        3 => (Theme::dark(1), Palette, Opal, LockClock::Classic),
+        4 => (Theme::dark(5), Palette, Palette, LockClock::Classic),
+        5 => (Theme::light(2), Palette, Contours, LockClock::Compact),
+        _ => (Theme::dark(0), Palette, Palette, LockClock::Contours),
+    };
     AppearancePreset {
-        theme: if index == 1 {
-            Theme::light(0)
-        } else {
-            Theme::dark(0)
-        },
-        desktop: WallpaperChoice::Palette,
-        lock: WallpaperChoice::Palette,
-        clock: LockClock::Contours,
+        theme,
+        desktop,
+        lock,
+        clock,
     }
 }
 
-fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
-    let list = widgets::group(parent, Some("Presets"));
-    let current = AppearancePreset::from(preferences::appearance());
-    let presets = gtk::StringList::new(&["Contours", "Opal"]);
-    if preferences::personal_preset().is_some() {
-        presets.append("Personal preset");
-    }
-    let initial = (0..presets.n_items())
-        .find(|&index| selected_preset(index) == current)
-        .unwrap_or(mode_index(current.theme.mode));
-    let choose = widgets::row(&list, "Preset", Some("Preview a look before applying it."));
-    let preset = gtk::DropDown::builder()
-        .model(&presets)
-        .valign(gtk::Align::Center)
+fn theme_card(name: &str, theme: Theme) -> gtk::ToggleButton {
+    let button = gtk::ToggleButton::builder()
+        .css_classes(["theme-card"])
         .build();
-    preset.set_selected(initial);
-    choose.label_control(&preset);
-    choose.add(&preset);
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let sample = gtk::DrawingArea::builder()
+        .content_width(96)
+        .content_height(54)
+        .build();
+    let colors = theme.colors();
+    sample.set_draw_func(move |_, ctx, width, height| {
+        let w = f64::from(width);
+        let h = f64::from(height);
+        let block = |x, y, width, height, r, color| {
+            crate::shell::theme::rounded(ctx, (x, y, width, height), r);
+            crate::shell::theme::ink(ctx, color, 1.);
+            let _ = ctx.fill();
+        };
+        block(0., 0., w, h, 8., colors.base);
+        block(0.08 * w, 8., 0.5 * w, 30., 5., colors.accent);
+        block(0.28 * w, 14., 0.64 * w, 33., 6., colors.raised);
+        block(0.35 * w, 22., 0.24 * w, 4., 2., colors.text);
+        block(0.35 * w, 32., 0.45 * w, 3., 1.5, colors.muted);
+        block(0.35 * w, 38., 0.33 * w, 3., 1.5, colors.accent);
+    });
+    content.append(&sample);
+    content.append(&gtk::Label::new(Some(name)));
+    button.set_child(Some(&content));
+    button
+}
+
+fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
+    let list = widgets::group(parent, Some("Themes"));
+    let current = AppearancePreset::from(preferences::appearance());
+    let grid = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(1)
+        .max_children_per_line(3)
+        .column_spacing(6)
+        .row_spacing(6)
+        .build();
+    let cards: Vec<_> = THEMES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| theme_card(name, selected_preset(i).theme))
+        .collect();
+    for (i, card) in cards.iter().enumerate() {
+        if i > 0 {
+            card.set_group(Some(&cards[0]));
+        }
+        grid.append(card);
+    }
+    widgets::wide_row(&list, &grid);
+    let personal_button = gtk::ToggleButton::with_label("My theme");
+    personal_button.set_group(Some(&cards[0]));
+    personal_button.set_visible(preferences::personal_preset().is_some());
+    let initial = (0..=PERSONAL).find(|&i| selected_preset(i) == current);
+    if let Some(i) = initial {
+        cards.get(i).unwrap_or(&personal_button).set_active(true);
+    }
+    let selection = Rc::new(Cell::new(initial));
     let preview = super::preset_preview::Preview::new();
     widgets::wide_row(&list, &preview.widget);
-    let parts_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let parts_title = label("Apply to");
-    parts_title.add_css_class("settings-row-subtitle");
+    let parts_box = gtk::Expander::new(Some("Choose which parts to apply"));
     let parts = gtk::FlowBox::builder()
         .max_children_per_line(4)
         .selection_mode(gtk::SelectionMode::None)
@@ -899,37 +947,46 @@ fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
         option.set_active(true);
         parts.append(option);
     }
-    parts_box.append(&parts_title);
-    parts_box.append(&parts);
+    parts_box.set_child(Some(&parts));
     widgets::wide_row(&list, &parts_box);
     let refresh_preview = {
-        let preset = preset.downgrade();
+        let selection = selection.clone();
         let options = options.each_ref().map(|option| option.downgrade());
         let preview = preview.clone();
         move || {
-            if let Some(preset) = preset.upgrade() {
-                let active = options
-                    .each_ref()
-                    .map(|option| option.upgrade().is_some_and(|option| option.is_active()));
-                let current = preferences::appearance();
-                let shown = ThemeParts::from_preset(selected_preset(preset.selected()), active)
-                    .merge(current.into());
-                preview.update(shown, current.aod);
-            }
+            let active = options
+                .each_ref()
+                .map(|option| option.upgrade().is_some_and(|option| option.is_active()));
+            let current = preferences::appearance();
+            let shown = ThemeParts::from_preset(
+                selection
+                    .get()
+                    .map(selected_preset)
+                    .unwrap_or_else(|| current.into()),
+                active,
+            )
+            .merge(current.into());
+            preview.update(shown, current.aod);
         }
     };
-    preset.connect_selected_notify({
+    for (i, card) in cards.iter().chain([&personal_button]).enumerate() {
         let refresh = refresh_preview.clone();
-        move |_| refresh()
-    });
+        let selection = selection.clone();
+        card.connect_toggled(move |button| {
+            if button.is_active() {
+                selection.set(Some(i));
+                refresh();
+            }
+        });
+    }
     for option in &options {
         let refresh = refresh_preview.clone();
         option.connect_toggled(move |_| refresh());
     }
     let apply_row = widgets::row(
         &list,
-        "Apply preset",
-        Some("Changes only the selected parts. Undo restores your previous look."),
+        "Preview",
+        Some("Select a theme above, then apply it. Undo restores your previous look."),
     );
     let apply = widgets::button("Apply");
     let undo = widgets::button("Undo");
@@ -938,27 +995,34 @@ fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
     apply_row.add(&apply);
     let previous = Rc::new(Cell::new(None::<(AppearancePreset, AppearancePreset)>));
     apply.connect_clicked({
-        let (previous, undo, status, preset) = (
+        let (previous, undo, status, selection) = (
             previous.clone(),
             undo.clone(),
             apply_row.status.clone(),
-            preset.clone(),
+            selection.clone(),
         );
         let options = options.clone();
         move |_| {
             let old = AppearancePreset::from(preferences::appearance());
             let active = options.each_ref().map(gtk::CheckButton::is_active);
-            let next =
-                ThemeParts::from_preset(selected_preset(preset.selected()), active).merge(old);
+            let next = ThemeParts::from_preset(
+                selection.get().map(selected_preset).unwrap_or(old),
+                active,
+            )
+            .merge(old);
             if old == next {
-                status.pending("This preset is already applied.");
+                status.pending(if selection.get().is_none() {
+                    "Select a theme to preview it."
+                } else {
+                    "This theme is already applied."
+                });
                 return;
             }
             match save_appearance(|appearance| next.apply(appearance)) {
                 Ok(()) => {
                     previous.set(Some((old, next)));
                     undo.set_sensitive(true);
-                    status.clear();
+                    status.pending("Theme applied.");
                 }
                 Err(reason) => status.error(Some(&reason)),
             }
@@ -972,7 +1036,7 @@ fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
                 return;
             };
             if AppearancePreset::from(preferences::appearance()) != applied {
-                status.pending("The look changed after the preset was applied.");
+                status.pending("The look changed after the theme was applied.");
             } else if let Err(reason) = save_appearance(|appearance| old.apply(appearance)) {
                 status.error(Some(&reason));
                 return;
@@ -985,31 +1049,26 @@ fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
     });
     let personal = widgets::row(
         &list,
-        "Personal preset",
-        Some("Saves your current palette, wallpapers and lock clock as your own preset."),
+        "My theme",
+        Some("Save your current colors, wallpapers and clock here."),
     );
     let save_preset = widgets::button("Save");
+    personal.add(&personal_button);
     personal.add(&save_preset);
     save_preset.connect_clicked({
-        let (status, preset, refresh_preview, presets) = (
-            personal.status.clone(),
-            preset.clone(),
-            refresh_preview.clone(),
-            presets.clone(),
-        );
+        let status = personal.status.clone();
+        let refresh_preview = refresh_preview.clone();
         move |_| {
             let value = AppearancePreset::from(preferences::appearance());
             match preferences::save_personal_preset(value) {
                 Ok(()) => {
-                    if presets.n_items() == 2 {
-                        presets.append("Personal preset");
-                    }
-                    preset.set_selected(2);
+                    personal_button.set_visible(true);
+                    personal_button.set_active(true);
                     refresh_preview();
                     status.pending("Saved.");
                 }
                 Err(reason) => status.error(Some(&format!(
-                    "Could not save the preset. {}",
+                    "Could not save your theme. {}",
                     super::io_message(&reason)
                 ))),
             }
@@ -1077,4 +1136,30 @@ pub(super) fn accessibility_page() -> gtk::Box {
         }
     });
     content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn themes_are_distinct_and_preserve_readability() {
+        for i in 0..THEMES.len() {
+            let preset = selected_preset(i);
+            for j in 0..i {
+                assert_ne!(preset, selected_preset(j));
+            }
+            let mut prefs = Appearance {
+                desktop_scale: 150,
+                text_size: TextSize::Large,
+                reduce_motion: true,
+                ..Default::default()
+            };
+            preset.apply(&mut prefs);
+            assert_eq!(AppearancePreset::from(prefs), preset);
+            assert_eq!(prefs.desktop_scale, 150);
+            assert_eq!(prefs.text_size, TextSize::Large);
+            assert!(prefs.reduce_motion);
+        }
+    }
 }
