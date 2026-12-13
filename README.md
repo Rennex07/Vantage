@@ -213,7 +213,8 @@ stays private while locked. App labels are supplied by notification clients.
 
 Open **Notes** from search to create, find, and export offline notes. Notes
 autosaves text to the current user's data directory. **Export text** saves a
-copy you can open in a text editor.
+copy you can open in a text editor. Choose **Delete → Move to Trash** to remove
+a note. Restore it in Files and reopen Notes to see it again.
 
 Use **Ctrl+Alt+Esc** to open the logout confirmation, or **Ctrl+Alt+F1–F12**
 to switch virtual terminals. Console starts in your home directory and supports

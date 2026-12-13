@@ -136,6 +136,7 @@ struct Notebook {
     editor: gtk::TextView,
     status: gtk::Label,
     export: gtk::Button,
+    delete: gtk::Button,
 }
 
 impl Notebook {
@@ -177,7 +178,38 @@ impl Notebook {
         self.loading.set(false);
         self.editor.set_editable(true);
         self.export.set_sensitive(true);
+        self.delete.set_sensitive(true);
         self.message("", false);
+        Ok(())
+    }
+
+    fn trash_active(&self, expected: &Path) -> io::Result<()> {
+        let Some(index) = self.active.get() else {
+            return Ok(());
+        };
+        if self.notes.borrow()[index].path != expected {
+            return Err(io::Error::other("The selected note changed."));
+        }
+        self.save()?;
+        // Never fall back to permanent deletion if Trash is unavailable.
+        gio::File::for_path(expected)
+            .trash(gio::Cancellable::NONE)
+            .map_err(io::Error::other)?;
+        self.active.set(None);
+        self.loading.set(true);
+        self.editor.buffer().set_text("");
+        self.loading.set(false);
+        self.editor.set_editable(false);
+        self.export.set_sensitive(false);
+        self.delete.set_sensitive(false);
+        self.notes.borrow_mut().remove(index);
+        if let Some(row) = self.list.row_at_index(index as i32) {
+            self.list.remove(&row);
+        }
+        self.message(
+            "Note moved to Trash. Restore it in Files and reopen Notes.",
+            false,
+        );
         Ok(())
     }
 
@@ -257,15 +289,19 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
     let new_note = gtk::Button::with_label("New note");
     let export = gtk::Button::with_label("Export text");
     export.set_sensitive(false);
+    let delete = gtk::Button::with_label("Delete");
+    delete.set_sensitive(false);
+    delete.set_tooltip_text(Some("Move the current note to Trash"));
     let heading = gtk::HeaderBar::new();
     heading.pack_start(&new_note);
+    heading.pack_end(&delete);
     heading.pack_end(&export);
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search notes")
         .build();
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
-    let empty = gtk::Label::new(Some("No matching notes"));
+    let empty = gtk::Label::new(Some("No notes to show"));
     empty.add_css_class("dim-label");
     list.set_placeholder(Some(&empty));
     let note_scroll = gtk::ScrolledWindow::builder()
@@ -343,6 +379,7 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
         editor,
         status,
         export,
+        delete,
     });
     match notes {
         Ok(notes) => {
@@ -445,6 +482,36 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
             if let Some(book) = book.upgrade() {
                 book.schedule_save();
             }
+        }
+    });
+    book.delete.connect_clicked({
+        let window = window.downgrade();
+        let book = Rc::downgrade(&book);
+        move |_| {
+            let (Some(window), Some(notebook)) = (window.upgrade(), book.upgrade()) else {
+                return;
+            };
+            let Some(index) = notebook.active.get() else {
+                return;
+            };
+            let path = notebook.notes.borrow()[index].path.clone();
+            let dialog = gtk::AlertDialog::builder()
+                .message(format!("Move “{}” to Trash?", title(&notebook.text())))
+                .detail("You can restore this note from Trash in Files.")
+                .buttons(["Cancel", "Move to Trash"])
+                .cancel_button(0)
+                .default_button(0)
+                .modal(true)
+                .build();
+            let book = book.clone();
+            dialog.choose(Some(&window), gio::Cancellable::NONE, move |choice| {
+                if matches!(choice, Ok(1))
+                    && let Some(book) = book.upgrade()
+                    && let Err(error) = book.trash_active(&path)
+                {
+                    book.message(&format!("Could not move this note to Trash. {error}"), true);
+                }
+            });
         }
     });
     book.export.connect_clicked({
