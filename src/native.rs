@@ -229,6 +229,7 @@ pub fn run() -> Result<()> {
         session,
         input: input.clone(),
         metrics,
+        vt_deadline: None,
         pending_flip: false,
         pending_lock_frame: false,
         display_control,
@@ -332,10 +333,13 @@ pub fn run() -> Result<()> {
                 Shortcut::SwitchVt(number) => vt = Some(number),
             }),
         );
-        if let Some(vt) = vt
-            && let Err(error) = native.session.change_vt(vt)
-        {
-            eprintln!("Could not switch to VT {vt}: {error}");
+        if let Some(vt) = vt {
+            match native.session.change_vt(vt) {
+                // DRM ownership can be revoked before libseat delivers PauseSession.
+                // A request for the current VT may produce no event at all.
+                Ok(()) => native.vt_deadline = Some(Instant::now() + Duration::from_millis(500)),
+                Err(error) => eprintln!("Could not switch to VT {vt}: {error}"),
+            }
         }
     })?;
     let (exit_reader, exit_writer) = UnixStream::pair()?;
@@ -370,6 +374,13 @@ pub fn run() -> Result<()> {
             .state
             .import_pending_dmabufs(&mut native.kms.renderer);
         server.flush()?;
+        if let Some(deadline) = native.vt_deadline {
+            if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                event_loop.dispatch(Some(wait), &mut native)?;
+                continue;
+            }
+            native.vt_deadline = None;
+        }
         let animating = native.kms.scene.is_animating(&native.state);
         let wallpaper_due = native
             .kms
@@ -449,6 +460,7 @@ struct Native {
     session: LibSeatSession,
     input: Libinput,
     metrics: FrameMetrics,
+    vt_deadline: Option<Instant>,
     pending_flip: bool,
     pending_lock_frame: bool,
     display_control: Option<display_control::Server>,
@@ -557,7 +569,7 @@ impl Native {
     }
 
     fn update_display(&mut self) -> Result<()> {
-        if !self.session.is_active() || self.pending_flip {
+        if self.vt_deadline.is_some() || !self.session.is_active() || self.pending_flip {
             return Ok(());
         }
         let private = self.state.notifications_private(Instant::now());
@@ -634,6 +646,7 @@ impl Native {
         Ok(())
     }
     fn session_event(&mut self, event: SessionEvent) -> Result<()> {
+        self.vt_deadline = None;
         match event {
             SessionEvent::PauseSession => {
                 self.mode_preview_presented = false;
