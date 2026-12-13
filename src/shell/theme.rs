@@ -25,6 +25,60 @@ pub fn rounded(context: &Context, (x, y, w, h): (f64, f64, f64, f64), radius: f6
     context.close_path();
 }
 
+pub const PILL_WIDTH: f64 = 84.0;
+
+/// Draw a charge gauge, numeric percentage and optional lightning mark.
+pub fn battery_pill(
+    ctx: &Context,
+    x: f64,
+    y: f64,
+    (level, charging): (u8, bool),
+    text: (f64, f64, f64),
+) -> Result<(), CairoError> {
+    ctx.save()?;
+    ctx.translate(x, y);
+    rounded(ctx, (0., 0., PILL_WIDTH, 26.), 13.);
+    ink(ctx, text, 0.14);
+    ctx.fill()?;
+    rounded(ctx, (7., 7., 27., 12.), 5.);
+    ink(ctx, text, 0.32);
+    ctx.fill()?;
+    let charge = if charging {
+        (0.22, 0.82, 0.49)
+    } else if level <= 20 {
+        (0.97, 0.34, 0.24)
+    } else {
+        text
+    };
+    if level > 0 {
+        rounded(
+            ctx,
+            (8., 8., (25. * f64::from(level) / 100.).max(1.), 10.),
+            4.,
+        );
+        ink(ctx, charge, 1.);
+        ctx.fill()?;
+    }
+    if charging {
+        ctx.move_to(22., 4.);
+        for (x, y) in [(15., 14.), (20., 14.), (18., 22.), (26., 11.), (21., 11.)] {
+            ctx.line_to(x, y);
+        }
+        ctx.close_path();
+        ink(ctx, (0.05, 0.12, 0.09), 1.);
+        ctx.set_line_width(1.6);
+        ctx.stroke_preserve()?;
+        ink(ctx, (1., 1., 1.), 1.);
+        ctx.fill()?;
+    }
+    font(ctx, 14., FontWeight::Bold);
+    ink(ctx, text, 1.);
+    let value = format!("{level}%");
+    ctx.move_to(58. - ctx.text_extents(&value)?.x_advance() / 2., 18.);
+    ctx.show_text(&value)?;
+    ctx.restore()
+}
+
 pub fn frost_surface(
     context: &Context,
     bounds: (f64, f64, f64, f64),

@@ -49,8 +49,8 @@ pub(super) fn page(parent: &gtk::ApplicationWindow) -> gtk::Box {
     });
     let (_, battery) = widgets::switch_row(
         &clock,
-        "Show battery level",
-        None,
+        "Battery pill",
+        Some("On the lock screen and always-on display."),
         current.lock_battery,
         |active| save_appearance(|appearance| appearance.lock_battery = active),
     );

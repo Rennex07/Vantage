@@ -382,6 +382,7 @@ pub struct Status {
     pub date: String,
     pub local_minutes: Option<u16>,
     show_date: bool,
+    battery_position: crate::preferences::BatteryPosition,
     network: &'static str,
     bluetooth: &'static str,
     usb_storage: bool,
@@ -496,6 +497,7 @@ impl Status {
             date,
             local_minutes,
             show_date: prefs.clock_date,
+            battery_position: prefs.battery_position,
             network,
             bluetooth,
             usb_storage,
@@ -535,6 +537,7 @@ pub struct View {
 struct BarView {
     theme: crate::palette::Theme,
     clock: Option<(String, String)>,
+    pill: Option<((u8, bool), bool)>,
     network: &'static str,
     bluetooth: &'static str,
     usb_storage: bool,
@@ -556,7 +559,21 @@ impl BarView {
         let notifications = view.notifications && width >= 500.0;
         Self {
             theme: view.theme,
-            clock: (width >= 820.0).then(|| {
+            pill: view
+                .status
+                .battery
+                .filter(|_| {
+                    width >= 740.0
+                        && view.status.battery_position
+                            != crate::preferences::BatteryPosition::Hidden
+                })
+                .map(|value| {
+                    (
+                        value,
+                        view.status.battery_position == crate::preferences::BatteryPosition::Left,
+                    )
+                }),
+            clock: (width >= 650.0).then(|| {
                 (
                     if view.status.show_date {
                         view.status.date.clone()
@@ -898,18 +915,39 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
     if let Some((date, clock)) = &view.clock {
         theme::ink(context, colors.text, 1.0);
         theme::font(context, 16.0, FontWeight::Normal);
+        let left = OVERVIEW_X + OVERVIEW_WIDTH + 8.;
+        let right = width - SETTINGS_WIDTH - ALERTS_WIDTH - 8.;
+        let available = right - left;
+        let clock_width = context.text_extents(clock)?.x_advance();
+        let reserve = theme::PILL_WIDTH + 10.;
+        let pill = view.pill.filter(|_| available >= reserve + clock_width);
+        let extra = if pill.is_some() { reserve } else { 0. };
         let suffix = format!("   ·   {clock}");
-        if date.is_empty() {
-            centered(context, clock, width / 2.0, 27.0)?;
+        let label = if !date.is_empty()
+            && context.text_extents(date)?.x_advance()
+                + context.text_extents(&suffix)?.x_advance()
+                + extra
+                <= available
+        {
+            format!("{date}{suffix}")
         } else {
-            let available = width - 2.0 * (OVERVIEW_X + OVERVIEW_WIDTH + 8.0);
-            let date = theme::fit_text(
-                context,
-                date,
-                available - context.text_extents(&suffix)?.x_advance(),
-            )?;
-            centered(context, &format!("{date}{suffix}"), width / 2.0, 27.0)?;
+            clock.clone()
+        };
+        let span = context.text_extents(&label)?.x_advance();
+        let start = ((width - span - extra) / 2.)
+            .max(left)
+            .min(right - span - extra);
+        let mut center = start + span / 2.;
+        if let Some((value, before)) = pill {
+            let x = if before {
+                center += reserve;
+                start
+            } else {
+                start + span + 10.
+            };
+            theme::battery_pill(context, x, 8., value, colors.text)?;
         }
+        centered(context, &label, center, 27.)?;
     }
     if view.notifications {
         let x = width - SETTINGS_WIDTH - ALERTS_WIDTH;
@@ -2086,6 +2124,7 @@ mod tests {
                 clock: "12:30".into(),
                 date: "Sun, Nov 29".into(),
                 show_date: true,
+                battery_position: Default::default(),
                 network: "Disconnected",
                 bluetooth: "No adapter detected",
                 usb_storage: false,
@@ -2119,6 +2158,13 @@ mod tests {
         view.hovered = Some(Action::Slider(SliderKind::Volume));
         assert!(BarView::new(size, &view) == original);
 
+        view.status.battery = Some((51, false));
+        let battery = BarView::new(size, &view);
+        assert!(battery != original);
+        view.status.battery = Some((51, true));
+        assert!(BarView::new(size, &view) != battery);
+        view.status.battery_position = crate::preferences::BatteryPosition::Hidden;
+        assert!(BarView::new(size, &view) == original);
         view.occupied[1] = true;
         assert!(BarView::new(size, &view) != original);
         view.occupied[1] = false;

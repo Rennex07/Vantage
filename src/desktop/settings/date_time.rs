@@ -147,7 +147,21 @@ pub(super) fn page() -> gtk::Box {
         prefs.clock_date,
         |active| save_appearance(|appearance| appearance.clock_date = active),
     );
+    use crate::preferences::BatteryPosition;
+    let (_, battery) = widgets::dropdown_row(
+        &clock,
+        "Battery pill",
+        Some("Shows charge and percentage beside the top bar clock."),
+        &["Right of clock", "Left of clock", "Hidden"],
+        prefs.battery_position as u32,
+        |index| {
+            save_appearance(|appearance| {
+                appearance.battery_position = BatteryPosition::ALL[index as usize]
+            })
+        },
+    );
     follow_appearance(&content, {
+        let battery = battery.downgrade();
         let (format, seconds, date) = (format.downgrade(), seconds.downgrade(), date.downgrade());
         move |appearance| {
             if let (Some(format), Some(seconds), Some(date)) =
@@ -156,6 +170,9 @@ pub(super) fn page() -> gtk::Box {
                 format.set_selected(u32::from(appearance.clock_12_hour));
                 seconds.set_active(appearance.clock_seconds);
                 date.set_active(appearance.clock_date);
+                if let Some(battery) = battery.upgrade() {
+                    battery.set_selected(appearance.battery_position as u32);
+                }
             }
         }
     });

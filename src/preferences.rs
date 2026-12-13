@@ -227,6 +227,7 @@ pub struct Appearance {
     pub clock_12_hour: bool,
     pub clock_seconds: bool,
     pub clock_date: bool,
+    pub battery_position: BatteryPosition,
 }
 
 impl Default for Appearance {
@@ -246,13 +247,14 @@ impl Default for Appearance {
             lock_clock: LockClock::Contours,
             lock_clock_placement: LockClockPlacement::Upper,
             lock_date: true,
-            lock_battery: false,
+            lock_battery: true,
             aod: Aod::default(),
             aod_timing: AodTiming::default(),
             aod_pixel_shift: true,
             clock_12_hour: false,
             clock_seconds: false,
             clock_date: true,
+            battery_position: BatteryPosition::Right,
         }
     }
 }
@@ -629,6 +631,7 @@ fn update_appearance_at(
         "clock_12_hour": appearance.clock_12_hour,
         "clock_seconds": appearance.clock_seconds,
         "clock_date": appearance.clock_date,
+        "battery_position": appearance.battery_position.key(),
         "aod": match appearance.aod {
             Aod::Off => "off",
             Aod::Classic => "classic",
@@ -669,6 +672,25 @@ fn parse_appearance(bytes: &[u8]) -> Appearance {
         return Appearance::default();
     };
     appearance_from_settings(&settings)
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BatteryPosition {
+    #[default]
+    Right,
+    Left,
+    Hidden,
+}
+
+impl BatteryPosition {
+    pub const ALL: [Self; 3] = [Self::Right, Self::Left, Self::Hidden];
+    fn key(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+            Self::Hidden => "hidden",
+        }
+    }
 }
 
 pub const DESKTOP_SCALES: [u16; 5] = [100, 110, 125, 150, 175];
@@ -728,11 +750,15 @@ fn appearance_from_settings(settings: &Value) -> Appearance {
             .find(|placement| settings["lock_clock_placement"] == placement.key())
             .unwrap_or_default(),
         lock_date: settings["lock_date"].as_bool().unwrap_or(true),
-        lock_battery: settings["lock_battery"].as_bool().unwrap_or(false),
+        lock_battery: settings["lock_battery"].as_bool().unwrap_or(true),
         aod_timing: AodTiming::from_settings(settings),
         aod_pixel_shift: settings["aod_pixel_shift"].as_bool().unwrap_or(true),
         clock_12_hour: settings["clock_12_hour"].as_bool().unwrap_or(false),
         clock_seconds: settings["clock_seconds"].as_bool().unwrap_or(false),
+        battery_position: BatteryPosition::ALL
+            .into_iter()
+            .find(|pos| Some(pos.key()) == settings["battery_position"].as_str())
+            .unwrap_or_default(),
         clock_date: settings["clock_date"].as_bool().unwrap_or(true),
         aod: match settings["aod"].as_str() {
             Some("off") => Aod::Off,

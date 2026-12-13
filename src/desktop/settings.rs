@@ -89,7 +89,7 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 11] = [
         "date-time",
         "Date & Time",
         "preferences-system-time-symbolic",
-        "clock timezone time zone automatic 12-hour 24-hour seconds",
+        "clock battery pill top bar timezone time zone automatic 12-hour 24-hour seconds",
     ),
     (
         "about",

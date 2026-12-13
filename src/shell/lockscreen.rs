@@ -8,7 +8,7 @@ use super::theme;
 use crate::palette::{Mode, Theme, mix};
 use crate::preferences::LockClock;
 
-type ClockKey = (String, String, i32, LockClock, (i8, i8));
+type ClockKey = (String, String, Option<(u8, bool)>, i32, LockClock, (i8, i8));
 const SIGN_WIDTH: i32 = 388;
 const SIGN_HEIGHT: i32 = 250;
 const FIELD: (f64, f64, f64, f64) = (34.0, 160.0, 320.0, 56.0);
@@ -56,7 +56,7 @@ impl LockScreen {
         renderer: &mut SceneRenderer,
         output: Size<i32, Physical>,
         time: &str,
-        subtitle: &str,
+        (date, battery): (&str, Option<(u8, bool)>),
         style: LockClock,
         raster_shift: (i8, i8),
     ) -> Result<&SceneTexture, Box<dyn Error>> {
@@ -66,7 +66,8 @@ impl LockScreen {
             .max(1.0) as i32;
         let key = (
             time.to_owned(),
-            subtitle.to_owned(),
+            date.to_owned(),
+            battery,
             width,
             style,
             raster_shift,
@@ -93,7 +94,16 @@ impl LockScreen {
                     centered(ctx, time, 280.0, 128.0)?;
                     theme::font(ctx, 19.0, FontWeight::Bold);
                     theme::ink(ctx, (1.0, 1.0, 1.0), 1.0);
-                    centered(ctx, subtitle, 280.0, 171.0)
+                    if let Some(value) = battery {
+                        let date = theme::fit_text(ctx, date, 425.)?;
+                        let span = ctx.text_extents(&date)?.x_advance();
+                        let gap = if date.is_empty() { 0. } else { 14. };
+                        let start = (560. - span - gap - theme::PILL_WIDTH) / 2.;
+                        centered(ctx, &date, start + span / 2., 171.)?;
+                        theme::battery_pill(ctx, start + span + gap, 151., value, (1., 1., 1.))
+                    } else {
+                        centered(ctx, date, 280., 171.)
+                    }
                 },
                 |pixels| {
                     let phase = match raster_shift {

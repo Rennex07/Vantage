@@ -735,29 +735,14 @@ impl Scene {
                 .lock_date
                 .then_some(state.status.date.as_str())
                 .filter(|date| !date.is_empty());
-            let battery = state
-                .status
-                .battery
-                .filter(|_| appearance.lock_battery)
-                .map(|(level, charging)| {
-                    if charging {
-                        format!("{level}% charging")
-                    } else {
-                        format!("{level}% battery")
-                    }
-                });
-            let subtitle = date
-                .into_iter()
-                .chain(battery.as_deref())
-                .collect::<Vec<_>>()
-                .join(" · ");
+            let battery = state.status.battery.filter(|_| appearance.lock_battery);
             Some(
                 self.lockscreen
                     .clock(
                         renderer,
                         size,
                         &state.status.clock,
-                        &subtitle,
+                        (date.unwrap_or_default(), battery),
                         appearance.lock_clock,
                         state.lock_raster_shift(),
                     )?
