@@ -84,7 +84,7 @@ if not ISO.is_file() or ISO.stat().st_size < 100_000_000:
 START = time.monotonic()
 accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg,thread=multi"
 cmd = [
-    "qemu-system-x86_64", "-machine", f"q35,accel={accel}",
+    "qemu-system-x86_64", "-machine", "q35", "-accel", accel,
     "-cpu", "host" if accel == "kvm" else "max",
     "-smp", "2", "-m", "4096",
     "-cdrom", str(ISO), "-boot", "d",
@@ -119,6 +119,8 @@ with (OUT / "qemu-output.log").open("wb") as log:
                 conn.connect(str(MONITOR))
                 break
             except (ConnectionRefusedError, FileNotFoundError):
+                if process.poll() is not None:
+                    raise RuntimeError("QEMU exited before accepting monitor connection")
                 if time.monotonic() > deadline:
                     raise
                 time.sleep(0.4)
@@ -163,3 +165,4 @@ with (OUT / "qemu-output.log").open("wb") as log:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        MONITOR.unlink(missing_ok=True)
