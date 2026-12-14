@@ -26,6 +26,12 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
             cp -a /source /work
             cd /work
+            rustup component add clippy rustfmt
+            cargo fmt --all -- --check
             cargo check --locked --all-targets
+            cargo clippy --locked --all-targets -- -D warnings
             cargo test --locked --bins --lib
+            cargo check --locked --no-default-features --all-targets
+            cargo clippy --locked --no-default-features --all-targets -- -D warnings
+            cargo test --locked --no-default-features --bins --lib
           '
