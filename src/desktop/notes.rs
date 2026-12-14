@@ -178,6 +178,7 @@ impl Notebook {
         self.editor.buffer().set_text(&text);
         self.loading.set(false);
         self.editor.set_editable(true);
+        self.editor.set_focusable(true);
         self.empty_editor.set_visible(false);
         self.export.set_sensitive(true);
         self.delete.set_sensitive(true);
@@ -202,6 +203,7 @@ impl Notebook {
         self.editor.buffer().set_text("");
         self.loading.set(false);
         self.editor.set_editable(false);
+        self.editor.set_focusable(false);
         self.empty_editor.set_visible(true);
         self.export.set_sensitive(false);
         self.delete.set_sensitive(false);
@@ -333,6 +335,7 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
     let editor = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .editable(false)
+        .focusable(false)
         .left_margin(18)
         .right_margin(18)
         .top_margin(18)
@@ -345,7 +348,7 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
         .child(&editor)
         .build();
     let empty_editor = gtk::Label::builder()
-        .label("Select a note on the left, or create a new note.")
+        .label("Select a note on the left, or press Ctrl+N to create one.")
         .wrap(true)
         .halign(gtk::Align::Center)
         .valign(gtk::Align::Center)
