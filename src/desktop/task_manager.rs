@@ -406,20 +406,6 @@ fn update_count(label: &gtk::Label, count: u32) {
     });
 }
 
-#[cfg(test)]
-mod empty_state_tests {
-    use super::no_matching_processes;
-
-    #[test]
-    fn distinguishes_no_matches_from_empty_or_unavailable_process_data() {
-        assert!(no_matching_processes("browser", 15, 0));
-        assert!(!no_matching_processes("", 15, 0));
-        assert!(!no_matching_processes("   ", 15, 0));
-        assert!(!no_matching_processes("browser", 0, 0));
-        assert!(!no_matching_processes("browser", 15, 2));
-    }
-}
-
 fn confirm_end(window: &gtk::ApplicationWindow, message: &gtk::Label, row: &Row) {
     if !row.can_end {
         return;
@@ -452,4 +438,18 @@ fn confirm_end(window: &gtk::ApplicationWindow, message: &gtk::Label, row: &Row)
             message.set_visible(true);
         }
     });
+}
+
+#[cfg(test)]
+mod empty_state_tests {
+    use super::no_matching_processes;
+
+    #[test]
+    fn distinguishes_no_matches_from_empty_or_unavailable_process_data() {
+        assert!(no_matching_processes("browser", 15, 0));
+        assert!(!no_matching_processes("", 15, 0));
+        assert!(!no_matching_processes("   ", 15, 0));
+        assert!(!no_matching_processes("browser", 0, 0));
+        assert!(!no_matching_processes("browser", 15, 2));
+    }
 }
