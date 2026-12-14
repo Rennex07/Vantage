@@ -102,29 +102,51 @@ fn scale_control(group: &gtk::ListBox, window: &gtk::ApplicationWindow) {
         row.status.clear();
         let dialog = gtk::AlertDialog::builder()
             .message(format!("Keep {next}% scale?"))
-            .detail(format!("Your desktop will return to {old}% in 15 seconds."))
+            .detail(format!("Revert to {old}% automatically in 15 seconds."))
             .buttons(["Revert", "Keep"])
             .cancel_button(0)
-            .default_button(1)
+            .default_button(0)
             .modal(true)
             .build();
         let cancel = gio::Cancellable::new();
+        let finished = Rc::new(Cell::new(false));
+        let remaining = Rc::new(Cell::new(15_u8));
         let timeout = cancel.clone();
-        glib::timeout_add_local_once(Duration::from_secs(15), move || timeout.cancel());
+        let countdown = dialog.clone();
+        let stopped = finished.clone();
+        glib::timeout_add_local(Duration::from_secs(1), move || {
+            if stopped.get() {
+                return glib::ControlFlow::Break;
+            }
+            let seconds = remaining.get().saturating_sub(1);
+            remaining.set(seconds);
+            if seconds == 0 {
+                timeout.cancel();
+                return glib::ControlFlow::Break;
+            }
+            countdown.set_detail(&format!(
+                "Revert to {old}% automatically in {seconds} seconds."
+            ));
+            glib::ControlFlow::Continue
+        });
         let picker = picker.downgrade();
         let status = row.status.clone();
         dialog.choose(Some(&window), Some(&cancel), move |result| {
-            if !matches!(result, Ok(1)) {
-                if let Err(error) = super::save_appearance(|a| {
-                    if a.desktop_scale == next {
-                        a.desktop_scale = old;
-                    }
-                }) {
-                    status.error(Some(&error));
+            finished.set(true);
+            if matches!(result, Ok(1)) {
+                status.pending(&format!("Kept {next}% scale."));
+                return;
+            }
+            match super::save_appearance(|a| {
+                if a.desktop_scale == next {
+                    a.desktop_scale = old;
                 }
-                if let Some(picker) = picker.upgrade() {
-                    picker.set_selected(index(preferences::appearance().desktop_scale));
-                }
+            }) {
+                Ok(()) => status.pending(&format!("Returned to {old}% scale.")),
+                Err(error) => status.error(Some(&error)),
+            }
+            if let Some(picker) = picker.upgrade() {
+                picker.set_selected(index(preferences::appearance().desktop_scale));
             }
         });
     });
