@@ -311,6 +311,11 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
     list.add_css_class("boxed-list");
     let empty = gtk::Label::new(Some(notes_empty_message("")));
     empty.add_css_class("dim-label");
+    empty.set_wrap(true);
+    empty.set_max_width_chars(22);
+    empty.set_justify(gtk::Justification::Center);
+    empty.set_margin_start(12);
+    empty.set_margin_end(12);
     list.set_placeholder(Some(&empty));
     let note_scroll = gtk::ScrolledWindow::builder()
         .vexpand(true)
