@@ -28,7 +28,10 @@ impl std::fmt::Display for LutError {
             Self::InvalidSize(s) => write!(f, "invalid 3D LUT size: {s} (expected 2..=256)"),
             Self::InvalidDomain => write!(f, "invalid 3D LUT domain: max must be greater than min"),
             Self::DataMismatch { expected, actual } => {
-                write!(f, "3D LUT data count mismatch: expected {expected}, got {actual}")
+                write!(
+                    f,
+                    "3D LUT data count mismatch: expected {expected}, got {actual}"
+                )
             }
             Self::ParseError(msg) => write!(f, "3D LUT parse error: {msg}"),
             Self::Io(err) => write!(f, "3D LUT I/O error: {err}"),
@@ -168,58 +171,64 @@ impl Lut3D {
                 let clean = remainder.trim_matches('"');
                 title = Some(clean.to_string());
             } else if first.eq_ignore_ascii_case("LUT_3D_SIZE") {
-                let s = parts.next().ok_or_else(|| {
-                    LutError::ParseError("LUT_3D_SIZE missing size value".into())
-                })?;
-                let sz: u32 = s.parse().map_err(|e| {
-                    LutError::ParseError(format!("invalid LUT_3D_SIZE '{s}': {e}"))
-                })?;
+                let s = parts
+                    .next()
+                    .ok_or_else(|| LutError::ParseError("LUT_3D_SIZE missing size value".into()))?;
+                let sz: u32 = s
+                    .parse()
+                    .map_err(|e| LutError::ParseError(format!("invalid LUT_3D_SIZE '{s}': {e}")))?;
                 if !(2..=256).contains(&sz) {
                     return Err(LutError::InvalidSize(sz));
                 }
                 size = Some(sz);
                 data.reserve((sz * sz * sz) as usize);
             } else if first.eq_ignore_ascii_case("DOMAIN_MIN") {
-                domain_min[0] = parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
-                    LutError::ParseError("invalid DOMAIN_MIN R value".into())
-                })?;
-                domain_min[1] = parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
-                    LutError::ParseError("invalid DOMAIN_MIN G value".into())
-                })?;
-                domain_min[2] = parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
-                    LutError::ParseError("invalid DOMAIN_MIN B value".into())
-                })?;
+                domain_min[0] = parts
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| LutError::ParseError("invalid DOMAIN_MIN R value".into()))?;
+                domain_min[1] = parts
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| LutError::ParseError("invalid DOMAIN_MIN G value".into()))?;
+                domain_min[2] = parts
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| LutError::ParseError("invalid DOMAIN_MIN B value".into()))?;
             } else if first.eq_ignore_ascii_case("DOMAIN_MAX") {
-                domain_max[0] = parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
-                    LutError::ParseError("invalid DOMAIN_MAX R value".into())
-                })?;
-                domain_max[1] = parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
-                    LutError::ParseError("invalid DOMAIN_MAX G value".into())
-                })?;
-                domain_max[2] = parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
-                    LutError::ParseError("invalid DOMAIN_MAX B value".into())
-                })?;
+                domain_max[0] = parts
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| LutError::ParseError("invalid DOMAIN_MAX R value".into()))?;
+                domain_max[1] = parts
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| LutError::ParseError("invalid DOMAIN_MAX G value".into()))?;
+                domain_max[2] = parts
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| LutError::ParseError("invalid DOMAIN_MAX B value".into()))?;
             } else if first.eq_ignore_ascii_case("LUT_1D_SIZE") {
                 return Err(LutError::ParseError(
                     "1D LUTs are not supported by the 3D LUT module".into(),
                 ));
             } else {
                 // Must be a data row: R G B
-                let r: f32 = first.parse().map_err(|e| {
-                    LutError::ParseError(format!("invalid float '{first}': {e}"))
-                })?;
+                let r: f32 = first
+                    .parse()
+                    .map_err(|e| LutError::ParseError(format!("invalid float '{first}': {e}")))?;
                 let g_str = parts.next().ok_or_else(|| {
                     LutError::ParseError("expected 3 values per row, got 1".into())
                 })?;
-                let g: f32 = g_str.parse().map_err(|e| {
-                    LutError::ParseError(format!("invalid float '{g_str}': {e}"))
-                })?;
+                let g: f32 = g_str
+                    .parse()
+                    .map_err(|e| LutError::ParseError(format!("invalid float '{g_str}': {e}")))?;
                 let b_str = parts.next().ok_or_else(|| {
                     LutError::ParseError("expected 3 values per row, got 2".into())
                 })?;
-                let b: f32 = b_str.parse().map_err(|e| {
-                    LutError::ParseError(format!("invalid float '{b_str}': {e}"))
-                })?;
+                let b: f32 = b_str
+                    .parse()
+                    .map_err(|e| LutError::ParseError(format!("invalid float '{b_str}': {e}")))?;
                 data.push([r, g, b, 1.0]);
             }
         }
@@ -255,12 +264,12 @@ impl Lut3D {
     pub fn sample_trilinear(&self, r: f32, g: f32, b: f32) -> [f32; 3] {
         let n = self.size as f32;
         // Normalize input within domain bounds
-        let nr = ((r - self.domain_min[0]) / (self.domain_max[0] - self.domain_min[0]))
-            .clamp(0.0, 1.0);
-        let ng = ((g - self.domain_min[1]) / (self.domain_max[1] - self.domain_min[1]))
-            .clamp(0.0, 1.0);
-        let nb = ((b - self.domain_min[2]) / (self.domain_max[2] - self.domain_min[2]))
-            .clamp(0.0, 1.0);
+        let nr =
+            ((r - self.domain_min[0]) / (self.domain_max[0] - self.domain_min[0])).clamp(0.0, 1.0);
+        let ng =
+            ((g - self.domain_min[1]) / (self.domain_max[1] - self.domain_min[1])).clamp(0.0, 1.0);
+        let nb =
+            ((b - self.domain_min[2]) / (self.domain_max[2] - self.domain_min[2])).clamp(0.0, 1.0);
 
         let fx = nr * (n - 1.0);
         let fy = ng * (n - 1.0);
@@ -352,13 +361,14 @@ impl VulkanLut3D {
             .sharing_mode(vk::SharingMode::EXCLUSIVE)
             .initial_layout(vk::ImageLayout::UNDEFINED);
 
-        let image = unsafe { device.create_image(&image_info, None) }
-            .map_err(VulkanLutError::Vk)?;
+        let image =
+            unsafe { device.create_image(&image_info, None) }.map_err(VulkanLutError::Vk)?;
 
         // 2. Allocate and bind Device Memory
         let req = unsafe { device.get_image_memory_requirements(image) };
         let props = unsafe {
-            ctx.instance.get_physical_device_memory_properties(ctx.physical_device)
+            ctx.instance
+                .get_physical_device_memory_properties(ctx.physical_device)
         };
         let mem_type_index = (0..props.memory_type_count)
             .find(|&i| {

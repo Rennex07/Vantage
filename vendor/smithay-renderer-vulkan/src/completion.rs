@@ -404,8 +404,8 @@ mod tests {
     use smithay::backend::renderer::sync::Fence;
 
     use super::*;
-    use crate::render_helpers::vulkan::allocate_texture;
     use crate::hardware_tests::setup;
+    use crate::render_helpers::vulkan::allocate_texture;
 
     #[test]
     fn admission_stays_bounded_until_every_outstanding_owner_retires() {

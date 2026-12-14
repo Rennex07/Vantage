@@ -21,9 +21,6 @@ use smithay::backend::drm::DrmNode;
 pub mod blur;
 pub mod color;
 pub mod color_pipeline;
-pub mod render_helpers;
-pub mod utils;
-pub mod protocols;
 pub(crate) mod completion;
 pub mod custom_shader;
 mod damage;
@@ -36,8 +33,11 @@ pub mod lifecycle;
 mod memory;
 pub mod native;
 pub mod pipeline;
+pub mod protocols;
+pub mod render_helpers;
 mod shm;
 pub(crate) mod timing;
+pub mod utils;
 pub mod wsi;
 
 pub use color::lut3d::{Lut3D, LutError, VulkanLut3D, VulkanLutError};
@@ -462,13 +462,19 @@ impl VulkanRenderer {
 
     /// Create a hardware 3D LUT texture (`VkImageType::TYPE_3D`) from a `.cube` definition.
     pub fn create_3d_lut_from_cube(&self, cube_str: &str) -> Result<VulkanLut3D, VulkanLutError> {
-        let ctx = self.ctx.as_ref().ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+        let ctx = self
+            .ctx
+            .as_ref()
+            .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
         VulkanLut3D::from_cube_str(ctx.clone(), cube_str)
     }
 
     /// Create an identity hardware 3D LUT texture (`VkImageType::TYPE_3D`) of given dimension.
     pub fn create_identity_3d_lut(&self, size: u32) -> Result<VulkanLut3D, VulkanLutError> {
-        let ctx = self.ctx.as_ref().ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
+        let ctx = self
+            .ctx
+            .as_ref()
+            .ok_or(vk::Result::ERROR_INITIALIZATION_FAILED)?;
         let lut = Lut3D::identity(size);
         VulkanLut3D::new(ctx.clone(), &lut)
     }

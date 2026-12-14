@@ -32,10 +32,22 @@ fn main() -> anyhow::Result<()> {
                     renderer.info.api_version.1,
                     renderer.info.api_version.2
                 );
-                println!("      Dynamic Rendering (1.3): {}", renderer.info.supports_dynamic_rendering);
-                println!("      DRM Format Modifiers: {}", renderer.info.supports_drm_modifiers);
-                println!("      Zero-Copy DMA-BUF Import: {}", renderer.info.supports_dmabuf_import);
-                println!("      Timeline Semaphores (Explicit Sync): {}", renderer.info.supports_timeline_semaphores);
+                println!(
+                    "      Dynamic Rendering (1.3): {}",
+                    renderer.info.supports_dynamic_rendering
+                );
+                println!(
+                    "      DRM Format Modifiers: {}",
+                    renderer.info.supports_drm_modifiers
+                );
+                println!(
+                    "      Zero-Copy DMA-BUF Import: {}",
+                    renderer.info.supports_dmabuf_import
+                );
+                println!(
+                    "      Timeline Semaphores (Explicit Sync): {}",
+                    renderer.info.supports_timeline_semaphores
+                );
 
                 // Create Smithay NativeRenderer adapter
                 match NativeRenderer::new(renderer) {
@@ -45,7 +57,10 @@ fn main() -> anyhow::Result<()> {
 
                         // Demonstrate Bind<Dmabuf> scanout capability
                         if let Some(formats) = Bind::<Dmabuf>::supported_formats(&native) {
-                            println!("      Hardware Scanout (Bind<Dmabuf>): {} DRM formats supported", formats.iter().count());
+                            println!(
+                                "      Hardware Scanout (Bind<Dmabuf>): {} DRM formats supported",
+                                formats.iter().count()
+                            );
                         }
 
                         // Demonstrate 3D LUT generation
@@ -53,7 +68,9 @@ fn main() -> anyhow::Result<()> {
                         println!("      Hardware 3D LUT (TYPE_3D): Generated {}^3 identity LUT for color pipeline", lut.size);
 
                         drop(native);
-                        let _ = smithay_renderer_vulkan::lifecycle::shutdown_workers(std::time::Duration::from_millis(500));
+                        let _ = smithay_renderer_vulkan::lifecycle::shutdown_workers(
+                            std::time::Duration::from_millis(500),
+                        );
                     }
                     Err(err) => {
                         eprintln!("Failed to construct NativeRenderer: {:?}", err);
@@ -61,7 +78,10 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             Err(err) => {
-                eprintln!("      Note: Could not open DRM render node ({:?}). Running in headless mode.", err);
+                eprintln!(
+                    "      Note: Could not open DRM render node ({:?}). Running in headless mode.",
+                    err
+                );
             }
         }
     } else {

@@ -1,7 +1,7 @@
-use std::sync::Mutex;
+use crate::color::SurfaceColor;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{with_states, SurfaceData};
-use crate::color::SurfaceColor;
+use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct Publication {

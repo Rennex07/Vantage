@@ -3146,8 +3146,8 @@ impl GpuCompletion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render_helpers::vulkan::allocate_texture;
     use crate::hardware_tests::setup;
+    use crate::render_helpers::vulkan::allocate_texture;
 
     #[test]
     fn color_cache_budget_is_device_bounded_without_upfront_reservation() {
@@ -3209,11 +3209,7 @@ mod tests {
             } else {
                 (3840, 2160)
             };
-        let modifiers = crate::hardware_tests::modifiers(
-            &renderer,
-            &gles,
-            Fourcc::Argb8888,
-        );
+        let modifiers = crate::hardware_tests::modifiers(&renderer, &gles, Fourcc::Argb8888);
         // One application plus its title, corners, edges and labels exceeded
         // the old eight-object cache despite using far less than 256 MiB.
         let sizes = [
@@ -3266,11 +3262,8 @@ mod tests {
             true,
         )
         .unwrap();
-        let output_modifiers = crate::hardware_tests::modifiers(
-            &renderer,
-            &gles,
-            Fourcc::Argb2101010,
-        );
+        let output_modifiers =
+            crate::hardware_tests::modifiers(&renderer, &gles, Fourcc::Argb2101010);
         let output_buffers = (0..3)
             .map(|_| {
                 allocator

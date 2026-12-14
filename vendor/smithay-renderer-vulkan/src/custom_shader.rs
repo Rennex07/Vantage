@@ -193,12 +193,21 @@ fn embedded_fragment(source: &str) -> Option<&'static [u8]> {
 
 /// Validate the built-in shell shader's SPIR-V and the generated uniform ABI without a GPU.
 pub fn validate_shell_spirv(source: &str, fragment: &[u8]) -> anyhow::Result<()> {
-    anyhow::ensure!(fragment.len() >= 20 && fragment.len().is_multiple_of(4)
-        && fragment[..4] == 0x0723_0203u32.to_le_bytes(), "invalid shell SPIR-V");
+    anyhow::ensure!(
+        fragment.len() >= 20
+            && fragment.len().is_multiple_of(4)
+            && fragment[..4] == 0x0723_0203u32.to_le_bytes(),
+        "invalid shell SPIR-V"
+    );
     let interface = translate(source)?;
-    spirv_interface::validate(&spirv(include_bytes!("shaders/animation.vert.spv")),
-        &spirv(fragment), interface.slots, interface.samplers.len(), interface.uniform_binding)
-        .map_err(anyhow::Error::msg)
+    spirv_interface::validate(
+        &spirv(include_bytes!("shaders/animation.vert.spv")),
+        &spirv(fragment),
+        interface.slots,
+        interface.samplers.len(),
+        interface.uniform_binding,
+    )
+    .map_err(anyhow::Error::msg)
 }
 
 pub struct Program {
@@ -233,14 +242,26 @@ impl Program {
         Self::from_prepared(ctx, PreparedShader::embedded(source)?)
     }
     /// Construct a trusted, build-time compiled shell shader using the validated ABI.
-    pub fn from_shell_spirv(ctx: Arc<VulkanContext>, source: &str, fragment: &[u8]) -> anyhow::Result<Arc<Self>> {
-        anyhow::ensure!(fragment.len() >= 20 && fragment.len().is_multiple_of(4)
-            && fragment[..4] == 0x0723_0203u32.to_le_bytes(), "invalid shell SPIR-V");
-        Self::from_prepared_with_sampler(ctx, PreparedShader {
-            interface: translate(source)?,
-            vert: spirv(include_bytes!("shaders/animation.vert.spv")),
-            frag: spirv(fragment),
-        }, vk::SamplerAddressMode::CLAMP_TO_EDGE)
+    pub fn from_shell_spirv(
+        ctx: Arc<VulkanContext>,
+        source: &str,
+        fragment: &[u8],
+    ) -> anyhow::Result<Arc<Self>> {
+        anyhow::ensure!(
+            fragment.len() >= 20
+                && fragment.len().is_multiple_of(4)
+                && fragment[..4] == 0x0723_0203u32.to_le_bytes(),
+            "invalid shell SPIR-V"
+        );
+        Self::from_prepared_with_sampler(
+            ctx,
+            PreparedShader {
+                interface: translate(source)?,
+                vert: spirv(include_bytes!("shaders/animation.vert.spv")),
+                frag: spirv(fragment),
+            },
+            vk::SamplerAddressMode::CLAMP_TO_EDGE,
+        )
     }
     /// Build device objects on the bounded GPU worker; only initial embedded fallback
     /// module/layout creation is permitted during renderer bootstrap.
@@ -251,8 +272,11 @@ impl Program {
         Self::from_prepared_with_sampler(ctx, prepared, vk::SamplerAddressMode::CLAMP_TO_BORDER)
     }
 
-    fn from_prepared_with_sampler(ctx: Arc<VulkanContext>, prepared: PreparedShader,
-        address_mode: vk::SamplerAddressMode) -> anyhow::Result<Arc<Self>> {
+    fn from_prepared_with_sampler(
+        ctx: Arc<VulkanContext>,
+        prepared: PreparedShader,
+        address_mode: vk::SamplerAddressMode,
+    ) -> anyhow::Result<Arc<Self>> {
         let PreparedShader {
             interface,
             vert,

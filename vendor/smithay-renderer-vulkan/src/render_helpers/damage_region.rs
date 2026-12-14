@@ -13,7 +13,8 @@ impl Bounds {
         if width <= 0 || height <= 0 {
             return None;
         }
-        let end = |start, extent| (i64::from(start) + i64::from(extent)).min(i64::from(i32::MAX)) as i32;
+        let end =
+            |start, extent| (i64::from(start) + i64::from(extent)).min(i64::from(i32::MAX)) as i32;
         let bounds = Self {
             x: [x, end(x, width)],
             y: [y, end(y, height)],
@@ -22,7 +23,12 @@ impl Bounds {
     }
 
     fn to_xywh(self) -> [i32; 4] {
-        [self.x[0], self.y[0], self.x[1] - self.x[0], self.y[1] - self.y[0]]
+        [
+            self.x[0],
+            self.y[0],
+            self.x[1] - self.x[0],
+            self.y[1] - self.y[0],
+        ]
     }
 
     fn intersection(self, other: Self) -> Option<Self> {
@@ -54,34 +60,45 @@ impl Bounds {
             return;
         };
         if self.y[0] < overlap.y[0] {
-            emit(Self { x: self.x, y: [self.y[0], overlap.y[0]] });
+            emit(Self {
+                x: self.x,
+                y: [self.y[0], overlap.y[0]],
+            });
         }
         if overlap.y[1] < self.y[1] {
-            emit(Self { x: self.x, y: [overlap.y[1], self.y[1]] });
+            emit(Self {
+                x: self.x,
+                y: [overlap.y[1], self.y[1]],
+            });
         }
         if self.x[0] < overlap.x[0] {
-            emit(Self { x: [self.x[0], overlap.x[0]], y: overlap.y });
+            emit(Self {
+                x: [self.x[0], overlap.x[0]],
+                y: overlap.y,
+            });
         }
         if overlap.x[1] < self.x[1] {
-            emit(Self { x: [overlap.x[1], self.x[1]], y: overlap.y });
+            emit(Self {
+                x: [overlap.x[1], self.x[1]],
+                y: overlap.y,
+            });
         }
     }
 }
 
 pub type DamageRegions<K> = SmallVec<[Rectangle<i32, K>; 8]>;
 
-pub fn disjoint_damage<K>(
-    damage: &[Rectangle<i32, K>],
-    size: Size<i32, K>,
-) -> DamageRegions<K> {
+pub fn disjoint_damage<K>(damage: &[Rectangle<i32, K>], size: Size<i32, K>) -> DamageRegions<K> {
     match damage {
         [] => return DamageRegions::new(),
         [rect] => {
             let Some(viewport) = Bounds::from_xywh([0, 0, size.w, size.h]) else {
                 return DamageRegions::new();
             };
-            let Some(bounds) = Bounds::from_xywh([rect.loc.x, rect.loc.y, rect.size.w, rect.size.h])
-                .and_then(|b| b.intersection(viewport)) else {
+            let Some(bounds) =
+                Bounds::from_xywh([rect.loc.x, rect.loc.y, rect.size.w, rect.size.h])
+                    .and_then(|b| b.intersection(viewport))
+            else {
                 return DamageRegions::new();
             };
             let [x, y, w, h] = bounds.to_xywh();
@@ -106,7 +123,10 @@ pub fn disjoint_damage<K>(
             let [x, y, w, h] = viewport.to_xywh();
             return smallvec::smallvec![Rectangle::new((x, y).into(), (w, h).into())];
         }
-        let Some(first) = covered.iter().position(|prev| rect.intersection(*prev).is_some()) else {
+        let Some(first) = covered
+            .iter()
+            .position(|prev| rect.intersection(*prev).is_some())
+        else {
             covered.push(rect);
             continue;
         };

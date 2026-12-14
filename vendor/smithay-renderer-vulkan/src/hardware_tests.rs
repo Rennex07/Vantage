@@ -1,12 +1,12 @@
 //! Hardware test fixtures and helpers for Vulkan testing on a DRM render node.
 
-use std::sync::Arc;
 use ash::vk;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Fourcc, Modifier};
 use smithay::backend::drm::DrmNode;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::gles::GlesRenderer;
+use std::sync::Arc;
 
 use super::device::VulkanContext;
 use super::VulkanRenderer;
@@ -22,7 +22,9 @@ pub(crate) fn setup() -> (
             if std::path::Path::new("/dev/dri/renderD128").exists() {
                 "/dev/dri/renderD128".to_string()
             } else {
-                panic!("Set VULKAN_TEST_NODE to a valid DRM render node (e.g. /dev/dri/renderD128)");
+                panic!(
+                    "Set VULKAN_TEST_NODE to a valid DRM render node (e.g. /dev/dri/renderD128)"
+                );
             }
         });
 

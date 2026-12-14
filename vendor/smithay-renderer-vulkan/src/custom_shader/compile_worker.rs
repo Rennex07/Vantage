@@ -212,15 +212,27 @@ pub(super) fn process(
 #[cfg(feature = "shaderc")]
 fn compile_shaderc(source: &str, stage: &str, cancel: &AtomicBool) -> io::Result<Vec<u32>> {
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "shader compile cancelled"));
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "shader compile cancelled",
+        ));
     }
     let compiler = shaderc::Compiler::new().map_err(|err| {
-        io::Error::new(io::ErrorKind::Other, format!("failed to initialize in-process shaderc compiler: {err}"))
+        io::Error::new(
+            io::ErrorKind::Other,
+            format!("failed to initialize in-process shaderc compiler: {err}"),
+        )
     })?;
     let mut options = shaderc::CompileOptions::new().map_err(|err| {
-        io::Error::new(io::ErrorKind::Other, format!("failed to create shaderc compile options: {err}"))
+        io::Error::new(
+            io::ErrorKind::Other,
+            format!("failed to create shaderc compile options: {err}"),
+        )
     })?;
-    options.set_target_env(shaderc::TargetEnv::Vulkan, shaderc::EnvVersion::Vulkan1_2 as u32);
+    options.set_target_env(
+        shaderc::TargetEnv::Vulkan,
+        shaderc::EnvVersion::Vulkan1_2 as u32,
+    );
     options.set_optimization_level(shaderc::OptimizationLevel::Performance);
 
     let kind = match stage {
@@ -232,10 +244,18 @@ fn compile_shaderc(source: &str, stage: &str, cancel: &AtomicBool) -> io::Result
 
     let artifact = compiler
         .compile_into_spirv(source, kind, "custom_shader.glsl", "main", Some(&options))
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("shaderc compilation error: {err}")))?;
+        .map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("shaderc compilation error: {err}"),
+            )
+        })?;
 
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "shader compile cancelled"));
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "shader compile cancelled",
+        ));
     }
 
     Ok(artifact.as_binary().to_vec())
@@ -244,22 +264,33 @@ fn compile_shaderc(source: &str, stage: &str, cancel: &AtomicBool) -> io::Result
 #[cfg(feature = "naga")]
 fn compile_naga(source: &str, stage: &str, cancel: &AtomicBool) -> io::Result<Vec<u32>> {
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "shader compile cancelled"));
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "shader compile cancelled",
+        ));
     }
-    use naga::front::glsl::{Frontend, Options};
     use naga::back::spv;
+    use naga::front::glsl::{Frontend, Options};
 
     let shader_stage = match stage {
         "vert" | "vertex" => naga::ShaderStage::Vertex,
         "frag" | "fragment" => naga::ShaderStage::Fragment,
         "comp" | "compute" => naga::ShaderStage::Compute,
-        _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unsupported shader stage for naga: {stage}"))),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unsupported shader stage for naga: {stage}"),
+            ))
+        }
     };
 
     let mut frontend = Frontend::default();
     let options = Options::from(shader_stage);
     let module = frontend.parse(&options, source).map_err(|err| {
-        io::Error::new(io::ErrorKind::InvalidData, format!("naga GLSL parsing error: {err:?}"))
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("naga GLSL parsing error: {err:?}"),
+        )
     })?;
 
     let info = naga::valid::Validator::new(
@@ -268,17 +299,26 @@ fn compile_naga(source: &str, stage: &str, cancel: &AtomicBool) -> io::Result<Ve
     )
     .validate(&module)
     .map_err(|err| {
-        io::Error::new(io::ErrorKind::InvalidData, format!("naga validation error: {err:?}"))
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("naga validation error: {err:?}"),
+        )
     })?;
 
     let mut spv_options = spv::Options::default();
     spv_options.lang_version = (1, 3);
     let spv = spv::write_vec(&module, &info, &spv_options, None).map_err(|err| {
-        io::Error::new(io::ErrorKind::InvalidData, format!("naga SPIR-V generation error: {err:?}"))
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("naga SPIR-V generation error: {err:?}"),
+        )
     })?;
 
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "shader compile cancelled"));
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "shader compile cancelled",
+        ));
     }
 
     Ok(spv)
@@ -463,7 +503,8 @@ mod tests {
     fn test_in_process_shaderc_compilation() {
         let cancel = AtomicBool::new(false);
         let glsl = "#version 450\nvoid main() {\n    gl_Position = vec4(0.0);\n}\n";
-        let spirv = compile_shaderc(glsl, "vertex", &cancel).expect("in-process shaderc compile failed");
+        let spirv =
+            compile_shaderc(glsl, "vertex", &cancel).expect("in-process shaderc compile failed");
         assert!(!spirv.is_empty());
         assert_eq!(spirv[0], 0x0723_0203);
     }
