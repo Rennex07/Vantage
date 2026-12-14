@@ -103,6 +103,8 @@ Original phase marked completed. Verify its behavior with later UI, not only its
 - Switch between Quick settings and notifications before the previous transition settles, then reverse. No stale frame, stuck panel, hidden focus, or repeated expensive redraw after settling.
 - Check motion reduction, battery-saver path and CPU idle after closing the panel.
 
+- Specific archived screenshot finding: QuickSettings.png shows the Volume feedback overlay touching the left edge of the open Quick settings panel while the same volume is already visible inside the panel. Before signing off, test whether redundant slider feedback should be suppressed or placed clear of the panel without hiding keyboard-backlight and microphone feedback.
+
 ## Evidence
 Keep Brightness, BrightnessUp, DoNotDisturb, Keyboard, Microphone, NotificationBanner, Notifications, QuickSettings and Volume captures. Add recordings of rapid reversals and failure messages from a current build.
 
