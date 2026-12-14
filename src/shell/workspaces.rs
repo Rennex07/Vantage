@@ -70,6 +70,13 @@ impl Workspaces {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SwipeAction {
+    Workspace(usize),
+    Up,
+    Down,
+}
+
 #[derive(Default)]
 pub struct Swipe {
     delta: Option<(f64, f64)>,
@@ -87,18 +94,23 @@ impl Swipe {
     pub fn cancel(&mut self) {
         self.delta = None;
     }
-    pub fn end(&mut self, cancelled: bool, current: usize) -> Option<usize> {
+    pub fn end(&mut self, cancelled: bool, current: usize) -> Option<SwipeAction> {
         let (x, y) = self.delta.take()?;
-        if cancelled
-            || !x.is_finite()
-            || !y.is_finite()
-            || x.abs() < 70.0
-            || x.abs() < y.abs() * 1.5
-        {
+        if cancelled || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        if y.abs() >= 70.0 && y.abs() >= x.abs() * 1.5 {
+            return Some(if y < 0.0 {
+                SwipeAction::Up
+            } else {
+                SwipeAction::Down
+            });
+        }
+        if x.abs() < 70.0 || x.abs() < y.abs() * 1.5 {
             return None;
         }
         let next = current.checked_add_signed(if x < 0.0 { 1 } else { -1 })?;
-        (next < WORKSPACE_COUNT).then_some(next)
+        (next < WORKSPACE_COUNT).then_some(SwipeAction::Workspace(next))
     }
 }
 
@@ -163,10 +175,10 @@ mod tests {
         let mut s = Swipe::default();
         s.begin(3, true);
         s.update(-80.0, 5.0);
-        assert_eq!(s.end(false, 0), Some(1));
+        assert_eq!(s.end(false, 0), Some(SwipeAction::Workspace(1)));
         s.begin(3, true);
         s.update(90.0, 0.0);
-        assert_eq!(s.end(false, 1), Some(0));
+        assert_eq!(s.end(false, 1), Some(SwipeAction::Workspace(0)));
         s.begin(2, true);
         s.update(-100.0, 0.0);
         assert_eq!(s.end(false, 0), None);
@@ -183,6 +195,26 @@ mod tests {
         s.begin(3, true);
         s.update(-100.0, 0.0);
         assert_eq!(s.end(false, 2), None);
+    }
+
+    #[test]
+    fn vertical_swipes_require_a_clear_direction_and_fire_once() {
+        let mut swipe = Swipe::default();
+        for (x, y, expected) in [
+            (5., -70., Some(SwipeAction::Up)),
+            (-20., 90., Some(SwipeAction::Down)),
+            (50., 70., None),
+            (0., 69., None),
+            (0., f64::INFINITY, None),
+        ] {
+            swipe.begin(3, true);
+            swipe.update(x, y);
+            assert_eq!(swipe.end(false, 1), expected);
+            assert_eq!(swipe.end(false, 1), None);
+        }
+        swipe.begin(3, true);
+        swipe.update(0., -150.);
+        assert_eq!(swipe.end(true, 1), None);
     }
 
     #[test]

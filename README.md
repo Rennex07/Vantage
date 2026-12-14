@@ -24,9 +24,14 @@ and tap **Tab** to move through the previews, then release **Alt** to switch.
 Add **Shift** to cycle in reverse.
 
 Drag a window edge or corner to resize. Drag the title bar to the left or
-right edge to tile a window, or drag it to the top to maximize it. **Super+Left**
-and **Super+Right** tile the focused window. **Super+Up** toggles maximization.
-Repeating the same layout shortcut restores the window's floating size.
+right edge for half the desktop, a corner for a quarter, or the top to maximize.
+The outline shows where the window will land. If a quarter is too small for the
+app, Vantage offers the corresponding half when it fits.
+
+**Super+Left** and **Super+Right** tile the focused window. From a tiled window,
+press **Super+Shift+Up** or **Super+Shift+Down** to select the upper or lower
+corner. Repeat the corner shortcut to return to the half. Repeat the side
+shortcut from a half to restore the floating window. **Super+Up** toggles maximization.
 **Super+Down** minimizes. Restore a minimized window from the overview, or
 click its taskbar icon for Console or Files.
 
@@ -136,7 +141,11 @@ consumed. Enter the password after the field appears. Vantage verifies the passw
 password before locking an account configured for automatic login. In
 **Settings → Lock Screen**, choose full-screen wallpaper, clock only, or off.
 **Shut down** prompts for confirmation.
-**Alt+F4** closes the focused app. Three-finger spread opens the overview; three-finger pinch inward closes it. Physical touchpad gesture support depends on the input backend.
+**Alt+F4** closes the focused app. With three fingers, swipe sideways
+to switch workspaces, up to open overview, or down to close it. Outside
+overview, swiping down hides or restores the current workspace's windows.
+Spread or pinch three fingers to open or close overview. Adjust these gestures
+in **Settings → Desktop Controls**. Physical touchpad gesture support depends on the input backend.
 
 ## Install the boot splash
 

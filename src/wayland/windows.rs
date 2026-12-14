@@ -1035,7 +1035,7 @@ impl State {
         let Some(drag) = self.dragged_window.take() else {
             return;
         };
-        if let Some((layout, _)) = self.snap_target(pointer) {
+        if let Some((layout, _)) = self.snap_target(&drag.window, pointer) {
             self.place_window(&drag.window, layout);
         }
         self.redraw = true;
@@ -1043,27 +1043,33 @@ impl State {
 
     fn snap_target(
         &self,
+        window: &Window,
         pointer: Point<f64, Logical>,
     ) -> Option<(geometry::Layout, Rectangle<i32, Logical>)> {
         let area = self.work_area(self.workspaces.active)?;
-        let layout = if pointer.x <= 12.0 {
-            geometry::Layout::Left
-        } else if pointer.x >= f64::from(area.size.w - 12) {
-            geometry::Layout::Right
-        } else if pointer.y < f64::from(area.loc.y) {
-            geometry::Layout::Maximized
-        } else {
+        let layout = geometry::Layout::at_edge(pointer, area, self.appearance.desktop_scale)?;
+        let mut bounds = layout.bounds(area);
+        if geometry::can_place(window, layout, bounds) {
+            return Some((layout, bounds));
+        }
+        let geometry::Layout::Tile {
+            right,
+            row: geometry::Row::Top | geometry::Row::Bottom,
+        } = layout
+        else {
             return None;
         };
-        Some((layout, layout.bounds(area)))
+        let half = geometry::Layout::Tile {
+            right,
+            row: geometry::Row::Full,
+        };
+        bounds = half.bounds(area);
+        geometry::can_place(window, half, bounds).then_some((half, bounds))
     }
 
     pub fn snap_preview(&self) -> Option<Rectangle<i32, Physical>> {
         let drag = self.dragged_window.as_ref()?;
-        let (layout, area) = self.snap_target(self.pointer.current_location())?;
-        if !geometry::can_place(&drag.window, layout, area) {
-            return None;
-        }
+        let (_, area) = self.snap_target(&drag.window, self.pointer.current_location())?;
         Some(area.to_physical(1))
     }
 

@@ -188,15 +188,17 @@ pub(super) fn page() -> gtk::Box {
     let gestures = widgets::group(&content, Some("Touchpad gestures"));
     let (_, workspace) = widgets::switch_row(
         &gestures,
-        "Switch workspaces",
-        Some("Swipe left or right with three fingers."),
+        "Three-finger swipes",
+        Some(
+            "Swipe sideways to switch workspaces, up for overview, or down to leave overview or toggle the desktop.",
+        ),
         current.workspace_swipe,
         |active| save(|controls| controls.workspace_swipe = active),
     );
     let (_, pinch) = widgets::switch_row(
         &gestures,
         "Show all windows",
-        Some("Pinch with three or more fingers to open the window overview."),
+        Some("Spread three fingers to open overview. Pinch to close it."),
         current.overview_pinch,
         |active| save(|controls| controls.overview_pinch = active),
     );

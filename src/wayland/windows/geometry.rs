@@ -23,27 +23,75 @@ struct Resize {
     finishing: bool,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::wayland) enum Layout {
     #[default]
     Floating,
     Maximized,
-    Left,
-    Right,
+    Tile {
+        right: bool,
+        row: Row,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::wayland) enum Row {
+    Full,
+    Top,
+    Bottom,
 }
 
 impl Layout {
     pub(super) fn bounds(self, mut area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let half = area.size.w / 2;
-        match self {
-            Self::Left => area.size.w = half.max(1),
-            Self::Right => {
+        if let Self::Tile { right, row } = self {
+            let half = area.size.w / 2;
+            if right {
                 area.loc.x += half;
                 area.size.w -= half;
+            } else {
+                area.size.w = half;
             }
-            _ => (),
+            let mid = area.size.h / 2;
+            match row {
+                Row::Top => area.size.h = mid,
+                Row::Bottom => {
+                    area.loc.y += mid;
+                    area.size.h -= mid;
+                }
+                Row::Full => (),
+            }
         }
         area
+    }
+
+    pub(super) fn at_edge(
+        pointer: Point<f64, Logical>,
+        area: Rectangle<i32, Logical>,
+        scale: u16,
+    ) -> Option<Self> {
+        let edge = 12.0 * f64::from(scale) / 100.0;
+        let corner = edge * 3.0;
+        let x = pointer.x - f64::from(area.loc.x);
+        let y = pointer.y - f64::from(area.loc.y);
+        let far = f64::from(area.size.w) - x;
+        let bottom = f64::from(area.size.h) - y;
+        let side = x.min(far);
+        let vertical = y.min(bottom);
+        if side <= corner && vertical <= corner && side.min(vertical) <= edge {
+            Some(Self::Tile {
+                right: far < x,
+                row: if y < bottom { Row::Top } else { Row::Bottom },
+            })
+        } else if side <= edge {
+            Some(Self::Tile {
+                right: far < x,
+                row: Row::Full,
+            })
+        } else if y <= edge {
+            Some(Self::Maximized)
+        } else {
+            None
+        }
     }
 }
 
@@ -87,18 +135,17 @@ pub(super) fn is_fullscreen(window: &Window) -> bool {
 }
 
 pub(super) fn can_place(window: &Window, layout: Layout, area: Rectangle<i32, Logical>) -> bool {
-    if !matches!(layout, Layout::Left | Layout::Right) {
+    if layout == Layout::Floating {
         return true;
     }
     let top = window.toplevel().expect("Wayland window");
-    let min = with_states(top.wl_surface(), |state| {
-        state
-            .cached_state
-            .get::<SurfaceCachedState>()
-            .current()
-            .min_size
+    let (min, max) = with_states(top.wl_surface(), |state| {
+        let mut guard = state.cached_state.get::<SurfaceCachedState>();
+        let cached = guard.current();
+        (cached.min_size, cached.max_size)
     });
-    min.w <= area.size.w && min.h <= area.size.h
+    bounded(area.size.w, min.w, max.w) == area.size.w
+        && bounded(area.size.h, min.h, max.h) == area.size.h
 }
 
 impl State {
@@ -292,7 +339,27 @@ impl State {
     }
 
     pub(in crate::wayland) fn snap_focused_window(&mut self, right: bool) {
-        self.toggle_window_layout(if right { Layout::Right } else { Layout::Left });
+        self.toggle_window_layout(Layout::Tile {
+            right,
+            row: Row::Full,
+        });
+    }
+
+    pub(in crate::wayland) fn snap_row(&mut self, bottom: bool) {
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        let current = geometry(&window).borrow().layout;
+        if let Layout::Tile { right, row } = current {
+            let target = if bottom { Row::Bottom } else { Row::Top };
+            self.place_window(
+                &window,
+                Layout::Tile {
+                    right,
+                    row: if row == target { Row::Full } else { target },
+                },
+            );
+        }
     }
 
     fn toggle_window_layout(&mut self, layout: Layout) {
@@ -374,10 +441,14 @@ impl State {
                 Layout::Maximized => {
                     state.states.set(Xdg::Maximized);
                 }
-                Layout::Left | Layout::Right => {
-                    state.states.set(Xdg::TiledTop);
-                    state.states.set(Xdg::TiledBottom);
-                    state.states.set(if layout == Layout::Left {
+                Layout::Tile { right, row } => {
+                    if row != Row::Bottom {
+                        state.states.set(Xdg::TiledTop);
+                    }
+                    if row != Row::Top {
+                        state.states.set(Xdg::TiledBottom);
+                    }
+                    state.states.set(if !right {
                         Xdg::TiledLeft
                     } else {
                         Xdg::TiledRight
@@ -407,10 +478,18 @@ impl State {
         use xdg_toplevel::State as Xdg;
         let committed = if state.states.contains(Xdg::Maximized) {
             Layout::Maximized
-        } else if state.states.contains(Xdg::TiledLeft) {
-            Layout::Left
-        } else if state.states.contains(Xdg::TiledRight) {
-            Layout::Right
+        } else if state.states.contains(Xdg::TiledLeft) || state.states.contains(Xdg::TiledRight) {
+            Layout::Tile {
+                right: state.states.contains(Xdg::TiledRight),
+                row: match (
+                    state.states.contains(Xdg::TiledTop),
+                    state.states.contains(Xdg::TiledBottom),
+                ) {
+                    (true, false) => Row::Top,
+                    (false, true) => Row::Bottom,
+                    _ => Row::Full,
+                },
+            }
         } else {
             Layout::Floating
         };
@@ -573,4 +652,50 @@ fn clamp_location(
 fn bounded(value: i32, min: i32, max: i32) -> i32 {
     let min = min.max(1);
     value.clamp(min, if max == 0 { i32::MAX } else { max.max(min) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_partition_odd_work_areas_and_respect_the_taskbar() {
+        let area = Rectangle::new((10, 20).into(), (1001, 701).into());
+        for (x, y, origin, size) in [
+            (10., 20., (10, 20), (500, 350)),
+            (1010., 20., (510, 20), (501, 350)),
+            (10., 770., (10, 370), (500, 351)),
+            (1010., 770., (510, 370), (501, 351)),
+        ] {
+            let target = Layout::at_edge((x, y).into(), area, 125).unwrap();
+            assert_eq!(
+                target.bounds(area),
+                Rectangle::new(origin.into(), size.into())
+            );
+        }
+    }
+
+    #[test]
+    fn top_edge_is_reachable_and_scales_without_capturing_the_center() {
+        let area = Rectangle::from_size((1280, 740).into());
+        let target = |x, y, scale| Layout::at_edge((x, y).into(), area, scale);
+        assert_eq!(target(640., 0., 100), Some(Layout::Maximized));
+        assert_eq!(target(640., 15., 125), Some(Layout::Maximized));
+        assert_eq!(target(640., 15., 100), None);
+        assert_eq!(target(640., 790., 125), None);
+        assert_eq!(
+            target(3., 400., 125),
+            Some(Layout::Tile {
+                right: false,
+                row: Row::Full
+            })
+        );
+        assert_eq!(
+            target(1279., 400., 125),
+            Some(Layout::Tile {
+                right: true,
+                row: Row::Full
+            })
+        );
+    }
 }

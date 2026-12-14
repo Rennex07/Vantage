@@ -297,6 +297,7 @@ pub struct Scene {
     status: StatusBar,
     panel_motion: PanelMotion,
     overlay: crate::shell::overlay::Cache,
+    snap_motion: Animation,
     fullscreen_motion: Animation,
     lockscreen: LockScreen,
     started: Instant,
@@ -350,6 +351,7 @@ impl Scene {
             status: StatusBar::default(),
             panel_motion: PanelMotion::default(),
             overlay: Default::default(),
+            snap_motion: Animation::default(),
             fullscreen_motion: Animation::default(),
             lockscreen: LockScreen::default(),
             started: Instant::now(),
@@ -422,6 +424,7 @@ impl Scene {
                                 || now >= end - Duration::from_millis(180)
                         }))
                 || self.panel_motion.sliders.is_animating()
+                || self.snap_motion.is_animating()
                 || self.fullscreen_motion.is_animating()
                 || self.wallpaper.animating(now)
                 || state.unlock_amount(now) > 0.0
@@ -783,6 +786,7 @@ impl Scene {
             if let Some(glass) = &mut self.glass {
                 glass.invalidate_backdrop();
             }
+            self.snap_motion = Animation::default();
             self.panel_motion = PanelMotion::default();
             self.notification_panel = None;
             self.notification_banner = None;
@@ -1447,10 +1451,23 @@ impl Scene {
                 alpha,
             )?;
         }
-        if let Some(area) = state.snap_preview() {
+        let snap = state.snap_preview();
+        let duration = if snap.is_none()
+            || state.appearance.reduce_motion
+            || state.control_snapshot.battery_saver == Some(true)
+        {
+            Duration::ZERO
+        } else {
+            vantage::ui_motion::CONTROL_FEEDBACK
+        };
+        self.snap_motion
+            .retarget(f64::from(snap.is_some()), now, duration, Ease::Out);
+        self.snap_motion.finish_frame(now);
+        if let Some(area) = snap {
+            let strength = 0.4 + 0.6 * self.snap_motion.value(now) as f32;
             frame.draw_solid(area, &[Rectangle::from_size(area.size)], {
                 let (r, g, b) = theme.colors().accent;
-                let a = 0.26;
+                let a = 0.17 * strength;
                 [r as f32 * a, g as f32 * a, b as f32 * a, a].into()
             })?;
             let edges = [
@@ -1460,7 +1477,7 @@ impl Scene {
                 Rectangle::new((area.size.w - 2, 0).into(), (2, area.size.h).into()),
             ];
             let (r, g, b) = theme.colors().accent;
-            let a = 0.90;
+            let a = 0.85 * strength;
             frame.draw_solid(
                 area,
                 &edges,

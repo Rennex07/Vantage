@@ -396,7 +396,6 @@ impl State {
                     self.desktop_controls.workspace_swipe
                         && self.host_focused
                         && !pointer.is_grabbed()
-                        && !self.overview.open
                         && !self.status_panel.open()
                         && self.dock_menu.is_none()
                         && self.dragged_window.is_none()
@@ -431,13 +430,19 @@ impl State {
                 let cancel = event.cancelled()
                     || !self.host_focused
                     || pointer.is_grabbed()
-                    || self.overview.open
                     || self.status_panel.open()
                     || self.dock_menu.is_some()
                     || self.dragged_window.is_some()
                     || self.resizing_window.is_some();
-                if let Some(index) = self.workspace_swipe.end(cancel, self.workspaces.active) {
-                    self.select_workspace(index);
+                use crate::shell::workspaces::SwipeAction;
+                match self.workspace_swipe.end(cancel, self.workspaces.active) {
+                    Some(SwipeAction::Workspace(index)) if !self.overview.open => {
+                        self.select_workspace(index)
+                    }
+                    Some(SwipeAction::Up) if !self.overview.open => self.set_overview(true),
+                    Some(SwipeAction::Down) if self.overview.open => self.set_overview(false),
+                    Some(SwipeAction::Down) => self.show_desktop(),
+                    _ => (),
                 }
             }
             InputEvent::Keyboard { event } => {
@@ -596,7 +601,12 @@ impl State {
                                         | keysyms::KEY_Right
                                 )
                             {
-                                if data.overview.open {
+                                if modifiers.shift
+                                    && !data.overview.open
+                                    && matches!(symbol, keysyms::KEY_Up | keysyms::KEY_Down)
+                                {
+                                    data.snap_row(symbol == keysyms::KEY_Down);
+                                } else if data.overview.open {
                                     data.place_overview_window(symbol);
                                 } else {
                                     match symbol {
