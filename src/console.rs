@@ -94,12 +94,21 @@ fn open_console(app: &gtk::Application, network: bool) {
     }
 }
 
-// Keep the parent-directory monitor alive until the window is destroyed.
 pub(crate) fn desktop_appearance() -> preferences::Appearance {
     let minutes = glib::DateTime::now_local()
         .ok()
         .map(|time| (time.hour() * 60 + time.minute()) as u16);
     preferences::display_appearance(minutes)
+}
+
+// Apply power policy only to the presentation copy, never to saved preferences.
+pub(crate) fn gtk_appearance() -> preferences::Appearance {
+    thread_local! {
+        static POWER: gio::PowerProfileMonitor = gio::PowerProfileMonitor::get_default();
+    }
+    let mut appearance = desktop_appearance();
+    appearance.reduce_motion |= POWER.with(|profile| profile.is_power_saver_enabled());
+    appearance
 }
 
 // Atomic preference replacement is reported as a move/create in that directory.
@@ -108,7 +117,7 @@ pub(crate) fn watch_appearance(
     mut update: impl FnMut(preferences::Appearance) + 'static,
 ) {
     use std::{cell::RefCell, rc::Rc};
-    let callback = Rc::new(RefCell::new(move || update(desktop_appearance())));
+    let callback = Rc::new(RefCell::new(move || update(gtk_appearance())));
     let monitor = preferences::appearance_path().and_then(|path| {
         let dir = path.parent()?;
         fs::create_dir_all(dir).ok()?;
@@ -145,7 +154,7 @@ pub(crate) fn watch_appearance(
 fn follow_appearance(terminal: &Terminal, window: &gtk::ApplicationWindow, network: bool) {
     let style = gtk::CssProvider::new();
     let display = WidgetExt::display(window);
-    let mut current = desktop_appearance();
+    let mut current = gtk_appearance();
     apply_theme(terminal, &style, current, network);
     gtk::style_context_add_provider_for_display(
         &display,
@@ -247,8 +256,10 @@ pub(super) fn app_chrome_css(colors: Palette, reduce_motion: bool) -> String {
     ]
     .map(hex);
     let duration = vantage::ui_motion::feedback_ms(reduce_motion);
+    let controls = vantage::ui_controls::stylesheet(colors, reduce_motion);
     format!(
-        "window {{ font-family: 'Inter Variable', sans-serif; font-size: 11pt; }}
+        "{controls}
+         window {{ font-family: 'Inter Variable', sans-serif; font-size: 11pt; }}
          headerbar, headerbar:backdrop {{
              min-height: 44px; padding: 0 8px; background: {surface}; color: {text};
              border-bottom: 1px solid alpha({text}, 0.16); box-shadow: none;

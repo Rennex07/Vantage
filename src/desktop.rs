@@ -807,7 +807,7 @@ fn install_style(window: &gtk::ApplicationWindow, allow_glass: bool) {
     if allow_glass {
         window.add_css_class("vantage-backdrop");
     }
-    let mut current = crate::console::desktop_appearance();
+    let mut current = crate::console::gtk_appearance();
     let mut glass = allow_glass && use_backdrop(current);
     apply_style(&style, current, glass);
     gtk::style_context_add_provider_for_display(
@@ -865,7 +865,6 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
     let muted = hex(colors.muted);
     let accent = hex(colors.accent);
     let warning = hex(colors.warning);
-    let duration = vantage::ui_motion::feedback_ms(appearance.reduce_motion);
     // The compositor already tints the blurred backdrop. A second nearly
     // opaque fill here hides the material, even when the blur pass succeeds.
     let backdrop = if glass {
@@ -893,48 +892,12 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
         "{chrome}
          window {{ background: {base}; color: {text}; }}
          .title-1, .title-2 {{ font-weight: 700; }}
-         popover contents, dropdown listview, .boxed-list {{ background: {surface}; color: {text}; }}
-         button, entry, searchentry {{
-             background: {surface}; color: {text}; border: 1px solid alpha({text}, 0.20);
-             border-radius: 6px; box-shadow: none; text-shadow: none;
-         }}
-         .settings-surface button, .settings-surface entry, .settings-surface searchentry {{
-             min-height: 34px;
-         }}
          .settings-surface button {{ padding: 2px 14px; }}
          .settings-surface button.image-button {{ padding: 2px 8px; }}
-         entry, searchentry {{ border-color: alpha({text}, 0.30); }}
-         button, row, flowboxchild, switch, entry, searchentry, checkbutton check {{
-             transition: background-color {duration}ms ease-out, border-color {duration}ms ease-out,
-                         box-shadow {duration}ms ease-out;
-         }}
-         button.flat {{ background: transparent; border-color: transparent; }}
-         button.suggested-action {{ background: {accent}; color: {base}; border-color: {accent}; }}
-         button:hover, .boxed-list row:hover, dropdown row:hover {{
-             background-color: {raised};
-         }}
-         button:not(.flat):hover, .color-grid flowboxchild:hover {{
-             border-color: alpha({accent}, 0.64);
-             box-shadow: none;
-         }}
-         button.suggested-action:hover {{ background-color: alpha({accent}, 0.85); }}
-         button:active, button:checked {{ background-color: {selected}; }}
-         button:disabled, entry:disabled, searchentry:disabled {{ color: {muted}; opacity: 0.65; }}
-         button:focus-visible, entry:focus-within, searchentry:focus-within,
-         .boxed-list row:focus:focus-visible, .settings-navigation row:focus:focus-visible,
-         .color-grid flowboxchild:focus-visible,
-         .settings-surface scale:focus-visible {{
+         .color-grid flowboxchild:hover {{ border-color: alpha({accent}, 0.64); }}
+         .color-grid flowboxchild:focus-visible {{
              outline: 2px solid {accent}; outline-offset: -2px;
          }}
-         checkbutton:focus-visible check, switch:focus-visible {{
-             outline: 2px solid {accent}; outline-offset: 2px;
-         }}
-         switch {{ background: alpha({text}, 0.24); border: none; }}
-         switch:checked {{ background: {accent}; }}
-         switch > slider {{
-             background: #f7f8fb; border: none; box-shadow: 0 1px 2px alpha(black, 0.35);
-         }}
-         switch:disabled {{ opacity: 0.5; }}
          .settings-page-title {{ font-size: 18pt; font-weight: 600; }}
          .settings-group-title {{ font-weight: 600; margin: 0 4px; }}
          .settings-group-note, .settings-row-subtitle {{ color: {muted}; font-size: 10pt; }}
@@ -989,17 +952,6 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
          .color-grid flowboxchild.chosen {{
              background-color: {selected}; border: 2px solid {accent}; padding: 7px;
          }}
-         checkbutton check {{
-             background: {surface}; color: {text}; border-color: alpha({text}, 0.30);
-             box-shadow: none;
-         }}
-         checkbutton:hover check {{ background-color: {raised}; }}
-         checkbutton check:checked, checkbutton check:indeterminate {{
-             background-color: {accent}; color: {base}; border-color: {accent};
-         }}
-         checkbutton:disabled {{ color: {muted}; opacity: 0.65; }}
-         .settings-surface scale trough {{ background: {raised}; }}
-         .settings-surface scale highlight, .settings-surface scale slider {{ background: {accent}; }}
           .task-manager columnview {{ background: {surface}; color: {text}; }}
           .task-manager columnview listview {{ background: transparent; color: {text}; }}
           .task-manager columnview row:hover {{ background: alpha({raised}, 0.70); }}
@@ -1010,11 +962,6 @@ fn apply_style(style: &gtk::CssProvider, appearance: preferences::Appearance, gl
           .task-manager frame > border, .task-manager scrolledwindow.frame {{
               border-color: alpha({text}, 0.16);
           }}
-          .task-manager progressbar trough {{ background-color: alpha({text}, 0.14); }}
-          .task-manager progressbar progress {{
-              background-color: {accent}; border-color: {accent};
-          }}
-          .task-manager button.destructive-action:not(:disabled) {{ color: {warning}; }}
          .dim-label {{ color: {muted}; opacity: 1; }}
          .error {{ color: {warning}; }}
          {backdrop}"

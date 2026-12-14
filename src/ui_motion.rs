@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+pub const PRESS_MS: u32 = 80;
+pub const TOGGLE_MS: u32 = 160;
+pub const SLIDER: Duration = Duration::from_millis(100);
 pub const CONTROL_FEEDBACK_MS: u32 = 120;
 pub const CONTROL_FEEDBACK: Duration = Duration::from_millis(CONTROL_FEEDBACK_MS as u64);
 pub fn feedback_ms(reduced: bool) -> u32 {

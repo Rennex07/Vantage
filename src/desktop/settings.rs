@@ -290,11 +290,23 @@ fn show(app: &gtk::Application, initial_page: &str) {
             .build();
         pages.add_named(&scroll, Some(id));
     }
-    let empty = label("No settings match your search.");
-    empty.add_css_class("settings-group-note");
-    empty.set_margin_top(32);
-    empty.set_margin_start(32);
-    empty.set_valign(gtk::Align::Start);
+    let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    empty.set_halign(gtk::Align::Center);
+    empty.set_valign(gtk::Align::Center);
+    empty.add_css_class("empty-state");
+    let heading = label("No matching settings");
+    heading.set_halign(gtk::Align::Center);
+    heading.add_css_class("title-2");
+    empty.append(&heading);
+    let clear = gtk::Button::with_label("Clear search");
+    let field = search.downgrade();
+    clear.connect_clicked(move |_| {
+        if let Some(field) = field.upgrade() {
+            field.set_text("");
+            field.grab_focus();
+        }
+    });
+    empty.append(&clear);
     pages.add_named(&empty, Some(NO_RESULTS));
 
     let open_page: Rc<dyn Fn(&str)> = Rc::new({
@@ -314,7 +326,7 @@ fn show(app: &gtk::Application, initial_page: &str) {
                 let page = build_page(id, &window);
                 scroll.set_child(Some(&clamp::Clamp::new(&page)));
             }
-            let transition = if preferences::appearance().reduce_motion {
+            let transition = if crate::console::gtk_appearance().reduce_motion {
                 gtk::StackTransitionType::None
             } else {
                 gtk::StackTransitionType::SlideUpDown

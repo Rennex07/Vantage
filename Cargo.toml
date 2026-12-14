@@ -33,3 +33,4 @@ smithay = { version = "0.7.0", default-features = false, features = [
     "wayland_frontend",
 ] }
 vte4 = { version = "0.10", features = ["gtk_v4_18"] }
+gio = { version = "0.22", features = ["v2_70"] }
