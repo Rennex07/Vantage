@@ -1070,11 +1070,24 @@ fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
         }
     });
     let shown = RefCell::new(None::<Appearance>);
+    let undo_watch = undo.downgrade();
+    let undo_previous = previous.clone();
+    let undo_status = apply_row.status.clone();
     move |appearance| {
         let changed = shown.borrow().is_none_or(|old| {
             AppearancePreset::from(old) != AppearancePreset::from(appearance)
                 || old.aod != appearance.aod
         });
+        if let Some((_, applied)) = undo_previous.get()
+            && AppearancePreset::from(appearance) != applied
+        {
+            undo_previous.set(None);
+            if let Some(undo) = undo_watch.upgrade() {
+                undo.set_sensitive(false);
+            }
+            undo_status
+                .pending("The appearance changed. The previous Undo is no longer available.");
+        }
         if changed {
             shown.replace(Some(appearance));
             refresh_preview();
