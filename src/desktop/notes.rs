@@ -285,6 +285,14 @@ impl Notebook {
     }
 }
 
+fn notes_empty_message(query: &str) -> &'static str {
+    if query.trim().is_empty() {
+        "No notes yet. Create one to get started."
+    } else {
+        "No notes match your search."
+    }
+}
+
 fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
     let new_note = gtk::Button::with_label("New note");
     let export = gtk::Button::with_label("Export text");
@@ -301,7 +309,7 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
         .build();
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
-    let empty = gtk::Label::new(Some("No notes to show"));
+    let empty = gtk::Label::new(Some(notes_empty_message("")));
     empty.add_css_class("dim-label");
     list.set_placeholder(Some(&empty));
     let note_scroll = gtk::ScrolledWindow::builder()
@@ -431,7 +439,11 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
     });
     search.connect_changed({
         let list = book.list.downgrade();
-        move |_| {
+        let empty = empty.downgrade();
+        move |search| {
+            if let Some(empty) = empty.upgrade() {
+                empty.set_text(notes_empty_message(search.text().as_str()));
+            }
             if let Some(list) = list.upgrade() {
                 list.invalidate_filter();
             }
@@ -573,6 +585,23 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
         }
     });
     window
+}
+
+#[cfg(test)]
+#[test]
+fn notes_empty_state_explains_search_and_first_use() {
+    assert_eq!(
+        notes_empty_message(""),
+        "No notes yet. Create one to get started."
+    );
+    assert_eq!(
+        notes_empty_message("  "),
+        "No notes yet. Create one to get started."
+    );
+    assert_eq!(
+        notes_empty_message("project"),
+        "No notes match your search."
+    );
 }
 
 #[cfg(test)]

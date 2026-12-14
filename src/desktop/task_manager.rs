@@ -241,6 +241,29 @@ fn show(app: &gtk::Application) {
         .has_frame(true)
         .child(&table)
         .build();
+    let no_matches = gtk::Label::builder()
+        .label("No matching processes. Try a different name or PID.")
+        .wrap(true)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .visible(false)
+        .css_classes(["dim-label"])
+        .build();
+    let process_view = gtk::Overlay::new();
+    process_view.set_child(Some(&scroll));
+    process_view.add_overlay(&no_matches);
+    search.connect_search_changed({
+        let no_matches = no_matches.clone();
+        let selection = selection.clone();
+        let store = store.clone();
+        move |search| {
+            no_matches.set_visible(no_matching_processes(
+                search.text().as_str(),
+                store.n_items(),
+                selection.n_items(),
+            ));
+        }
+    });
 
     let (cpu, cpu_frame) = Meter::new("CPU");
     let (memory, memory_frame) = Meter::new("Memory");
@@ -264,7 +287,7 @@ fn show(app: &gtk::Application) {
     content.set_margin_end(16);
     content.append(&meters);
     content.append(&controls);
-    content.append(&scroll);
+    content.append(&process_view);
     content.append(&count);
     content.append(&message);
 
@@ -303,7 +326,16 @@ fn show(app: &gtk::Application) {
     });
     selection.connect_items_changed({
         let count = count.clone();
-        move |selection, _, _, _| update_count(&count, selection.n_items())
+        let no_matches = no_matches.clone();
+        let search = search.downgrade();
+        let store = store.clone();
+        move |selection, _, _, _| {
+            update_count(&count, selection.n_items());
+            let query = search.upgrade().map(|search| search.text().to_string());
+            no_matches.set_visible(query.is_some_and(|query| {
+                no_matching_processes(&query, store.n_items(), selection.n_items())
+            }));
+        }
     });
     end.connect_clicked({
         let window = window.downgrade();
@@ -362,12 +394,30 @@ fn show(app: &gtk::Application) {
     window.present();
 }
 
+fn no_matching_processes(query: &str, total: u32, visible: u32) -> bool {
+    !query.trim().is_empty() && total > 0 && visible == 0
+}
+
 fn update_count(label: &gtk::Label, count: u32) {
     label.set_text(&match count {
-        0 => "No matching processes".into(),
+        0 => "0 processes shown".into(),
         1 => "1 process".into(),
         _ => format!("{count} processes"),
     });
+}
+
+#[cfg(test)]
+mod empty_state_tests {
+    use super::no_matching_processes;
+
+    #[test]
+    fn distinguishes_no_matches_from_empty_or_unavailable_process_data() {
+        assert!(no_matching_processes("browser", 15, 0));
+        assert!(!no_matching_processes("", 15, 0));
+        assert!(!no_matching_processes("   ", 15, 0));
+        assert!(!no_matching_processes("browser", 0, 0));
+        assert!(!no_matching_processes("browser", 15, 2));
+    }
 }
 
 fn confirm_end(window: &gtk::ApplicationWindow, message: &gtk::Label, row: &Row) {
