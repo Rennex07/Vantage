@@ -83,6 +83,10 @@ fn lock_input(
 
 // The clock layout is fixed; four masks rotate once per minute.
 // Never alternate masks at display refresh frequency.
+fn lock_motion_should_reduce(reduce_motion: bool, battery_saver: Option<bool>) -> bool {
+    reduce_motion || battery_saver == Some(true)
+}
+
 fn aod_phase(elapsed: Duration) -> (i8, i8) {
     const PHASES: [(i8, i8); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
     PHASES[((elapsed.as_secs() / 60) % PHASES.len() as u64) as usize]
@@ -319,8 +323,8 @@ impl State {
             let now = Instant::now();
             if now >= self.lock.idle.dim_at && !self.lock.idle.dim_started {
                 self.lock.idle.dim_started = true;
-                self.lock
-                    .show_sign_in(false, now, self.appearance.reduce_motion);
+                let reduced = self.lock_motion_reduced();
+                self.lock.show_sign_in(false, now, reduced);
                 self.redraw = true;
             }
             let elapsed = now.saturating_duration_since(self.lock.idle.dim_at);
@@ -339,7 +343,7 @@ impl State {
                 && self.appearance.aod_pixel_shift
                 && self.appearance.aod != Aod::Off
                 && !self.lock.signing_in
-                && self.lock.idle.amount(now, self.appearance.reduce_motion) >= 1.0
+                && self.lock.idle.amount(now, self.lock_motion_reduced()) >= 1.0
             {
                 aod_phase(elapsed)
             } else {
@@ -381,8 +385,15 @@ impl State {
         self.lock.active
     }
 
+    fn lock_motion_reduced(&self) -> bool {
+        lock_motion_should_reduce(
+            self.appearance.reduce_motion,
+            self.control_snapshot.battery_saver,
+        )
+    }
+
     pub fn lock_amounts(&self, now: Instant) -> (f32, f32, f32) {
-        let reduced = self.appearance.reduce_motion;
+        let reduced = self.lock_motion_reduced();
         let reveal = self.lock.covered_at.map_or(0.0, |start| {
             Ease::Out.sample(progress(
                 now,
@@ -410,13 +421,13 @@ impl State {
     pub fn lock_animating(&self, now: Instant) -> bool {
         let (reveal, dim, _) = self.lock_amounts(now);
         self.lock.covered_at.is_some()
-            && ((reveal < 1.0 && !self.appearance.reduce_motion)
+            && ((reveal < 1.0 && !self.lock_motion_reduced())
                 || (dim > 0.0 && dim < 1.0)
                 || self.lock.sign_motion.is_animating())
     }
 
     pub fn finish_lock_frame(&mut self, now: Instant) {
-        if self.appearance.reduce_motion {
+        if self.lock_motion_reduced() {
             self.lock.sign_motion.settle();
         } else {
             self.lock.sign_motion.finish_frame(now);
@@ -424,7 +435,7 @@ impl State {
     }
 
     pub fn unlock_amount(&self, now: Instant) -> f32 {
-        if self.appearance.reduce_motion {
+        if self.lock_motion_reduced() {
             return 0.0;
         }
         self.lock.unlocked_at.map_or(0.0, |start| {
@@ -463,22 +474,22 @@ impl State {
     }
 
     fn wake_lock_screen(&mut self, now: Instant) {
+        let reduced = self.lock_motion_reduced();
         self.lock.ambient_blank = false;
         self.lock.wake_click = None;
         self.lock.aod_shift = (0, 0);
-        self.lock.idle.wake(now, self.appearance.reduce_motion);
-        self.lock
-            .show_sign_in(false, now, self.appearance.reduce_motion);
+        self.lock.idle.wake(now, reduced);
+        self.lock.show_sign_in(false, now, reduced);
         self.redraw = true;
     }
 
     fn show_lock_sign_in(&mut self, now: Instant) {
+        let reduced = self.lock_motion_reduced();
         self.lock.wake_click = None;
         self.lock.aod_shift = (0, 0);
-        self.lock.idle.wake(now, self.appearance.reduce_motion);
+        self.lock.idle.wake(now, reduced);
         self.lock.idle.dim_at = now + DIM_AFTER_PASSWORD_INPUT;
-        self.lock
-            .show_sign_in(true, now, self.appearance.reduce_motion);
+        self.lock.show_sign_in(true, now, reduced);
         self.redraw = true;
     }
 
@@ -608,6 +619,14 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_saver_reduces_lock_motion_without_requiring_accessibility_mode() {
+        assert!(!lock_motion_should_reduce(false, None));
+        assert!(!lock_motion_should_reduce(false, Some(false)));
+        assert!(lock_motion_should_reduce(false, Some(true)));
+        assert!(lock_motion_should_reduce(true, Some(false)));
+    }
 
     #[test]
     fn lock_keys_distinguish_ambient_wake_and_password_entry() {
