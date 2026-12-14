@@ -1,0 +1,46 @@
+name: Canary GTK application visual smoke
+on:
+  push:
+    branches:
+      - feat/qa-gtk-acceptance
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native-apps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch current Canary QA package
+        uses: actions/download-artifact@v4
+        with:
+          name: vantage-qa-amd64
+          run-id: 49291256301
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vantage-qa
+      - name: Check the source commit and package checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api repos/Rennex07/Vantage/actions/runs/49291256301 --jq .head_sha)
+          test "$sha" = 825fd258eb3c1c440be2766da07bc83cc7ac0a52
+          cd "${{ runner.temp }}/vantage-qa"
+          sha256sum -c SHA256SUMS
+      - name: Render actual Vantage GTK applications in Debian 13
+        run: |
+          mkdir -p "$RUNNER_TEMP/vantage-gtk-evidence"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/source:ro" \
+            -v "$RUNNER_TEMP/vantage-qa:/media:ro" \
+            -v "$RUNNER_TEMP/vantage-gtk-evidence:/evidence" \
+            debian:13 bash /source/installer/qa-gtk-visual.sh
+      - name: Upload GTK screenshots and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vantage-825fd25-gtk-visual
+          path: ${{ runner.temp }}/vantage-gtk-evidence/
+          if-no-files-found: warn
+          retention-days: 7
