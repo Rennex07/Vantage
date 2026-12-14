@@ -110,13 +110,13 @@ fn page_title(id: &str) -> &'static str {
         .map_or("Settings", |page| page.1)
 }
 
-// Navigation sections are labels, not selectable pages or search results.
-fn navigation_section(id: &str) -> Option<&'static str> {
+// Navigation groups label related pages; the labels are not selectable.
+fn navigation_group(id: &str) -> &'static str {
     match id {
-        "appearance" => Some("Personalize"),
-        "sound" => Some("Devices"),
-        "power" => Some("System"),
-        _ => None,
+        "appearance" | "display" | "desktop-controls" | "lock" | "accessibility" => "Personalize",
+        "sound" | "network" | "bluetooth" => "Devices",
+        "power" | "date-time" | "about" => "System",
+        _ => "System",
     }
 }
 
@@ -285,18 +285,28 @@ fn show(app: &gtk::Application, initial_page: &str) {
         }
     });
 
+    categories.set_header_func(|row, previous| {
+        let group = navigation_group(row.widget_name().as_str());
+        let starts_group =
+            previous.is_none_or(|before| navigation_group(before.widget_name().as_str()) != group);
+        if starts_group {
+            if row.header().is_none() {
+                let heading = label(group);
+                heading.add_css_class("settings-group-title");
+                heading.set_margin_top(12);
+                heading.set_margin_bottom(6);
+                heading.set_margin_start(12);
+                row.set_header(Some(&heading));
+            }
+        } else if row.header().is_some() {
+            row.set_header(None::<&gtk::Widget>);
+        }
+    });
+
     let mut keywords = Vec::new();
     for (id, title, icon, terms) in PAGES {
         let row = gtk::ListBoxRow::new();
         row.set_widget_name(id);
-        if let Some(section) = navigation_section(id) {
-            let heading = label(section);
-            heading.add_css_class("settings-group-title");
-            heading.set_margin_top(12);
-            heading.set_margin_bottom(6);
-            heading.set_margin_start(12);
-            row.set_header(Some(&heading));
-        }
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         item.append(&gtk::Image::from_icon_name(icon));
         item.append(&label(title));
@@ -516,11 +526,21 @@ mod navigation_tests {
                 "about",
             ]
         );
+        let section_starts = ids
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                (index == 0 || navigation_group(ids[index - 1]) != navigation_group(id))
+                    .then_some((*id, navigation_group(id)))
+            })
+            .collect::<Vec<_>>();
         assert_eq!(
-            ids.iter()
-                .filter_map(|id| navigation_section(id))
-                .collect::<Vec<_>>(),
-            ["Personalize", "Devices", "System"]
+            section_starts,
+            [
+                ("appearance", "Personalize"),
+                ("sound", "Devices"),
+                ("power", "System")
+            ]
         );
     }
 }
