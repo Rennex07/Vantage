@@ -351,6 +351,17 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
         .child(&body)
         .build();
     super::install_style(&window, false);
+    let focus_search = gio::SimpleAction::new("focus-search", None);
+    focus_search.connect_activate({
+        let search = search.downgrade();
+        move |_, _| {
+            if let Some(search) = search.upgrade() {
+                search.grab_focus();
+            }
+        }
+    });
+    window.add_action(&focus_search);
+    app.set_accels_for_action("win.focus-search", &["<Control>f"]);
     let dir = notes_dir();
     let notes = (|| -> io::Result<_> {
         fs::create_dir_all(&dir)?;

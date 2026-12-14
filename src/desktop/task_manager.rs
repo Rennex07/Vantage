@@ -279,6 +279,17 @@ fn show(app: &gtk::Application) {
         .build();
     super::install_style(&window, true);
     search.set_key_capture_widget(Some(&window));
+    let focus_search = gio::SimpleAction::new("focus-search", None);
+    focus_search.connect_activate({
+        let search = search.downgrade();
+        move |_, _| {
+            if let Some(search) = search.upgrade() {
+                search.grab_focus();
+            }
+        }
+    });
+    window.add_action(&focus_search);
+    app.set_accels_for_action("win.focus-search", &["<Control>f"]);
 
     selection.connect_selected_item_notify({
         let end = end.downgrade();
