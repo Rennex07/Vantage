@@ -1,0 +1,49 @@
+name: Canary visual acceptance smoke
+on:
+  push:
+    branches:
+      - feat/qa-visual-acceptance
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download tested Canary QA media
+        uses: actions/download-artifact@v4
+        with:
+          name: vantage-qa-amd64
+          run-id: 49291256301
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/vantage-qa
+      - name: Verify source and ISO digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api repos/Rennex07/Vantage/actions/runs/49291256301 --jq .head_sha)
+          test "$sha" = 825fd258eb3c1c440be2766da07bc83cc7ac0a52
+          cd "${{ runner.temp }}/vantage-qa"
+          sha256sum -c SHA256SUMS
+      - name: Install disposable software VM tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 python3-pil
+      - name: Boot QA ISO and capture evidence
+        env:
+          VANTAGE_QA_ISO: ${{ runner.temp }}/vantage-qa/vantage-qa-amd64.iso
+          VANTAGE_EVIDENCE_DIR: ${{ runner.temp }}/vantage-evidence
+        run: |
+          python3 installer/qa-visual-boot.py
+      - name: Upload screenshots and boot diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vantage-canary-825fd25-visual-smoke
+          path: ${{ runner.temp }}/vantage-evidence/
+          if-no-files-found: warn
+          retention-days: 7
