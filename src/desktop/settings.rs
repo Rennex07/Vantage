@@ -65,7 +65,7 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 11] = [
         "desktop-controls",
         "Desktop Controls",
         "view-grid-symbolic",
-        "control center tiles order overview hot corner gestures touchpad mouse pointer sensitivity speed swipe pinch dock taskbar position size",
+        "control center tiles order overview hot corner gestures touchpad mouse pointer sensitivity speed swipe pinch dock taskbar position size restore defaults reset undo",
     ),
     (
         "lock",

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use vte4::gtk::{self, prelude::*};
 
@@ -279,13 +279,57 @@ pub(super) fn page() -> gtk::Box {
         Some("Shows every tile in the original order and resets gestures and the taskbar."),
     );
     let reset = widgets::button("Restore");
+    let undo = widgets::button("Undo");
+    undo.set_sensitive(false);
+    reset_row.add(&undo);
     reset_row.add(&reset);
+    let previous = Rc::new(RefCell::new(None::<(DesktopControls, DesktopControls)>));
     reset.connect_clicked({
         let status = reset_row.status.clone();
+        let previous = previous.clone();
+        let undo = undo.clone();
         move |_| {
-            let result = preferences::set_desktop_controls(&DesktopControls::default())
-                .map_err(|error| format!("Could not restore the defaults. {}", io_message(&error)));
-            status.error(result.err().as_deref());
+            let old = preferences::desktop_controls();
+            let defaults = DesktopControls::default();
+            if old == defaults {
+                status.pending("Desktop Controls already use the defaults.");
+                return;
+            }
+            match preferences::set_desktop_controls(&defaults) {
+                Ok(()) => {
+                    previous.replace(Some((old, defaults)));
+                    undo.set_sensitive(true);
+                    status.pending("Defaults restored. Undo is available.");
+                }
+                Err(error) => status.error(Some(&format!(
+                    "Could not restore the defaults. {}",
+                    io_message(&error)
+                ))),
+            }
+        }
+    });
+    undo.connect_clicked({
+        let status = reset_row.status.clone();
+        let previous = previous.clone();
+        move |undo| {
+            let Some((old, applied)) = previous.borrow().as_ref().cloned() else {
+                return;
+            };
+            if preferences::desktop_controls() != applied {
+                status.pending(
+                    "Desktop Controls changed after the reset; the old values were not restored.",
+                );
+            } else if let Err(error) = preferences::set_desktop_controls(&old) {
+                status.error(Some(&format!(
+                    "Could not undo the reset. {}",
+                    io_message(&error)
+                )));
+                return;
+            } else {
+                status.pending("Previous Desktop Controls restored.");
+            }
+            previous.replace(None);
+            undo.set_sensitive(false);
         }
     });
 

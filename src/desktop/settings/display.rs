@@ -13,6 +13,10 @@ pub(super) fn page(window: &gtk::ApplicationWindow) -> gtk::Box {
     let content = widgets::page("Display");
     let size = widgets::group(&content, Some("Size and readability"));
     scale_control(&size, window);
+    widgets::group_note(
+        &size,
+        "Desktop scale adjusts the size of Vantage controls without changing the display resolution. A scale change automatically reverts after 15 seconds unless you keep it.",
+    );
     let screens = widgets::group(&content, Some("Screens"));
     let monitors = WidgetExt::display(window).monitors();
     show_monitors(&screens, &monitors);
@@ -69,7 +73,9 @@ fn scale_control(group: &gtk::ListBox, window: &gtk::ApplicationWindow) {
     let row = widgets::row(
         group,
         "Desktop scale",
-        Some("Adjust the taskbar, pointer and Vantage app text. Reopen Files to refresh it."),
+        Some(
+            "Make the taskbar and Vantage app text larger or smaller. Reopen Files to refresh it.",
+        ),
     );
     let picker = gtk::DropDown::from_strings(&names.each_ref().map(String::as_str));
     picker.set_selected(index(preferences::appearance().desktop_scale));

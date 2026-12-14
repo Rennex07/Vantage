@@ -896,6 +896,10 @@ fn theme_card(name: &str, theme: Theme) -> gtk::ToggleButton {
 
 fn presets(parent: &gtk::Box) -> impl Fn(Appearance) + 'static {
     let list = widgets::group(parent, Some("Themes"));
+    widgets::group_note(
+        &list,
+        "A theme can change the color palette, desktop wallpaper, lock wallpaper and lock clock. Choose which parts to apply below the preview. Display scale, motion and accessibility preferences are preserved.",
+    );
     let current = AppearancePreset::from(preferences::appearance());
     let grid = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
