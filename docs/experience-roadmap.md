@@ -1,5 +1,5 @@
 # Vantage experience-first roadmap
-Baseline: Canary commit bead6b2, plus four locally committed improvements on feat/roadmap-phases-6-8. The newer Settings grouping and Task Manager empty-state changes are being reviewed on that same branch. Treat the git repository as authoritative for the live state.
+Baseline: Canary commit bead6b2. Implementation changes are maintained on the isolated feat/roadmap-phases-6-8 branch, without promotion to Canary. Treat the Git repository and latest CI run as authoritative for tested source state; interactive acceptance remains open.
 
 ## Product principle
 Build the calm, minimal desktop people would choose to use every day. Do not mark a phase complete because its feature flag exists or because a unit test passed. Each phase closes only when its intended interaction is understandable, reversible where appropriate, visually coherent, performant at target resolutions, accessible to keyboard users, and backed by live evidence.
@@ -169,7 +169,7 @@ Capture real screenshots, not mockups, for Appearance and Display at 1280 by 800
 Do not mark complete until clean Debian builds, actual UI checks, persistence, accessibility, and screenshot comparisons pass. Static code review is not an interaction test.
 
 ## Current implementation checkpoint
-Settings grouped navigation was added in the ongoing local branch; theme and display explanations and undoable Desktop Controls reset are already locally committed. Still pending are runtime validation, keyboard/accessibility proofs, live screenshots of the updated build, and follow-up polish based on those screenshots.
+Settings grouped navigation was added in the isolated feature branch; theme and display explanations and undoable Desktop Controls reset are already locally committed. Still pending are runtime validation, keyboard/accessibility proofs, live screenshots of the updated build, and follow-up polish based on those screenshots.
 
 
 ---
@@ -219,7 +219,7 @@ Record five native-app views in dark and light, a keyboard-focus capture for eac
 - Open a file picker and cancel, then open a known file; verify taskbar identity and focus.
 
 ## Current implementation checkpoint
-Notes and Task Manager gained Ctrl+F focus shortcuts on the local feature branch. A centered no-match state has been added to Task Manager for ongoing review. Functional consistency across all apps and live screenshot evidence remain outstanding. No phase is complete until usability acceptance and Debian runtime tests pass.
+Notes and Task Manager gained Ctrl+F focus shortcuts on the isolated feature branch. A centered no-match state has been added to Task Manager for ongoing review. Functional consistency across all apps and live screenshot evidence remain outstanding. No phase is complete until usability acceptance and Debian runtime tests pass.
 
 
 ---
