@@ -49,6 +49,12 @@ fn lock_input(
     character: Option<char>,
     shortcut: bool,
 ) -> LockInput {
+    // Consume the first key used to wake an ambient display, including
+    // navigation and modifier keys. It must never reach the password field
+    // even if other modifiers are being held.
+    if ambient {
+        return LockInput::WakeOnly;
+    }
     if shortcut {
         return LockInput::Ignore;
     }
@@ -65,9 +71,6 @@ fn lock_input(
     let printable = character.filter(|c| !c.is_control());
     if !enter && !backspace && !space && printable.is_none() {
         return LockInput::Ignore;
-    }
-    if ambient {
-        return LockInput::WakeOnly;
     }
     if !signing_in && (enter || space || backspace) {
         return LockInput::Open;
@@ -654,12 +657,29 @@ mod tests {
             lock_input(false, true, keysyms::KEY_Return, None, false),
             LockInput::Submit
         );
+        for symbol in [
+            keysyms::KEY_Shift_L,
+            keysyms::KEY_Left,
+            keysyms::KEY_Tab,
+            keysyms::KEY_Caps_Lock,
+            keysyms::KEY_F1,
+            keysyms::KEY_Escape,
+        ] {
+            assert_eq!(
+                lock_input(true, false, symbol, None, false),
+                LockInput::WakeOnly
+            );
+        }
         assert_eq!(
-            lock_input(true, false, keysyms::KEY_Shift_L, None, false),
+            lock_input(false, false, keysyms::KEY_Left, None, false),
             LockInput::Ignore
         );
         assert_eq!(
             lock_input(true, false, 97, Some('a'), true),
+            LockInput::WakeOnly
+        );
+        assert_eq!(
+            lock_input(false, true, 97, Some('a'), true),
             LockInput::Ignore
         );
         assert_eq!(
