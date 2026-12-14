@@ -7,6 +7,7 @@ No credentials, physical disks, host folders, or production network are used.
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import time
@@ -14,6 +15,9 @@ import time
 from PIL import Image
 
 ISO = Path(os.environ["VANTAGE_QA_ISO"])
+SOURCE_SHA = os.environ["VANTAGE_QA_SOURCE_SHA"]
+if not re.fullmatch(r"[0-9a-f]{40}", SOURCE_SHA):
+    raise SystemExit("VANTAGE_QA_SOURCE_SHA must be a full lowercase Git commit SHA")
 OUT = Path(os.environ["VANTAGE_EVIDENCE_DIR"])
 OUT.mkdir(parents=True, exist_ok=True)
 MONITOR = OUT / "qemu-monitor.sock"
@@ -94,7 +98,7 @@ cmd = [
     "-nic", "none", "-no-reboot",
 ]
 (OUT / "test-metadata.json").write_text(
-    json.dumps({"source_sha": "825fd258eb3c1c440be2766da07bc83cc7ac0a52",
+    json.dumps({"source_sha": SOURCE_SHA,
                 "iso": ISO.name, "vm_mode": "software VGA",
                 "acceleration": accel, "vm_command": cmd,
                 "limitations": ["no actual mouse or touchpad", "no authenticated login",

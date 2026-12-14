@@ -1,8 +1,15 @@
 name: Canary GTK application visual smoke
 on:
-  push:
-    branches:
-      - feat/qa-gtk-acceptance
+  workflow_call:
+    inputs:
+      qa_run_id:
+        description: QA installer workflow run containing the matching package
+        required: true
+        type: string
+      qa_sha:
+        description: Exact source commit of the QA installer run
+        required: true
+        type: string
 permissions:
   contents: read
   actions: read
@@ -12,26 +19,42 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch current Canary QA package
+        with:
+          ref: ${{ inputs.qa_sha }}
+          persist-credentials: false
+      - name: Verify matching QA installer build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_RUN_ID: ${{ inputs.qa_run_id }}
+          QA_SHA: ${{ inputs.qa_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$QA_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$QA_SHA" =~ ^[0-9a-f]{40}$ ]]
+          metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN_ID")
+          test "$(jq -r .name <<< "$metadata")" = "QA installer"
+          test "$(jq -r .head_sha <<< "$metadata")" = "$QA_SHA"
+          if [ "$QA_RUN_ID" = "$GITHUB_RUN_ID" ]; then
+            test "$GITHUB_SHA" = "$QA_SHA"
+          else
+            test "$(jq -r .conclusion <<< "$metadata")" = "success"
+          fi
+      - name: Download matching QA package
         uses: actions/download-artifact@v4
         with:
           name: vantage-qa-amd64
-          run-id: 49291256301
+          run-id: ${{ inputs.qa_run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/vantage-qa
-      - name: Check the source commit and package checksum
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify package artifact checksum
         run: |
-          set -euo pipefail
-          sha=$(gh api repos/Rennex07/Vantage/actions/runs/49291256301 --jq .head_sha)
-          test "$sha" = 825fd258eb3c1c440be2766da07bc83cc7ac0a52
           cd "${{ runner.temp }}/vantage-qa"
           sha256sum -c SHA256SUMS
       - name: Render actual Vantage GTK applications in Debian 13
         run: |
           mkdir -p "$RUNNER_TEMP/vantage-gtk-evidence"
           docker run --rm \
+            -e VANTAGE_QA_SOURCE_SHA="${{ inputs.qa_sha }}" \
             -v "$GITHUB_WORKSPACE:/source:ro" \
             -v "$RUNNER_TEMP/vantage-qa:/media:ro" \
             -v "$RUNNER_TEMP/vantage-gtk-evidence:/evidence" \
@@ -40,7 +63,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vantage-825fd25-gtk-visual
+          name: vantage-gtk-${{ inputs.qa_sha }}
           path: ${{ runner.temp }}/vantage-gtk-evidence/
           if-no-files-found: warn
           retention-days: 7

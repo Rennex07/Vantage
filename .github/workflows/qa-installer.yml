@@ -1,10 +1,12 @@
 name: QA installer
 on:
   push:
-    branches: [experimental]
+    branches: [experimental, canary]
     paths:
       - 'installer/**'
       - '.github/workflows/qa-installer.yml'
+      - '.github/workflows/qa-visual-acceptance.yml'
+      - '.github/workflows/qa-gtk-acceptance.yml'
       - 'src/**'
       - 'session/**'
       - 'assets/**'
@@ -52,3 +54,23 @@ jobs:
           name: qa-build-logs
           path: ${{ runner.temp }}/vantage-qa-output/*.log
           if-no-files-found: ignore
+
+  visual-smoke:
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/qa-visual-acceptance.yml
+    with:
+      qa_run_id: ${{ format('{0}', github.run_id) }}
+      qa_sha: ${{ github.sha }}
+
+  gtk-smoke:
+    needs: build
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/qa-gtk-acceptance.yml
+    with:
+      qa_run_id: ${{ format('{0}', github.run_id) }}
+      qa_sha: ${{ github.sha }}

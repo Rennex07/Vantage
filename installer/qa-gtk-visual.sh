@@ -3,7 +3,12 @@
 # This does not validate the native compositor, persistence, authentication or hardware.
 set -euo pipefail
 
+if [ -z "${VANTAGE_QA_SOURCE_SHA:-}" ] || [[ ! "$VANTAGE_QA_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "QA source commit must be supplied as a full SHA" >&2
+    exit 1
+fi
 if [ "${1:-}" = "--run" ]; then
+    printf "%s\n" "$VANTAGE_QA_SOURCE_SHA" > /evidence/source-commit.txt
     export GDK_BACKEND=x11
     export NO_AT_BRIDGE=1
     export XDG_CONFIG_HOME="$HOME/.config/vantage-qa"
@@ -68,5 +73,6 @@ mkdir -p /tmp/vantage-qa-runtime
 chown vantageqa:vantageqa /tmp/vantage-qa-runtime /evidence
 chmod 0700 /tmp/vantage-qa-runtime
 runuser -u vantageqa -- env \
+    VANTAGE_QA_SOURCE_SHA="$VANTAGE_QA_SOURCE_SHA" \
     XDG_RUNTIME_DIR=/tmp/vantage-qa-runtime \
     dbus-run-session -- bash /source/installer/qa-gtk-visual.sh --run
