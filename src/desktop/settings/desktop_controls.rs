@@ -336,6 +336,8 @@ pub(super) fn page() -> gtk::Box {
     let sync_all = {
         let auto_hide = auto_hide.downgrade();
         let compact_tray = compact_tray.downgrade();
+        let undo = undo.downgrade();
+        let previous = previous.clone();
         let (workspace, pinch, panel, corner, alignment, size) = (
             workspace.downgrade(),
             pinch.downgrade(),
@@ -346,6 +348,16 @@ pub(super) fn page() -> gtk::Box {
         );
         move || {
             let controls = preferences::desktop_controls();
+            if previous
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, applied)| *applied != controls)
+            {
+                previous.replace(None);
+                if let Some(undo) = undo.upgrade() {
+                    undo.set_sensitive(false);
+                }
+            }
             if !sync_tiles(&controls) {
                 return false;
             }
