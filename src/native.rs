@@ -314,6 +314,16 @@ pub fn run() -> Result<()> {
     })?;
     let socket = server.socket.clone();
     let app_exits = server.app_exits.clone();
+    let (power, power_events) = smithay::reexports::calloop::channel::channel();
+    handle.insert_source(power_events, |event, _, native| {
+        if let smithay::reexports::calloop::channel::Event::Msg(()) = event
+            && native.session.is_active()
+            && !native.state.lock_active()
+        {
+            native.state.status_panel = crate::shell::status::Panel::Power;
+            native.state.redraw = true;
+        }
+    })?;
     handle.insert_source(LibinputInputBackend::new(input), move |event, _, native| {
         if let smithay::backend::input::InputEvent::DeviceAdded { device } = &event {
             configure_touchpad(device.clone());
@@ -327,7 +337,7 @@ pub fn run() -> Result<()> {
             event,
             (
                 |app, started| launch::open(app, started, &socket, &app_exits, x11),
-                |tool: crate::desktop::Tool| tool.open_with_x11(&socket, x11),
+                |tool: crate::desktop::Tool| tool.open_with_x11(&socket, x11, Some(power.clone())),
             ),
             Some(&mut |shortcut| match shortcut {
                 Shortcut::SwitchVt(number) => vt = Some(number),

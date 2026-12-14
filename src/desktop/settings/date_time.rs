@@ -136,13 +136,13 @@ pub(super) fn page() -> gtk::Box {
     let (_, seconds) = widgets::switch_row(
         &clock,
         "Show seconds",
-        Some("In the top bar clock."),
+        Some("In the taskbar clock."),
         prefs.clock_seconds,
         |active| save_appearance(|appearance| appearance.clock_seconds = active),
     );
     let (_, date) = widgets::switch_row(
         &clock,
-        "Show date in the top bar",
+        "Show date in the taskbar",
         None,
         prefs.clock_date,
         |active| save_appearance(|appearance| appearance.clock_date = active),
@@ -151,7 +151,7 @@ pub(super) fn page() -> gtk::Box {
     let (_, battery) = widgets::dropdown_row(
         &clock,
         "Battery pill",
-        Some("Shows charge and percentage beside the top bar clock."),
+        Some("Shows charge and percentage beside the taskbar clock."),
         &["Right of clock", "Left of clock", "Hidden"],
         prefs.battery_position as u32,
         |index| {

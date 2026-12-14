@@ -98,7 +98,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--bluetooth") => {
             std::process::exit(i32::from(desktop::run_settings(Some("bluetooth")).get()))
         }
-        Some("--apps") => std::process::exit(i32::from(desktop::run_launcher().get())),
+        Some("--apps") => std::process::exit(i32::from(desktop::run_launcher(false).get())),
+        Some("--start") => std::process::exit(i32::from(desktop::run_launcher(true).get())),
         Some("--notes") => std::process::exit(i32::from(desktop::run_notes(None).get())),
         Some("--task-manager") => std::process::exit(i32::from(desktop::run_task_manager().get())),
         Some("--first-run") => std::process::exit(i32::from(desktop::run_first_run().get())),

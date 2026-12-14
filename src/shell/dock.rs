@@ -33,29 +33,34 @@ use super::{
     timeline::{Animation, Ease, progress},
 };
 
-const RESERVE: f64 = 86.0;
-const BASE_WIDTH: f64 = 146.0;
-const HEIGHT: f64 = 72.0;
-const SLOT_WIDTH: f64 = 62.0;
+const HEIGHT: f64 = super::status::BAR_HEIGHT;
+const SLOT_WIDTH: f64 = 46.;
+const FIRST_PIN: usize = 1 + App::ALL.len();
 
 fn panel_width(pins: usize) -> f64 {
-    BASE_WIDTH + (pins + 1) as f64 * SLOT_WIDTH
+    (FIRST_PIN + pins) as f64 * SLOT_WIDTH
 }
 
-fn fit_scale(output: smithay::utils::Size<i32, Physical>, scale: f64, pins: usize) -> f64 {
-    scale
-        .min(f64::from(output.w) / (panel_width(pins) + 24.0))
-        .min(f64::from(output.h) / (HEIGHT + 36.0))
-}
-
-pub fn reserve(output: smithay::utils::Size<i32, Physical>, scale: f64, pins: usize) -> i32 {
-    (RESERVE * fit_scale(output, scale, pins)).ceil() as i32
+fn icon_strip(
+    bar: Rectangle<i32, Physical>,
+    pins: usize,
+    alignment: DockAlignment,
+) -> Rectangle<i32, Physical> {
+    let (left, right) = super::status::app_span(bar);
+    let width = ((panel_width(pins) * f64::from(bar.size.h) / HEIGHT).round() as i32)
+        .min((right - left).max(0));
+    let x = match alignment {
+        DockAlignment::Left => left,
+        DockAlignment::Center => ((bar.size.w - width) / 2).clamp(left, (right - width).max(left)),
+        DockAlignment::Right => right - width,
+    };
+    Rectangle::new((x, bar.loc.y).into(), (width, bar.size.h).into())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Action {
     Launch(Target),
-    Add,
+    Start,
 }
 
 pub struct DockHits {
@@ -79,8 +84,8 @@ impl DockHits {
 
     fn anchor_offset(&self, slot: usize) -> Point<f64, Logical> {
         Point::from((
-            (42.0 + SLOT_WIDTH * slot as f64) * self.panel.size.w / self.width,
-            35.0 * self.panel.size.h / HEIGHT,
+            (SLOT_WIDTH * (slot as f64 + 0.5)) * self.panel.size.w / self.width,
+            self.panel.size.h / 2.,
         ))
     }
 
@@ -92,17 +97,12 @@ impl DockHits {
     }
 
     pub fn slot_at(&self, point: Point<f64, Logical>) -> Option<usize> {
-        let x = (point.x - self.panel.loc.x) * self.width / self.panel.size.w;
-        let y = (point.y - self.panel.loc.y) * HEIGHT / self.panel.size.h;
-        if (9.0..63.0).contains(&y) {
-            for slot in 0..self.actions.len() {
-                let center = 42.0 + SLOT_WIDTH * slot as f64;
-                if (center - 28.0..center + 28.0).contains(&x) {
-                    return Some(slot);
-                }
-            }
+        if !self.contains(point) {
+            return None;
         }
-        None
+        let x = (point.x - self.panel.loc.x) * self.width / self.panel.size.w;
+        let slot = (x / SLOT_WIDTH) as usize;
+        (slot < self.actions.len()).then_some(slot)
     }
 
     pub fn action_at(&self, point: Point<f64, Logical>) -> Option<&Action> {
@@ -161,7 +161,8 @@ fn influence((position, intensity): (f32, f32), slot: usize) -> f64 {
 }
 
 pub struct DockFrame<'a> {
-    pub scale: f64,
+    pub bar: Rectangle<i32, Physical>,
+    pub pinned: usize,
     pub alignment: DockAlignment,
     pub now: Instant,
     pub pressed: Option<&'a Action>,
@@ -170,8 +171,7 @@ pub struct DockFrame<'a> {
     pub running: &'a [Target],
     pub focused: Option<&'a Target>,
     pub opacity: f32,
-    pub solid: bool,
-    pub full: bool,
+
     pub reduce_motion: bool,
     pub theme: Theme,
 }
@@ -183,7 +183,7 @@ pub struct Dock {
     icon_theme: Theme,
     icons: Vec<SceneTexture>,
     hints: Vec<SceneTexture>,
-    add_hint: SceneTexture,
+    start_hint: SceneTexture,
     hover: Spotlight,
     press: Spotlight,
     motion: HashMap<String, (Animation, Animation)>,
@@ -196,14 +196,10 @@ impl Dock {
             &[
                 UniformName::new("wallpaper_origin", UniformType::_2f),
                 UniformName::new("wallpaper_step", UniformType::_2f),
-                UniformName::new("panel_width", UniformType::_1f),
-                UniformName::new("surface_color", UniformType::_3f),
                 UniformName::new("pressed", UniformType::_2f),
                 UniformName::new("hovered", UniformType::_2f),
                 UniformName::new("launching", UniformType::_2f),
                 UniformName::new("accent_color", UniformType::_3f),
-                UniformName::new("full_quality", UniformType::_1f),
-                UniformName::new("solid", UniformType::_1f),
                 UniformName::new("reduce_motion", UniformType::_1f),
             ],
         )?;
@@ -217,7 +213,7 @@ impl Dock {
                 hint(renderer, "Console", Theme::default())?,
                 hint(renderer, "Files", Theme::default())?,
             ],
-            add_hint: hint(renderer, "Add apps", Theme::default())?,
+            start_hint: hint(renderer, "Start", Theme::default())?,
             hover: Spotlight::default(),
             press: Spotlight::default(),
             motion: HashMap::new(),
@@ -266,7 +262,7 @@ impl Dock {
                 hint(renderer, "Console", palette)?,
                 hint(renderer, "Files", palette)?,
             ];
-            self.add_hint = hint(renderer, "Add apps", palette)?;
+            self.start_hint = hint(renderer, "Start", palette)?;
         }
         self.icon_theme = palette;
         self.hints.truncate(App::ALL.len());
@@ -275,7 +271,11 @@ impl Dock {
     }
 
     pub fn hint(&self, slot: usize) -> &SceneTexture {
-        self.hints.get(slot).unwrap_or(&self.add_hint)
+        if slot == 0 {
+            &self.start_hint
+        } else {
+            &self.hints[slot - 1]
+        }
     }
 
     pub fn is_animating(&self) -> bool {
@@ -326,24 +326,11 @@ impl Dock {
         };
         let opacity = reveal as f32 * view.opacity;
         let panel_width = panel_width(self.pins.len());
-        let scale = fit_scale(bounds.size, view.scale, self.pins.len());
-        let width = (panel_width * scale).round() as i32;
-        let height = (HEIGHT * scale).round() as i32;
-        let bottom = ((12.0 - 30.0 * (1.0 - reveal)) * scale).round() as i32;
-        if width == 0 || height == 0 || reveal == 0.0 {
+        let panel = icon_strip(view.bar, self.pins.len(), view.alignment);
+        if panel.size.is_empty() || reveal == 0.0 {
             return Ok(None);
         }
-        let gap = (12.0 * scale).round() as i32;
-        let x = match view.alignment {
-            DockAlignment::Left => gap,
-            DockAlignment::Center => (bounds.size.w - width) / 2,
-            DockAlignment::Right => bounds.size.w - width - gap,
-        };
-        let panel = Rectangle::new(
-            (x, bounds.size.h - height - bottom).into(),
-            (width, height).into(),
-        );
-
+        let scale = f64::from(panel.size.w) / panel_width;
         let source = crate::wallpaper::cover(wallpaper.size(), bounds.size);
         let pixels_per_screen_pixel = (
             source.size.w / f64::from(bounds.size.w),
@@ -377,15 +364,17 @@ impl Dock {
         let hits = DockHits {
             panel: panel.to_f64().to_logical(1.0),
             width: panel_width,
-            actions: App::ALL
-                .into_iter()
-                .map(|app| Action::Launch(Target::BuiltIn(app)))
+            actions: std::iter::once(Action::Start)
                 .chain(
-                    self.pins
-                        .iter()
-                        .map(|pin| Action::Launch(Target::Desktop(pin.id.clone()))),
+                    App::ALL
+                        .into_iter()
+                        .map(|app| Action::Launch(Target::BuiltIn(app)))
+                        .chain(
+                            self.pins
+                                .iter()
+                                .map(|pin| Action::Launch(Target::Desktop(pin.id.clone()))),
+                        ),
                 )
-                .chain(std::iter::once(Action::Add))
                 .collect(),
         };
         let pressed = view
@@ -407,14 +396,10 @@ impl Dock {
                 uniforms: &[
                     Uniform::new("wallpaper_origin", origin),
                     Uniform::new("wallpaper_step", step),
-                    Uniform::new("panel_width", panel_width as f32),
-                    Uniform::new("surface_color", gpu(colors.surface)),
                     Uniform::new("pressed", pressure),
                     Uniform::new("accent_color", gpu(colors.accent)),
-                    Uniform::new("full_quality", f32::from(view.full)),
                     Uniform::new("hovered", light),
                     Uniform::new("launching", view.launching),
-                    Uniform::new("solid", if view.solid { 1.0_f32 } else { 0.0_f32 }),
                     Uniform::new(
                         "reduce_motion",
                         if view.reduce_motion { 1.0_f32 } else { 0.0_f32 },
@@ -423,20 +408,19 @@ impl Dock {
             },
         )?;
         let dragging = pressed
-            .filter(|&slot| slot >= App::ALL.len() && slot < App::ALL.len() + self.icons.len())
+            .filter(|&slot| slot >= FIRST_PIN && slot < FIRST_PIN + view.pinned)
             .filter(|&slot| {
                 (view.pointer - hits.anchor(slot)).to_f64().x.abs() > 10.0 * scale
                     || (view.pointer.y - hits.anchor(slot).y).abs() > 10.0 * scale
             });
-        let drop_slot = hovered
-            .filter(|&slot| slot >= App::ALL.len() && slot < App::ALL.len() + self.icons.len());
+        let drop_slot = hovered.filter(|&slot| slot >= FIRST_PIN && slot < FIRST_PIN + view.pinned);
         let mut animated_centers = HashMap::new();
         let indices = (0..self.icons.len())
-            .filter(|index| dragging != Some(App::ALL.len() + index))
-            .chain(dragging.map(|slot| slot - App::ALL.len()));
+            .filter(|index| dragging != Some(FIRST_PIN + index))
+            .chain(dragging.map(|slot| slot - FIRST_PIN));
         for index in indices {
             let icon = &self.icons[index];
-            let slot = App::ALL.len() + index;
+            let slot = FIRST_PIN + index;
             let preview_slot = match (dragging, drop_slot) {
                 (Some(from), Some(to)) if from < to && slot > from && slot <= to => slot - 1,
                 (Some(from), Some(to)) if from > to && slot >= to && slot < from => slot + 1,
@@ -471,11 +455,11 @@ impl Dock {
             if dragging != Some(slot) && !view.reduce_motion {
                 let hover = influence(light, slot);
                 let down = influence(pressure, slot);
-                center.y += (3.5 * down - 4.0 * hover) * scale;
-                icon_scale *= 1.0 + 0.09 * hover - 0.14 * down;
+                center.y += (1.5 * down - 1.0 * hover) * scale;
+                icon_scale *= 1.0 + 0.03 * hover - 0.09 * down;
             }
             animated_centers.insert(slot, center);
-            let ratio = icon_scale * 30.0 / f64::from(icon.size().w.max(icon.size().h));
+            let ratio = icon_scale * 25.0 / f64::from(icon.size().w.max(icon.size().h));
             let size = icon.size().to_f64().upscale(ratio).to_i32_round();
             let destination = Rectangle::new(
                 (
@@ -519,7 +503,7 @@ impl Dock {
             let rect = Rectangle::new(
                 (
                     center.x.round() as i32 - width / 2,
-                    (center.y + 26.0 * scale).round() as i32,
+                    (center.y + 18.0 * scale).round() as i32,
                 )
                     .into(),
                 (width, height).into(),
@@ -652,6 +636,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn taskbar_buttons_stay_clear_of_workspace_and_tray_actions() {
+        use super::super::status;
+        for (w, h) in [(800, 600), (1280, 720), (1920, 1080)] {
+            for scale in [1., 1.25, 1.5, 2.] {
+                let bar = status::bounds((w, h).into(), scale);
+                for alignment in DockAlignment::ALL {
+                    for pins in [0, 1, 8, 14] {
+                        let strip = icon_strip(bar, pins, alignment);
+                        assert!(strip.size.w > 0);
+                        assert_eq!(strip.loc.y + strip.size.h, h);
+                        let hits = DockHits {
+                            panel: strip.to_f64().to_logical(1.),
+                            width: panel_width(pins),
+                            actions: vec![Action::Start; FIRST_PIN + pins],
+                        };
+                        for slot in 0..hits.actions.len() {
+                            let point = hits.anchor(slot);
+                            assert_eq!(hits.slot_at(point), Some(slot));
+                            assert_eq!(
+                                status::action_at(
+                                    (bar, bar),
+                                    point,
+                                    status::Panel::Closed,
+                                    true,
+                                    &Default::default()
+                                ),
+                                None
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn spotlight_reverses_continuously_and_stops_at_rest() {
         let mut light = Spotlight::default();
         let now = Instant::now();
@@ -677,7 +696,7 @@ mod tests {
         let mut hits = DockHits {
             panel: Rectangle::new((400.0, 670.0).into(), (320.0, 81.0).into()),
             width: panel_width(1),
-            actions: vec![Action::Add; 4],
+            actions: vec![Action::Start; 4],
         };
         let now = Instant::now();
         let duration = vantage::ui_motion::DOCK_REORDER;

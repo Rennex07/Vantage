@@ -359,8 +359,8 @@ mod size_tests {
     use super::*;
     #[test]
     fn alerts_share_control_center_geometry_and_hit_only_visible_actions() {
-        let bar = status::bounds(1280, 1.0);
         let output = (1280, 720).into();
+        let bar = status::bounds(output, 1.0);
         assert_eq!(
             status::panel_bounds(output, bar, status::Panel::Settings, 1.0),
             status::panel_bounds(output, bar, status::Panel::Notifications, 1.0)

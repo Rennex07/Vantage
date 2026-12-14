@@ -69,7 +69,7 @@ fn scale_control(group: &gtk::ListBox, window: &gtk::ApplicationWindow) {
     let row = widgets::row(
         group,
         "Desktop scale",
-        Some("Adjust the bar, dock, pointer and Vantage app text. Reopen Files to refresh it."),
+        Some("Adjust the taskbar, pointer and Vantage app text. Reopen Files to refresh it."),
     );
     let picker = gtk::DropDown::from_strings(&names.each_ref().map(String::as_str));
     picker.set_selected(index(preferences::appearance().desktop_scale));

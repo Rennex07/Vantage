@@ -16,7 +16,7 @@ use crate::preferences::{ControlTile, DesktopControls};
 
 use super::{theme, workspaces::WORKSPACE_COUNT};
 
-pub const BAR_HEIGHT: f64 = 42.0;
+pub const BAR_HEIGHT: f64 = 48.0;
 pub const PANEL_WIDTH: i32 = 380;
 pub const CENTER_HEIGHT: i32 = 510;
 pub const SWITCH_DURATION: Duration = vantage::ui_motion::NAVIGATION;
@@ -50,14 +50,14 @@ pub const POWER_ROWS: [(Action, &str, &str); 4] = [
 ];
 const CONTROLS_ROW: f64 = HEADER_HEIGHT + 2.0 * (SLIDER_HEIGHT + GAP);
 const MEDIA_ROW: f64 = CONTROLS_ROW + ROW_HEIGHT + 30.0;
-const WORKSPACE_X: f64 = 177.0;
+const WORKSPACE_X: f64 = 6.0;
 const WORKSPACE_STEP: f64 = 35.0;
 const WORKSPACE_WIDTH: f64 = 34.0;
 const BAR_TARGET_Y: f64 = 4.0;
 const BAR_TARGET_HEIGHT: f64 = BAR_HEIGHT - 2.0 * BAR_TARGET_Y;
 const SETTINGS_WIDTH: f64 = 110.0;
-const ALERTS_WIDTH: f64 = 60.0;
-const OVERVIEW_X: f64 = 291.0;
+const ALERTS_WIDTH: f64 = 36.0;
+const OVERVIEW_X: f64 = 114.0;
 const OVERVIEW_WIDTH: f64 = 36.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +95,7 @@ pub fn slider_value(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Toggle,
+    ShowDesktop,
     Overview,
     Workspace(usize),
     Launch(Tool),
@@ -537,6 +538,7 @@ pub struct View {
 
 #[derive(PartialEq, Eq)]
 struct BarView {
+    compact_tray: bool,
     theme: crate::palette::Theme,
     clock: Option<(String, String)>,
     pill: Option<((u8, bool), bool)>,
@@ -561,11 +563,12 @@ impl BarView {
         let notifications = view.notifications && width >= 500.0;
         Self {
             theme: view.theme,
+            compact_tray: view.desktop_controls.compact_tray,
             pill: view
                 .status
                 .battery
                 .filter(|_| {
-                    width >= 740.0
+                    width >= 720.0
                         && view.status.battery_position
                             != crate::preferences::BatteryPosition::Hidden
                 })
@@ -575,7 +578,7 @@ impl BarView {
                         view.status.battery_position == crate::preferences::BatteryPosition::Left,
                     )
                 }),
-            clock: (width >= 650.0).then(|| {
+            clock: (width >= 420.0).then(|| {
                 (
                     if view.status.show_date {
                         view.status.date.clone()
@@ -601,13 +604,13 @@ impl BarView {
                 0
             },
             hovered: view.hovered.filter(|action| match action {
-                Action::Launch(Tool::Apps) | Action::Toggle => true,
+                Action::ShowDesktop | Action::Toggle => true,
                 Action::Workspace(_) => workspaces_fit(width),
-                Action::Overview => width >= 450.0,
+                Action::Overview => workspaces_fit(width),
                 Action::Notifications => notifications,
                 _ => false,
             }),
-            overview: width >= 450.0 && view.overview,
+            overview: workspaces_fit(width) && view.overview,
             notifications,
             unread: notifications && view.unread,
             solid: view.solid,
@@ -662,9 +665,9 @@ impl StatusBar {
     }
 }
 
-pub fn bounds(width: i32, scale: f64) -> Rectangle<i32, Physical> {
-    let height = (BAR_HEIGHT * scale).clamp(32.0, 84.0).round() as i32;
-    Rectangle::from_size((width, height).into())
+pub fn bounds(output: Size<i32, Physical>, scale: f64) -> Rectangle<i32, Physical> {
+    let height = (BAR_HEIGHT * scale).clamp(32.0, 116.0).round() as i32;
+    Rectangle::new((0, output.h - height).into(), (output.w, height).into())
 }
 
 pub fn panel_bounds(
@@ -685,7 +688,7 @@ pub fn panel_bounds(
     let width = ((f64::from(panel_w) * scale).round() as i32).max(1);
     let height = ((f64::from(panel_h) * scale).round() as i32).max(1);
     Rectangle::new(
-        (output.w - width - 8, bar.size.h + 8).into(),
+        (output.w - width - 8, output.h - bar.size.h - height - 8).into(),
         (width, height).into(),
     )
 }
@@ -710,7 +713,7 @@ pub fn workspace_marker(
         bar.loc
             + Point::from((
                 (center * scale - width / 2.0).round() as i32,
-                (32.0 * scale).round() as i32,
+                (36.0 * scale).round() as i32,
             )),
         (
             (width.round() as i32).max(1),
@@ -720,8 +723,41 @@ pub fn workspace_marker(
     ))
 }
 
+fn settings_width(compact: bool) -> f64 {
+    if compact { 60. } else { SETTINGS_WIDTH }
+}
+
+const DESKTOP_WIDTH: f64 = 12.0;
+
+fn clock_space(width: f64) -> f64 {
+    if width >= 720.0 {
+        202.0
+    } else if width >= 420.0 {
+        106.0
+    } else {
+        0.0
+    }
+}
+
+// Keep the icon strip out of both the workspace controls and the system tray.
+pub fn app_span(bar: Rectangle<i32, Physical>) -> (i32, i32) {
+    let scale = f64::from(bar.size.h) / BAR_HEIGHT;
+    let width = f64::from(bar.size.w) / scale;
+    let left = if workspaces_fit(width) {
+        OVERVIEW_X + OVERVIEW_WIDTH + 6.0
+    } else {
+        0.0
+    };
+    let right = width
+        - DESKTOP_WIDTH
+        - SETTINGS_WIDTH
+        - clock_space(width)
+        - if width >= 500.0 { ALERTS_WIDTH } else { 0.0 };
+    ((left * scale).ceil() as i32, (right * scale).floor() as i32)
+}
+
 fn workspaces_fit(width: f64) -> bool {
-    width >= 400.0
+    width >= 820.0
 }
 
 pub fn action_at(
@@ -736,18 +772,23 @@ pub fn action_at(
         let scale = f64::from(bar.size.h) / BAR_HEIGHT;
         let width = f64::from(bar.size.w) / scale;
         let x = point.x / scale;
-        let y = point.y / scale;
-        if x >= width - SETTINGS_WIDTH {
+        let y = (point.y - f64::from(bar.loc.y)) / scale;
+        if x >= width - DESKTOP_WIDTH {
+            return Some(Action::ShowDesktop);
+        }
+        let tray_end = width - DESKTOP_WIDTH - clock_space(width);
+        let settings_start = tray_end - settings_width(layout.compact_tray);
+        if x >= tray_end {
+            return (native && width >= 500.).then_some(Action::Notifications);
+        }
+        if x >= settings_start {
             return Some(Action::Toggle);
         }
-        if native && width >= 500.0 && x >= width - SETTINGS_WIDTH - ALERTS_WIDTH {
+        if native && width >= 500. && x >= settings_start - ALERTS_WIDTH {
             return Some(Action::Notifications);
         }
-        if x < 158.0 {
-            return Some(Action::Launch(Tool::Apps));
-        }
         let row_y = BAR_TARGET_Y..BAR_TARGET_Y + BAR_TARGET_HEIGHT;
-        if width >= 450.0
+        if workspaces_fit(width)
             && (OVERVIEW_X..OVERVIEW_X + OVERVIEW_WIDTH).contains(&x)
             && row_y.contains(&y)
         {
@@ -829,15 +870,20 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
     theme::ink(context, colors.base, opacity);
     context.paint()?;
     theme::ink(context, colors.text, 0.13);
-    context.rectangle(0.0, BAR_HEIGHT - 1.0, width, 1.0);
+    context.rectangle(0.0, 0.0, width, 1.0);
     context.fill()?;
-    if view.hovered == Some(Action::Launch(Tool::Apps)) {
-        theme::rounded(context, (6.0, BAR_TARGET_Y, 150.0, BAR_TARGET_HEIGHT), 8.0);
-        theme::ink(context, colors.accent, 0.14);
-        context.fill()?;
-    }
-    draw_brand(context, colors)?;
-
+    let end = width - DESKTOP_WIDTH;
+    theme::ink(
+        context,
+        colors.text,
+        if view.hovered == Some(Action::ShowDesktop) {
+            0.65
+        } else {
+            0.24
+        },
+    );
+    context.rectangle(end, 10., 1., 28.);
+    context.fill()?;
     if workspaces_fit(width) {
         for index in 0..WORKSPACE_COUNT {
             let x = WORKSPACE_X + index as f64 * WORKSPACE_STEP;
@@ -870,14 +916,12 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
                 1.0,
             );
             theme::font(context, 17.0, FontWeight::Normal);
-            centered(context, &(index + 1).to_string(), center, 27.0)?;
+            centered(context, &(index + 1).to_string(), center, 30.0)?;
             if !active && view.occupied[index] {
                 theme::ink(context, colors.accent, 0.85);
-                theme::dot(context, center, 33.0, 1.8)?;
+                theme::dot(context, center, 36.0, 1.8)?;
             }
         }
-    }
-    if width >= 450.0 {
         let hovered = view.hovered == Some(Action::Overview);
         if hovered || view.overview {
             theme::rounded(
@@ -903,65 +947,64 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
         );
         context.set_line_width(1.5);
         for (x, y, w, h) in [
-            (299.0, 14.0, 8.0, 7.0),
-            (311.0, 14.0, 8.0, 7.0),
-            (299.0, 24.0, 20.0, 4.0),
+            (122.0, 17.0, 8.0, 7.0),
+            (134.0, 17.0, 8.0, 7.0),
+            (122.0, 27.0, 20.0, 4.0),
         ] {
             theme::rounded(context, (x, y, w, h), 1.5);
         }
         context.stroke()?;
     }
+    let start = end - clock_space(width);
     if let Some((date, clock)) = &view.clock {
-        theme::ink(context, colors.text, 1.0);
-        theme::font(context, 16.0, FontWeight::Normal);
-        let left = OVERVIEW_X + OVERVIEW_WIDTH + 8.;
-        let right = width - SETTINGS_WIDTH - ALERTS_WIDTH - 8.;
-        let available = right - left;
-        let clock_width = context.text_extents(clock)?.x_advance();
-        let reserve = theme::PILL_WIDTH + 10.;
-        let pill = view.pill.filter(|_| available >= reserve + clock_width);
-        let extra = if pill.is_some() { reserve } else { 0. };
-        let suffix = format!("   ·   {clock}");
-        let label = if !date.is_empty()
-            && context.text_extents(date)?.x_advance()
-                + context.text_extents(&suffix)?.x_advance()
-                + extra
-                <= available
-        {
-            format!("{date}{suffix}")
-        } else {
-            clock.clone()
-        };
-        let span = context.text_extents(&label)?.x_advance();
-        let start = ((width - span - extra) / 2.)
-            .max(left)
-            .min(right - span - extra);
-        let mut center = start + span / 2.;
-        if let Some((value, before)) = pill {
+        let mut center = end - 53.;
+        if let Some((value, before)) = view.pill {
             let x = if before {
-                center += reserve;
-                start
+                start + 6.
             } else {
-                start + span + 10.
+                center -= 96.;
+                end - theme::PILL_WIDTH - 6.
             };
-            theme::battery_pill(context, x, 8., value, colors.text)?;
+            theme::battery_pill(context, x, 11., value, colors.text)?;
         }
-        centered(context, &label, center, 27.)?;
+        theme::ink(context, colors.text, 1.);
+        theme::font(context, 14., FontWeight::Normal);
+        let time = theme::fit_text(context, clock, 100.)?;
+        centered(
+            context,
+            &time,
+            center,
+            if date.is_empty() { 29. } else { 20. },
+        )?;
+        if !date.is_empty() {
+            theme::font(context, 12., FontWeight::Normal);
+            let day = theme::fit_text(context, date, 100.)?;
+            centered(context, &day, center, 37.)?;
+        }
     }
+    let width = start;
+    context.new_path();
+    context.translate(0., 3.);
     if view.notifications {
-        let x = width - SETTINGS_WIDTH - ALERTS_WIDTH;
+        let x = width - settings_width(view.compact_tray) - ALERTS_WIDTH;
         if view.alerts_open || view.hovered == Some(Action::Notifications) {
             theme::rounded(
                 context,
-                (x, BAR_TARGET_Y, ALERTS_WIDTH - 4.0, BAR_TARGET_HEIGHT),
+                (x, BAR_TARGET_Y - 3., ALERTS_WIDTH - 4.0, BAR_TARGET_HEIGHT),
                 8.0,
             );
             theme::ink(context, colors.accent, 0.16);
             context.fill()?;
         }
         theme::ink(context, colors.text, 1.0);
-        theme::font(context, 15.0, FontWeight::Normal);
-        centered(context, "Alerts", x + (ALERTS_WIDTH - 4.0) / 2.0, 26.0)?;
+        let cx = x + 16.;
+        context.set_line_width(1.6);
+        context.arc(cx, 19., 6., std::f64::consts::PI, std::f64::consts::TAU);
+        context.line_to(cx + 8., 26.);
+        context.line_to(cx - 8., 26.);
+        context.close_path();
+        context.stroke()?;
+        theme::dot(context, cx, 29., 1.4)?;
         if view.unread {
             theme::ink(context, colors.accent, 1.0);
             theme::dot(context, x + ALERTS_WIDTH - 8.0, 10.0, 3.0)?;
@@ -972,9 +1015,9 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
         theme::rounded(
             context,
             (
-                width - SETTINGS_WIDTH,
-                BAR_TARGET_Y,
-                SETTINGS_WIDTH - 6.0,
+                width - settings_width(view.compact_tray),
+                BAR_TARGET_Y - 3.,
+                settings_width(view.compact_tray) - 6.0,
                 BAR_TARGET_HEIGHT,
             ),
             8.0,
@@ -984,48 +1027,49 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
     }
     context.set_line_cap(LineCap::Round);
     context.set_line_width(1.7);
-    let usb = width - 91.0;
-    theme::ink(
-        context,
-        if view.usb_storage {
-            colors.warning
-        } else {
-            colors.muted
-        },
-        1.0,
-    );
-    context.move_to(usb, 28.0);
-    context.line_to(usb, 13.0);
-    context.rel_line_to(-3.0, 3.0);
-    context.move_to(usb, 13.0);
-    context.rel_line_to(3.0, 3.0);
-    context.move_to(usb, 24.0);
-    context.rel_line_to(-5.0, -3.0);
-    context.rel_line_to(0.0, -3.0);
-    context.move_to(usb, 24.0);
-    context.rel_line_to(5.0, -3.0);
-    context.rel_line_to(0.0, -3.0);
-    context.stroke()?;
+    if !view.compact_tray {
+        let usb = width - 91.0;
+        theme::ink(
+            context,
+            if view.usb_storage {
+                colors.warning
+            } else {
+                colors.muted
+            },
+            1.0,
+        );
+        context.move_to(usb, 28.0);
+        context.line_to(usb, 13.0);
+        context.rel_line_to(-3.0, 3.0);
+        context.move_to(usb, 13.0);
+        context.rel_line_to(3.0, 3.0);
+        context.move_to(usb, 24.0);
+        context.rel_line_to(-5.0, -3.0);
+        context.rel_line_to(0.0, -3.0);
+        context.move_to(usb, 24.0);
+        context.rel_line_to(5.0, -3.0);
+        context.rel_line_to(0.0, -3.0);
+        context.stroke()?;
 
-    let bluetooth = width - 68.0;
-    theme::ink(
-        context,
-        if view.bluetooth == "Manage devices" {
-            colors.accent
-        } else {
-            colors.muted
-        },
-        0.89,
-    );
-    context.move_to(bluetooth, 28.0);
-    context.line_to(bluetooth, 14.0);
-    context.rel_line_to(4.3, 3.8);
-    context.rel_line_to(-8.6, 7.0);
-    context.move_to(bluetooth - 4.3, 17.5);
-    context.rel_line_to(8.6, 7.0);
-    context.line_to(bluetooth, 28.0);
-    context.stroke()?;
-
+        let bluetooth = width - 68.0;
+        theme::ink(
+            context,
+            if view.bluetooth == "Manage devices" {
+                colors.accent
+            } else {
+                colors.muted
+            },
+            0.89,
+        );
+        context.move_to(bluetooth, 28.0);
+        context.line_to(bluetooth, 14.0);
+        context.rel_line_to(4.3, 3.8);
+        context.rel_line_to(-8.6, 7.0);
+        context.move_to(bluetooth - 4.3, 17.5);
+        context.rel_line_to(8.6, 7.0);
+        context.line_to(bluetooth, 28.0);
+        context.stroke()?;
+    }
     let net = width - 42.0;
     theme::ink(
         context,
@@ -1050,7 +1094,7 @@ fn paint(context: &Context, size: Size<i32, Physical>, view: &BarView) -> Result
         theme::dot(context, net, 27.0, 1.1)?;
     }
     let arrow = width - 15.0;
-    let tilt = if view.panel_open { -1.0 } else { 1.0 };
+    let tilt = if view.panel_open { 1.0 } else { -1.0 };
     theme::ink(context, colors.text, 0.90);
     context.move_to(arrow - 4.5, 21.0 - 2.0 * tilt);
     context.line_to(arrow, 21.0 + 2.5 * tilt);
@@ -1062,56 +1106,6 @@ fn centered(context: &Context, text: &str, x: f64, baseline: f64) -> Result<(), 
     let extent = context.text_extents(text)?;
     context.move_to(x - extent.width() / 2.0 - extent.x_bearing(), baseline);
     context.show_text(text)
-}
-
-fn draw_brand(context: &Context, colors: crate::palette::Palette) -> Result<(), CairoError> {
-    // Stroke coordinates from Vantage-OS kernel/ui/canvas.c (GPL-3.0).
-    const WORDMARK: [(u8, u8, u8, u8); 24] = [
-        (4, 8, 11, 24),
-        (11, 24, 18, 8),
-        (24, 24, 31, 8),
-        (31, 8, 38, 24),
-        (27, 18, 35, 18),
-        (44, 24, 44, 8),
-        (44, 8, 58, 24),
-        (58, 24, 58, 8),
-        (64, 8, 78, 8),
-        (71, 8, 71, 24),
-        (84, 24, 91, 8),
-        (91, 8, 98, 24),
-        (87, 18, 95, 18),
-        (118, 8, 108, 8),
-        (108, 8, 104, 12),
-        (104, 12, 104, 20),
-        (104, 20, 108, 24),
-        (108, 24, 118, 24),
-        (118, 24, 118, 16),
-        (118, 16, 112, 16),
-        (137, 8, 124, 8),
-        (124, 8, 124, 24),
-        (124, 16, 134, 16),
-        (124, 24, 137, 24),
-    ];
-    context.set_line_cap(LineCap::Round);
-    context.set_line_join(vte4::gtk::cairo::LineJoin::Round);
-    context.set_line_width(2.0);
-    theme::ink(context, colors.accent, 1.0);
-    context.move_to(15.0, 27.0);
-    for (x, y) in [(23.0, 15.0), (29.0, 23.0), (32.0, 18.0), (38.0, 27.0)] {
-        context.line_to(x, y);
-    }
-    context.close_path();
-    context.stroke()?;
-    theme::ink(context, colors.text, 1.0);
-    context.set_line_width(2.45);
-    for (x, y, end_x, end_y) in WORDMARK {
-        context.move_to(43.0 + f64::from(x) * 0.75, 9.0 + f64::from(y) * 0.75);
-        context.line_to(
-            43.0 + f64::from(end_x) * 0.75,
-            9.0 + f64::from(end_y) * 0.75,
-        );
-    }
-    context.stroke()
 }
 
 fn panel_row(
@@ -2103,7 +2097,7 @@ mod tests {
     fn quick_panel_fits_720p_and_uses_the_drawn_row_and_slider_bounds() {
         let output: Size<i32, Physical> = (1280, 720).into();
         for scale in [1.0, 1.5, 2.0] {
-            let bar = bounds(output.w, scale);
+            let bar = bounds(output, scale);
             let controls = panel_bounds(output, bar, Panel::Controls, scale);
             let tray = panel_bounds(output, bar, Panel::TrayMenu, scale);
             assert!(tray.loc.x >= 8);
@@ -2263,7 +2257,7 @@ mod tests {
 
     #[test]
     fn quick_panel_changes_only_invalidate_the_bar_when_visible_state_changes() {
-        let size = bounds(1920, 1.0).size;
+        let size = bounds((1920, 1080).into(), 1.0).size;
         let mut view = panel_view();
         let original = BarView::new(size, &view);
         view.panel = Panel::Controls;
@@ -2291,7 +2285,7 @@ mod tests {
 
     #[test]
     fn power_panel_and_shutdown_confirmation_use_visible_rows() {
-        let bar = bounds(1280, 1.0);
+        let bar = bounds((1280, 720).into(), 1.0);
         let at = |panel: Panel, y: f64, native: bool| {
             let popup = panel_bounds((1280, 720).into(), bar, panel, 1.0);
             let point = (
@@ -2367,7 +2361,7 @@ mod tests {
 
     #[test]
     fn workspace_marker_stretches_and_hides_on_compact_bars() {
-        let bar = Rectangle::from_size((800, 42).into());
+        let bar = Rectangle::from_size((1000, 48).into());
         let first = workspace_marker(bar, 0.0).unwrap();
         let middle = workspace_marker(bar, 0.5).unwrap();
         let second = workspace_marker(bar, 1.0).unwrap();
@@ -2377,18 +2371,41 @@ mod tests {
     }
 
     #[test]
-    fn top_bar_workspaces_and_quick_settings_use_visible_bounds() {
+    fn taskbar_uses_bottom_edge_and_respects_tray_density() {
+        let bar = bounds((1280, 800).into(), 1.25);
+        let hits = (bar, bar);
+        let hit = |x: f64, y: f64, compact_tray| {
+            super::action_at(
+                hits,
+                (x, y).into(),
+                Panel::Closed,
+                true,
+                &DesktopControls {
+                    compact_tray,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(hit(1279., 799., false), Some(Action::ShowDesktop));
+        assert_eq!(hit(1279., 1., false), None);
+        assert_eq!(hit(1200., 760., false), Some(Action::Notifications));
+        assert_eq!(hit(910., 760., false), Some(Action::Toggle));
+        assert_eq!(hit(910., 760., true), Some(Action::Notifications));
+    }
+
+    #[test]
+    fn taskbar_workspaces_and_quick_settings_use_visible_bounds() {
         let output = (1280, 720).into();
-        let normal_bar = bounds(1280, 1.0);
+        let normal_bar = bounds((1280, 720).into(), 1.0);
         let normal_popup = panel_bounds(output, normal_bar, Panel::Settings, 1.0);
         assert_eq!(normal_popup.size, (PANEL_WIDTH, CENTER_HEIGHT).into());
-        let bar = bounds(1280, 1.5);
+        let bar = bounds((1280, 720).into(), 1.5);
         let popup = panel_bounds(output, bar, Panel::Settings, 1.5);
-        assert!(popup.loc.y + popup.size.h <= 712);
+        assert_eq!(popup.loc.y + popup.size.h, bar.loc.y - 8);
         let hits = (bar, popup);
-        assert_eq!(bounds(1920, 1.0).size.h, 42);
-        assert_eq!(bounds(1920, 1.25).size.h, 53);
-        assert_eq!(bar.size.h, 63);
+        assert_eq!(bounds((1920, 1080).into(), 1.0).size.h, 48);
+        assert_eq!(bounds((1920, 1080).into(), 1.25).size.h, 60);
+        assert_eq!(bar.size.h, 72);
         let point = |x: f64, y: f64| {
             (
                 f64::from(popup.loc.x) + x * f64::from(popup.size.w) / f64::from(PANEL_WIDTH),
@@ -2418,7 +2435,7 @@ mod tests {
         let workspace = (
             (WORKSPACE_X + WORKSPACE_STEP + WORKSPACE_WIDTH / 2.0) * f64::from(bar.size.h)
                 / BAR_HEIGHT,
-            f64::from(bar.size.h) / 2.0,
+            f64::from(bar.loc.y) + f64::from(bar.size.h) / 2.0,
         )
             .into();
         assert_eq!(

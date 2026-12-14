@@ -289,7 +289,7 @@ pub fn set_dock_pin(pin: &DockPin, pinned: bool) -> io::Result<()> {
     match (pinned, existing) {
         (true, None) if pins.len() >= MAX_DOCK_PINS => {
             return Err(io::Error::other(format!(
-                "The dock holds up to {MAX_DOCK_PINS} additional apps."
+                "The taskbar holds up to {MAX_DOCK_PINS} additional apps."
             )));
         }
         (true, None) => pins.push(pin.clone()),

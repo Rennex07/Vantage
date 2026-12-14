@@ -24,7 +24,6 @@ use crate::shell::{
     glass::FrostedWindow,
     launch::{App, Target},
     motion::{Opening, Pose, WindowPlacement},
-    status::BAR_HEIGHT,
     timeline::{Animation, Ease},
 };
 
@@ -132,7 +131,7 @@ impl State {
                         area,
                     ))
                 })
-                .unwrap_or_else(|| centered_location(&window, output.size));
+                .unwrap_or_else(|| centered_location(&window, output.size, self.taskbar_height));
             self.opening_windows
                 .retain(|(opening, _)| opening != &window);
             if !self.appearance.reduce_motion && !geometry::is_fullscreen(&window) {
@@ -149,6 +148,9 @@ impl State {
             self.minimize_motion.retain(|(other, _)| other != &window);
             self.minimize_anchors.retain(|(other, _)| other != &window);
             self.minimized_windows.retain(|other| other != &window);
+            for hidden in &mut self.desktop_hidden {
+                hidden.retain(|w| w != &window);
+            }
             self.forget_window_geometry(&window);
             self.opening_windows.retain(|(other, _)| other != &window);
             if index == self.workspaces.active {
@@ -350,7 +352,62 @@ impl State {
         }
     }
 
+    pub fn start_visible(&self) -> bool {
+        self.spaces[self.workspaces.active].elements().any(|w| {
+            !w.bbox().size.is_empty() && !self.minimized_windows.contains(w) && is_start(w)
+        })
+    }
+    pub(super) fn dismiss_start(&self) -> bool {
+        if let Some(window) = self.spaces[self.workspaces.active]
+            .elements()
+            .find(|w| is_start(w) && !w.bbox().size.is_empty())
+            && let Some(top) = window.toplevel()
+        {
+            top.send_close();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn show_desktop(&mut self) {
+        self.status_panel = crate::shell::status::Panel::Closed;
+        self.dock_menu = None;
+        if self.overview.open {
+            self.toggle_overview();
+        }
+        self.dismiss_start();
+        let i = self.workspaces.active;
+        let visible: Vec<_> = self.spaces[i]
+            .elements()
+            .filter(|w| {
+                !w.bbox().size.is_empty() && !self.minimized_windows.contains(w) && !is_start(w)
+            })
+            .cloned()
+            .collect();
+        if visible.is_empty() {
+            for window in std::mem::take(&mut self.desktop_hidden[i]) {
+                if self.spaces[i].element_location(&window).is_some()
+                    && self.minimized_windows.contains(&window)
+                {
+                    self.animate_minimize(&window, false);
+                    self.minimized_windows.retain(|w| w != &window);
+                }
+            }
+            self.focus_last_window();
+        } else {
+            self.focus_window(None);
+            for window in &visible {
+                self.minimize_window(window.clone());
+            }
+            self.desktop_hidden[i] = visible;
+        }
+        self.redraw = true;
+    }
+
     fn dock_target(&self, window: &Window) -> Option<Target> {
+        if is_start(window) {
+            return None;
+        }
         if let Some(app) = window_app(window) {
             return Some(Target::BuiltIn(app));
         }
@@ -468,6 +525,13 @@ impl State {
             .map(|(index, window)| (index, window.clone()))
             .collect();
         let focused = self.focused_window();
+        if candidates.len() == 1
+            && focused.as_ref() == Some(&candidates[0].1)
+            && !self.overview.open
+        {
+            self.minimize_focused_window();
+            return true;
+        }
         let ordered: Vec<_> = candidates
             .iter()
             .map(|(_, window)| window.clone())
@@ -553,6 +617,76 @@ impl State {
         let (surface, relative_origin) =
             window.surface_under(position - origin.to_f64(), WindowSurfaceType::ALL)?;
         Some((surface, (origin + relative_origin).to_f64()))
+    }
+
+    // Use the same GPU surface elements as Overview, clipped to one thumbnail.
+    pub fn taskbar_preview(
+        &self,
+        renderer: &mut SceneRenderer,
+        output: Size<i32, Physical>,
+    ) -> Option<(Rectangle<i32, Physical>, WindowScene)> {
+        if self.lock_active() || self.status_panel.open() || self.dock_pressed.is_some() {
+            return None;
+        }
+        let pointer = self.pointer_location();
+        let (window, center, bottom) = if let Some(menu) = &self.dock_menu {
+            let (window, _) = menu.windows.get(menu.hit(pointer)?)?;
+            (
+                window,
+                menu.bounds.loc.x + menu.bounds.size.w / 2,
+                menu.bounds.loc.y - 6,
+            )
+        } else {
+            let dock = self.dock_hits.as_ref()?;
+            let crate::shell::dock::Action::Launch(target) = dock.action_at(pointer)? else {
+                return None;
+            };
+            let window = self.spaces[self.workspaces.active]
+                .elements()
+                .rev()
+                .find(|w| self.dock_target(w).as_ref() == Some(target))?;
+            (
+                window,
+                dock.anchor(dock.slot_at(pointer)?).x.round() as i32,
+                dock.top().round() as i32 - 48,
+            )
+        };
+        let geometry = window.geometry();
+        if geometry.size.is_empty()
+            || window.bbox().size.is_empty()
+            || bottom < 72
+            || output.w < 120
+        {
+            return None;
+        }
+        let ratio = (f64::from((output.w - 16).min(260)) / f64::from(geometry.size.w))
+            .min(f64::from((bottom - 8).min(156)) / f64::from(geometry.size.h))
+            .min(1.);
+        let size: Size<i32, Logical> = geometry.size.to_f64().upscale(ratio).to_i32_round();
+        if size.is_empty() {
+            return None;
+        }
+        let x = (center - size.w / 2).clamp(8, output.w - 8 - size.w);
+        let y = bottom - size.h;
+        let elements = window.render_elements::<WaylandSurfaceRenderElement<SceneRenderer>>(
+            renderer,
+            (x - geometry.loc.x, y - geometry.loc.y).into(),
+            1.0.into(),
+            1.,
+        );
+        let elements = elements
+            .into_iter()
+            .map(|element| {
+                RescaleRenderElement::from_element(element, (x, y).into(), Scale::from(ratio))
+            })
+            .collect();
+        Some((
+            Rectangle::new((x, y).into(), (size.w, size.h).into()),
+            WindowScene {
+                elements,
+                ..Default::default()
+            },
+        ))
     }
 
     pub fn window_elements(
@@ -881,16 +1015,14 @@ impl State {
             return;
         };
         let target = drag.location + (pointer - drag.pointer).to_i32_round();
-        let top = self
-            .status_hits
-            .map_or(BAR_HEIGHT as i32, |(bar, _)| bar.size.h);
-        let top = (top + 2).min(output.size.h.saturating_sub(1));
         let location = (
             target.x.clamp(
                 (80 - drag.window.geometry().size.w).min(0),
                 (output.size.w - 80).max(0),
             ),
-            target.y.clamp(top, (output.size.h - 52).max(top)),
+            target
+                .y
+                .clamp(0, (output.size.h - self.dock_reserve - 52).max(0)),
         );
         if space.element_location(&drag.window) != Some(location.into()) {
             space.map_element(drag.window.clone(), location, true);
@@ -957,7 +1089,7 @@ impl State {
                     // these in the same order without moving their geometry.
                     space.raise_element(&window, false);
                 } else {
-                    let location = centered_location(&window, output.size);
+                    let location = centered_location(&window, output.size, self.taskbar_height);
                     space.map_element(window, location, false);
                 }
             }
@@ -1070,11 +1202,23 @@ mod transient_tests {
     }
 }
 
-fn centered_location(window: &Window, output: Size<i32, Logical>) -> Point<i32, Logical> {
+fn is_start(window: &Window) -> bool {
+    with_app_id(window, |id| id == "org.vantage.Apps").unwrap_or(false)
+}
+
+fn centered_location(
+    window: &Window,
+    output: Size<i32, Logical>,
+    taskbar_height: i32,
+) -> Point<i32, Logical> {
     let size = window.geometry().size;
     (
         ((output.w - size.w) / 2).max(0),
-        ((output.h - size.h - 58) / 2).max(BAR_HEIGHT as i32 + 6),
+        if is_start(window) {
+            (output.h - size.h - taskbar_height - 8).max(0)
+        } else {
+            ((output.h - size.h - taskbar_height) / 2).max(0)
+        },
     )
         .into()
 }
@@ -1178,6 +1322,9 @@ impl XdgShellHandler for State {
             self.minimize_motion.retain(|(other, _)| other != &window);
             self.minimize_anchors.retain(|(other, _)| other != &window);
             self.minimized_windows.retain(|other| other != &window);
+            for hidden in &mut self.desktop_hidden {
+                hidden.retain(|w| w != &window);
+            }
             self.forget_window_geometry(&window);
             self.opening_windows
                 .retain(|(opening, _)| opening != &window);

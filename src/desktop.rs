@@ -38,10 +38,15 @@ pub enum Tool {
 
 impl Tool {
     pub fn open(self, socket: &OsStr) -> io::Result<()> {
-        self.open_with_x11(socket, None)
+        self.open_with_x11(socket, None, None)
     }
 
-    pub fn open_with_x11(self, socket: &OsStr, x11: Option<&x11::X11>) -> io::Result<()> {
+    pub fn open_with_x11(
+        self,
+        socket: &OsStr,
+        x11: Option<&x11::X11>,
+        power: Option<smithay::reexports::calloop::channel::Sender<()>>,
+    ) -> io::Result<()> {
         let mut command = match self {
             Self::Apps
             | Self::Network
@@ -52,6 +57,7 @@ impl Tool {
             | Self::FirstRun => {
                 let mut command = Command::new(env::current_exe()?);
                 command.arg(match self {
+                    Self::Apps if power.is_some() => "--start",
                     Self::Apps => "--apps",
                     Self::Network => "--network",
                     Self::Bluetooth => "--bluetooth",
@@ -70,10 +76,15 @@ impl Tool {
         }
         let mut child = command.spawn()?;
         thread::spawn(move || {
-            if let Ok(status) = child.wait()
-                && !status.success()
-            {
-                eprintln!("{self:?} exited with {status}");
+            if let Ok(status) = child.wait() {
+                if self == Self::Apps
+                    && status.code() == Some(i32::from(START_POWER))
+                    && let Some(sender) = power
+                {
+                    let _ = sender.send(());
+                } else if !status.success() {
+                    eprintln!("{self:?} exited with {status}");
+                }
             }
         });
         Ok(())
@@ -136,12 +147,14 @@ impl Drop for Services {
     }
 }
 
-pub fn run_launcher() -> glib::ExitCode {
+// Ask the native shell to open its existing confirmation menu.
+const START_POWER: u8 = 42;
+pub fn run_launcher(native: bool) -> glib::ExitCode {
     let app = gtk::Application::builder()
         .application_id("org.vantage.Apps")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(show_launcher);
+    app.connect_activate(move |app| show_launcher(app, native));
     app.run_with_args(&["vantage-apps"])
 }
 
@@ -222,6 +235,18 @@ fn launcher_entries() -> Vec<LauncherEntry> {
     {
         apps.push((Some(SETTINGS_APP_ID.to_owned()), app));
     }
+    if let Some(executable) = &executable
+        && let Ok(console) = gio::AppInfo::create_from_commandline(
+            format!(
+                "{} --console",
+                glib::shell_quote(executable).to_string_lossy()
+            ),
+            Some("Console"),
+            gio::AppInfoCreateFlags::NONE,
+        )
+    {
+        apps.push((None, console));
+    }
     let mut entries: Vec<_> = apps
         .into_iter()
         .map(|(id, app)| {
@@ -231,7 +256,9 @@ fn launcher_entries() -> Vec<LauncherEntry> {
                 app.display_name(),
                 id.as_deref().unwrap_or_default()
             );
-            let icon = if id.as_deref() == Some(SETTINGS_APP_ID) {
+            let icon = if id.is_none() && title == "Console" {
+                Some(gio::ThemedIcon::new("utilities-terminal-symbolic").upcast())
+            } else if id.as_deref() == Some(SETTINGS_APP_ID) {
                 Some(gio::ThemedIcon::new("preferences-system-symbolic").upcast())
             } else {
                 app.icon()
@@ -353,7 +380,30 @@ fn launcher_index(row: &gtk::ListBoxRow) -> usize {
     row.widget_name().parse().expect("launcher row index")
 }
 
-fn show_launcher(app: &gtk::Application) {
+fn recent_apps() -> Vec<String> {
+    let Some(dir) = env::var_os("XDG_RUNTIME_DIR") else {
+        return Vec::new();
+    };
+    fs::read(PathBuf::from(dir).join("vantage-recent-apps.json"))
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Vec<String>>(&data).ok())
+        .unwrap_or_default()
+}
+
+fn remember_app(id: &str) {
+    let Some(dir) = env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let mut ids = recent_apps();
+    ids.retain(|previous| previous != id);
+    ids.insert(0, id.into());
+    ids.truncate(5);
+    if let Ok(data) = serde_json::to_vec(&ids) {
+        let _ = glib::file_set_contents(PathBuf::from(dir).join("vantage-recent-apps.json"), &data);
+    }
+}
+
+fn show_launcher(app: &gtk::Application, native: bool) {
     let scope =
         gtk::DropDown::from_strings(&["Apps & Settings", "Note titles", "Files in a folder"]);
     scope.update_property(&[gtk::accessible::Property::Label("Search scope")]);
@@ -383,20 +433,53 @@ fn show_launcher(app: &gtk::Application) {
     let folder = Rc::new(RefCell::new(None::<PathBuf>));
     let choose = gtk::Button::with_label("Choose folder");
     choose.set_visible(false);
-    body.append(&scope);
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    search.set_hexpand(true);
+    header.append(&search);
+    header.append(&scope);
+    body.append(&header);
     body.append(&choose);
-    body.append(&search);
+
     body.append(&scroll);
     body.append(&error);
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let user = gtk::Label::new(Some(&glib::user_name().to_string_lossy()));
+    user.set_hexpand(true);
+    user.set_xalign(0.);
+    footer.append(&user);
+    if native {
+        let power = gtk::Button::from_icon_name("system-shutdown-symbolic");
+        power.set_tooltip_text(Some("Power options"));
+        power.connect_clicked(|_| std::process::exit(i32::from(START_POWER)));
+        footer.append(&power);
+    }
+    body.append(&footer);
     let window = gtk::ApplicationWindow::builder()
         .application(app)
-        .title("Applications")
-        .titlebar(&gtk::HeaderBar::new())
-        .default_width(474)
-        .default_height(460)
+        .title("Start")
+        .decorated(false)
+        .default_width(510)
+        .default_height(440)
         .child(&body)
         .build();
     install_style(&window, true);
+    let choosing = Rc::new(Cell::new(false));
+    window.connect_is_active_notify({
+        let choosing = choosing.clone();
+        move |window| {
+            if !window.is_active() && !choosing.get() {
+                let window = window.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(window) = window.upgrade()
+                        && window.is_visible()
+                        && !window.is_active()
+                    {
+                        window.close();
+                    }
+                });
+            }
+        }
+    });
 
     let entries = Rc::new(RefCell::new(Vec::<LauncherEntry>::new()));
     let query = Rc::new(RefCell::new(String::new()));
@@ -411,6 +494,52 @@ fn show_launcher(app: &gtk::Application) {
                 && search_rank(&entry.title, &entry.terms, &query).is_some()
         }
     });
+    let pins = preferences::dock_pins();
+    let recent = recent_apps();
+    let section = move |entry: &LauncherEntry| -> (&'static str, u8, usize) {
+        if entry.id.is_none() && entry.app.is_some() && entry.title == "Console" {
+            return ("Pinned", 0, 0);
+        }
+        if entry.app.as_ref().is_some_and(is_files) {
+            return ("Pinned", 0, 1);
+        }
+        if let Some(id) = entry.id.as_deref() {
+            if let Some(i) = pins.iter().position(|pin| pin.id == id) {
+                return ("Pinned", 0, i + 2);
+            }
+            if let Some(i) = recent.iter().position(|app| app == id) {
+                return ("Recent", 1, i);
+            }
+        }
+        if entry.page.is_some() {
+            ("Settings", 3, 0)
+        } else {
+            ("All apps", 2, 0)
+        }
+    };
+    list.set_header_func({
+        let section = section.clone();
+        let entries = entries.clone();
+        let query = query.clone();
+        move |row, previous| {
+            let entries = entries.borrow();
+            let entry = &entries[launcher_index(row)];
+            let group = section(entry).0;
+            if query.borrow().is_empty()
+                && previous.is_none_or(|old| section(&entries[launcher_index(old)]).0 != group)
+            {
+                let label = gtk::Label::new(Some(group));
+                label.add_css_class("heading");
+                label.set_xalign(0.);
+                label.set_margin_start(12);
+                label.set_margin_top(10);
+                label.set_margin_bottom(6);
+                row.set_header(Some(&label));
+            } else {
+                row.set_header(gtk::Widget::NONE);
+            }
+        }
+    });
     list.set_sort_func({
         let entries = entries.clone();
         let query = query.clone();
@@ -421,7 +550,12 @@ fn show_launcher(app: &gtk::Application) {
                 let query = query.borrow();
                 (
                     search_rank(&entry.title, &entry.terms, &query).unwrap_or(u8::MAX),
-                    query.is_empty() && entry.page.is_some(),
+                    if query.is_empty() {
+                        let (_, group, index) = section(entry);
+                        (group, index)
+                    } else {
+                        (0, 0)
+                    },
                     entry.title.to_lowercase(),
                     entry.page.is_some(),
                 )
@@ -529,7 +663,10 @@ fn show_launcher(app: &gtk::Application) {
                 scope.clone(),
                 error.clone(),
             );
+            choosing.set(true);
+            let choosing = choosing.clone();
             dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |result| {
+                choosing.set(false);
                 if scope.upgrade().is_none_or(|scope| scope.selected() != 2) {
                     return;
                 }
@@ -635,6 +772,18 @@ fn show_launcher(app: &gtk::Application) {
         glib::Propagation::Stop
     });
     search.add_controller(keys);
+    let escape = gtk::EventControllerKey::new();
+    let weak = window.downgrade();
+    escape.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape
+            && let Some(window) = weak.upgrade()
+        {
+            window.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    window.add_controller(escape);
     let launcher = window.downgrade();
     list.connect_row_activated(move |_, row| {
         let Some(window) = launcher.upgrade() else {
@@ -664,7 +813,12 @@ fn show_launcher(app: &gtk::Application) {
             Err("This application is no longer available.".into())
         };
         match result {
-            Ok(()) => window.close(),
+            Ok(()) => {
+                if let Some(id) = &entry.id {
+                    remember_app(id);
+                }
+                window.close();
+            }
             Err(failure) => {
                 error.set_label(&format!("Could not open {}. {failure}", entry.title));
                 error.set_visible(true);
@@ -742,9 +896,9 @@ fn populate_launcher(list: &gtk::ListBox, error: &gtk::Label, entries: &[Launche
             let set_label = move |button: &gtk::Button, pinned| {
                 button.set_label(if pinned { "Unpin" } else { "Pin" });
                 let action = if pinned {
-                    format!("Unpin {name} from the dock")
+                    format!("Unpin {name} from the taskbar")
                 } else {
-                    format!("Pin {name} to the dock")
+                    format!("Pin {name} to the taskbar")
                 };
                 button.set_tooltip_text(Some(&action));
                 button.update_property(&[gtk::accessible::Property::Label(&action)]);
@@ -765,7 +919,7 @@ fn populate_launcher(list: &gtk::ListBox, error: &gtk::Label, entries: &[Launche
                         error.set_visible(false);
                     }
                     Err(failure) => {
-                        error.set_label(&format!("Could not change the dock. {failure}"));
+                        error.set_label(&format!("Could not change the taskbar. {failure}"));
                         error.set_visible(true);
                     }
                 }

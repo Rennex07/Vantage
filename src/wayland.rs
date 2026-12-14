@@ -98,7 +98,10 @@ pub struct State {
     pub notification_hits: crate::shell::notifications::Hits,
     lock: lock::Lock,
     pub status_hits: Option<(Rectangle<i32, Physical>, Rectangle<i32, Physical>)>,
-    pub bar_height: Option<i32>,
+    desktop_hidden: [Vec<Window>; WORKSPACE_COUNT],
+    super_pending: bool,
+    pub taskbar_revealed: bool,
+    pub taskbar_height: i32,
     pub(crate) host_focused: bool,
     last_activity: Instant,
     idle_lock_minutes: u64,
@@ -233,7 +236,10 @@ impl State {
             notification_hits: Default::default(),
             lock: lock::Lock::new(),
             status_hits: None,
-            bar_height: None,
+            desktop_hidden: Default::default(),
+            super_pending: false,
+            taskbar_revealed: false,
+            taskbar_height: status::BAR_HEIGHT as i32,
             host_focused: true,
             last_activity: Instant::now(),
             idle_lock_minutes: crate::preferences::idle_lock_minutes(),
@@ -258,7 +264,7 @@ impl State {
             closed: false,
             pending_clients: false,
             dock_hits: None,
-            dock_reserve: crate::shell::dock::reserve(mode.size, 1.0, 0),
+            dock_reserve: status::BAR_HEIGHT as i32,
             dock_pressed: None,
             dock_menu: None,
             dock_menu_press: None,
@@ -365,7 +371,7 @@ impl State {
                 *pending = None;
                 self.show_notice(
                     app.name().into(),
-                    "No window appeared. Click the dock icon to retry.",
+                    "No window appeared. Click the taskbar icon to retry.",
                 );
             }
         }
@@ -569,6 +575,9 @@ impl State {
                 self.dock_pressed = None;
                 self.dock_menu = None;
                 self.dock_menu_press = None;
+            }
+            if self.desktop_controls.auto_hide != controls.auto_hide {
+                self.taskbar_revealed = false;
             }
             self.desktop_controls = controls;
             self.workspace_swipe.cancel();

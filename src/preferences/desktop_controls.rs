@@ -163,6 +163,8 @@ pub struct DesktopControls {
     pub overview_pinch: bool,
     pub panel_swipe: bool,
     pub dock_alignment: DockAlignment,
+    pub auto_hide: bool,
+    pub compact_tray: bool,
     pub dock_size: DockSize,
 }
 
@@ -175,6 +177,8 @@ impl Default for DesktopControls {
             overview_pinch: true,
             panel_swipe: true,
             dock_alignment: DockAlignment::Center,
+            auto_hide: false,
+            compact_tray: false,
             dock_size: DockSize::Standard,
         }
     }
@@ -201,6 +205,8 @@ pub fn set_desktop_controls(controls: &DesktopControls) -> io::Result<()> {
         "overview_pinch": controls.overview_pinch,
         "panel_swipe": controls.panel_swipe,
         "dock_alignment": controls.dock_alignment.key(),
+        "compact_tray":controls.compact_tray,
+        "auto_hide":controls.auto_hide,
         "dock_size": controls.dock_size.key(),
     });
     write_atomic(&file, |file| writeln!(file, "{settings}"))
@@ -249,9 +255,25 @@ fn parse(bytes: &[u8]) -> DesktopControls {
         .into_iter()
         .find(|value| settings["dock_alignment"] == value.key())
         .unwrap_or_default();
+    controls.compact_tray = settings["compact_tray"].as_bool().unwrap_or(false);
+    controls.auto_hide = settings["auto_hide"].as_bool().unwrap_or(false);
     controls.dock_size = DockSize::ALL
         .into_iter()
         .find(|value| settings["dock_size"] == value.key())
         .unwrap_or_default();
     controls
+}
+
+#[cfg(test)]
+mod taskbar_tests {
+    use super::*;
+    #[test]
+    fn old_preferences_keep_the_taskbar_visible() {
+        let old = parse(br#"{"version":1,"dock_alignment":"Left","dock_size":"Large"}"#);
+        assert_eq!(old.dock_alignment, DockAlignment::Left);
+        assert_eq!(old.dock_size, DockSize::Large);
+        assert!(!old.auto_hide && !old.compact_tray);
+        let hidden = parse(br#"{"version":1,"auto_hide":true,"compact_tray":true}"#);
+        assert!(hidden.auto_hide && hidden.compact_tray);
+    }
 }

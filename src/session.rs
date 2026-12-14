@@ -901,18 +901,24 @@ impl Scene {
         } else {
             vantage::ui_motion::NAVIGATION
         };
+        let taskbar = status::bounds(size, scale * state.desktop_controls.dock_size.scale());
+        let auto = state.desktop_controls.auto_hide;
+        let hidden = fullscreen
+            || (auto
+                && !state.taskbar_revealed
+                && !state.status_panel.open()
+                && !state.overview_open()
+                && state.dock_menu.is_none()
+                && state.dock_pressed.is_none()
+                && !state.start_visible());
         self.fullscreen_motion
-            .retarget(f64::from(fullscreen), now, chrome_duration, Ease::Out);
+            .retarget(f64::from(hidden), now, chrome_duration, Ease::Out);
         self.fullscreen_motion.finish_frame(now);
         let chrome_opacity = 1.0 - self.fullscreen_motion.value(now) as f32;
-        let top = status::bounds(size.w, scale);
-        let dock_scale = scale * state.desktop_controls.dock_size.scale();
-        state.set_dock_reserve(crate::shell::dock::reserve(
-            size,
-            dock_scale,
-            state.dock_pins.len(),
-        ));
-        state.update_overview(now, (size.w, size.h).into(), top.size.h);
+        // Start reveals the bar even when maximized apps can use the full display.
+        state.taskbar_height = taskbar.size.h;
+        state.set_dock_reserve(if auto { 0 } else { taskbar.size.h });
+        state.update_overview(now, (size.w, size.h).into(), taskbar.size.h);
         let overview = state.overview_amount(now);
         state.notification_hits = Default::default();
         {
@@ -950,17 +956,18 @@ impl Scene {
         self.panel_motion.switch.finish_frame(now);
         let mix = self.panel_motion.switch.value(now);
         state.panel_mix = mix;
-        let mut panel_bounds = status::panel_bounds(size, top, self.panel_motion.visible, scale);
-        panel_bounds.loc.y -= ((1.0 - panel_amount) * 8.0).round() as i32;
+        let mut panel_bounds =
+            status::panel_bounds(size, taskbar, self.panel_motion.visible, scale);
+        panel_bounds.loc.y += ((1.0 - panel_amount) * 8.0).round() as i32;
         state.status_hits = Some((
-            if fullscreen {
+            if hidden {
                 Rectangle::from_size((0, 0).into())
             } else {
-                top
+                taskbar
             },
             panel_bounds,
         ));
-        state.bar_height = Some(top.size.h);
+
         let solid = state.appearance.reduce_transparency
             || state.appearance.effects == Effects::Reduced
             || self.glass_failed
@@ -1003,8 +1010,11 @@ impl Scene {
             if appearance_amount < 1.0 && !fullscreen {
                 let mut previous = status_view.clone();
                 previous.theme = self.label_theme;
-                let old_bar = self.status.texture(renderer, top.size, &previous)?.clone();
-                self.previous_bar = Some((top.size, old_bar));
+                let old_bar = self
+                    .status
+                    .texture(renderer, taskbar.size, &previous)?
+                    .clone();
+                self.previous_bar = Some((taskbar.size, old_bar));
             }
             self.label_theme = theme;
             self.notice = None;
@@ -1090,7 +1100,7 @@ impl Scene {
         } else {
             Some(
                 self.status
-                    .texture(renderer, top.size, &status_view)?
+                    .texture(renderer, taskbar.size, &status_view)?
                     .clone(),
             )
         };
@@ -1276,6 +1286,17 @@ impl Scene {
         } else {
             self.dock_menu_texture = None;
         }
+        let preview = if !hidden
+            && unlocking == 0.
+            && overview == 0.
+            && !state.windows_are_opening()
+            && !state.shell_is_animating()
+            && !state.workspaces.is_animating()
+        {
+            state.taskbar_preview(renderer, size)
+        } else {
+            None
+        };
         let mut frame = renderer.render(target, size, transform)?;
         if fullscreen {
             frame.clear([0.0, 0.0, 0.0, 1.0].into(), &[bounds])?;
@@ -1388,7 +1409,7 @@ impl Scene {
             && let Some((_, controls)) = &self.overview_controls
         {
             let rect =
-                overview::controls_bounds((size.w, size.h).into(), top.size.h).to_physical(1);
+                overview::controls_bounds((size.w, size.h).into(), taskbar.size.h).to_physical(1);
             draw_texture_with_opacity(&mut frame, controls, rect, bounds, overview as f32)?;
         }
         for (_app, rect, alpha) in state
@@ -1427,20 +1448,20 @@ impl Scene {
         }
         if let Some(bar) = bar {
             if let Some((old_size, previous)) = &self.previous_bar
-                && *old_size == top.size
+                && *old_size == taskbar.size
             {
-                draw_texture_with_opacity(&mut frame, previous, top, bounds, chrome_opacity)?;
+                draw_texture_with_opacity(&mut frame, previous, taskbar, bounds, chrome_opacity)?;
                 draw_texture_with_opacity(
                     &mut frame,
                     &bar,
-                    top,
+                    taskbar,
                     bounds,
                     appearance_amount * chrome_opacity,
                 )?;
             } else {
-                draw_texture_with_opacity(&mut frame, &bar, top, bounds, chrome_opacity)?;
+                draw_texture_with_opacity(&mut frame, &bar, taskbar, bounds, chrome_opacity)?;
             }
-            if let Some(marker) = status::workspace_marker(top, position) {
+            if let Some(marker) = status::workspace_marker(taskbar, position) {
                 let (r, g, b) = theme.colors().accent;
                 let a = chrome_opacity;
                 frame.draw_solid(
@@ -1474,12 +1495,16 @@ impl Scene {
         }
         if let Some(banner) = banner {
             let (w, h) = notification_ui::BANNER_SIZE;
-            let scale = (f64::from(top.size.h) / status::BAR_HEIGHT)
+            let scale = (f64::from(taskbar.size.h) / status::BAR_HEIGHT)
                 .min(f64::from((size.w - 16).max(1)) / f64::from(w));
             let width = (f64::from(w) * scale).round().max(1.0) as i32;
             let height = (f64::from(h) * scale).round().max(1.0) as i32;
             let position = Rectangle::new(
-                ((size.w - width - 8).max(0), top.size.h + 8).into(),
+                (
+                    (size.w - width - 8).max(0),
+                    (taskbar.loc.y - height - 8).max(0),
+                )
+                    .into(),
                 (width, height).into(),
             );
             draw_texture(&mut frame, &banner, position, bounds)?;
@@ -1493,7 +1518,8 @@ impl Scene {
                 &wallpaper,
                 bounds,
                 DockFrame {
-                    scale: dock_scale,
+                    bar: taskbar,
+                    pinned: state.dock_pins.len(),
                     alignment: state.desktop_controls.dock_alignment,
                     now,
                     pressed: state.dock_pressed.as_ref(),
@@ -1502,18 +1528,17 @@ impl Scene {
                     running: &running,
                     focused: focused.as_ref(),
                     opacity: chrome_opacity,
-                    solid: status_view.solid,
-                    full: status_view.full,
+
                     reduce_motion: state.appearance.reduce_motion,
                     theme: state.appearance.theme,
                 },
             )?
         };
-        state.dock_hits = if fullscreen { None } else { dock_hits };
+        state.dock_hits = if hidden { None } else { dock_hits };
         if let Some(texture) = notice.filter(|_| !fullscreen) {
             let width = texture.size().w.min(size.w - 16).max(1);
             let rect = Rectangle::new(
-                ((size.w - width) / 2, top.size.h + 12).into(),
+                ((size.w - width) / 2, taskbar.size.h + 12).into(),
                 (width, texture.size().h).into(),
             );
             draw_texture(&mut frame, texture, rect, bounds)?;
@@ -1536,6 +1561,15 @@ impl Scene {
                 (texture.size().w, texture.size().h).into(),
             );
             draw_texture(&mut frame, texture, rect, bounds)?;
+        }
+        if let Some((rect, preview)) = preview {
+            let (r, g, b) = theme.colors().surface;
+            frame.draw_solid(
+                rect,
+                &[Rectangle::from_size(rect.size)],
+                [r as f32, g as f32, b as f32, 1.].into(),
+            )?;
+            draw_render_elements(&mut frame, 1., &preview.elements, &[rect])?;
         }
         if let Some(menu) = &state.dock_menu
             && let Some((_, _, _, _, texture)) = &self.dock_menu_texture

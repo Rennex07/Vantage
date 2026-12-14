@@ -12,7 +12,6 @@ use smithay::{
 };
 
 use super::{BUTTON_LEFT, State, fullscreen::Fullscreen};
-use crate::shell::status::BAR_HEIGHT;
 
 pub(super) use xdg_toplevel::{ResizeEdge, WmCapabilities};
 
@@ -452,7 +451,7 @@ impl State {
                 if saved.size.is_empty() {
                     self.spaces[index]
                         .output_geometry(&self.output)
-                        .map(|area| super::centered_location(window, area.size))
+                        .map(|area| super::centered_location(window, area.size, 0))
                 } else {
                     Some(clamp_location(saved, self.work_area(index)))
                 }
@@ -552,15 +551,8 @@ impl State {
 
     pub(super) fn work_area(&self, index: usize) -> Option<Rectangle<i32, Logical>> {
         let output = self.spaces[index].output_geometry(&self.output)?;
-        let top = self
-            .bar_height
-            .unwrap_or(BAR_HEIGHT as i32)
-            .min(output.size.h - 1);
-        let height = (output.size.h - top - self.dock_reserve).max(1);
-        Some(Rectangle::new(
-            (0, top).into(),
-            (output.size.w, height).into(),
-        ))
+        let height = (output.size.h - self.dock_reserve).max(1);
+        Some(Rectangle::from_size((output.size.w, height).into()))
     }
 }
 

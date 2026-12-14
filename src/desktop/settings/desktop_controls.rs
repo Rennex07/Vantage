@@ -224,10 +224,10 @@ pub(super) fn page() -> gtk::Box {
         },
     );
 
-    let dock = widgets::group(&content, Some("Dock"));
+    let dock = widgets::group(&content, Some("Taskbar"));
     let (_, alignment) = widgets::dropdown_row(
         &dock,
-        "Position",
+        "App alignment",
         None,
         &DockAlignment::LABELS,
         index_of(&DockAlignment::ALL, &current.dock_alignment, 1),
@@ -254,11 +254,25 @@ pub(super) fn page() -> gtk::Box {
         },
     );
 
+    let (_, compact_tray) = widgets::switch_row(
+        &dock,
+        "Compact system tray",
+        Some("Hide USB and Bluetooth icons. Their controls stay in Control Center."),
+        current.compact_tray,
+        |active| save(|controls| controls.compact_tray = active),
+    );
+    let (_, auto_hide) = widgets::switch_row(
+        &dock,
+        "Automatically hide the taskbar",
+        Some("Move the pointer to the bottom edge to show it."),
+        current.auto_hide,
+        |active| save(|controls| controls.auto_hide = active),
+    );
     let reset_group = widgets::group(&content, None);
     let reset_row = widgets::row(
         &reset_group,
         "Restore defaults",
-        Some("Shows every tile in the original order and resets gestures and the dock."),
+        Some("Shows every tile in the original order and resets gestures and the taskbar."),
     );
     let reset = widgets::button("Restore");
     reset_row.add(&reset);
@@ -272,6 +286,8 @@ pub(super) fn page() -> gtk::Box {
     });
 
     let sync_all = {
+        let auto_hide = auto_hide.downgrade();
+        let compact_tray = compact_tray.downgrade();
         let (workspace, pinch, panel, corner, alignment, size) = (
             workspace.downgrade(),
             pinch.downgrade(),
@@ -300,6 +316,12 @@ pub(super) fn page() -> gtk::Box {
                 alignment.upgrade(),
                 size.upgrade(),
             ) {
+                if let Some(toggle) = compact_tray.upgrade() {
+                    toggle.set_active(controls.compact_tray);
+                }
+                if let Some(toggle) = auto_hide.upgrade() {
+                    toggle.set_active(controls.auto_hide);
+                }
                 workspace.set_active(controls.workspace_swipe);
                 pinch.set_active(controls.overview_pinch);
                 panel.set_active(controls.panel_swipe);

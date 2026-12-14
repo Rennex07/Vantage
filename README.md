@@ -2,11 +2,19 @@
 
 Vantage is a desktop environment for Debian 13 on x86-64. Its Wayland
 compositor is built in Rust with Smithay. The shell uses the Contours
-wallpaper, the Pi 4 wordmark, and a frosted dock. Click **VANTAGE** or press
-**Super+Space** to search installed apps. Use **1**, **2**, and **3** in the
-top bar to switch workspaces, or scroll the mouse wheel over the numbers.
-The accent line follows the current workspace. A dot marks other workspaces
-that have open windows. **Console** and **Files** open from the dock.
+wallpaper and a single bottom taskbar. Click the mountain icon or tap **Super**
+to open Start. Search apps and settings with **Super+S** or **Super+Space**.
+Start groups pinned apps, recent launches from Start in this login session,
+and the remaining apps in alphabetical order. The power button opens the
+native session's power menu.
+
+Use **Super+D** or the strip at the far right to show the desktop. Repeat to
+restore the windows hidden on this workspace. In **Settings → Desktop Controls**,
+choose app alignment, taskbar size, a compact tray or auto-hide. Move to the bottom edge
+to reveal a hidden taskbar. On wider screens, click a workspace number or
+scroll over it to switch. The accent line follows the current workspace.
+A dot marks other workspaces with open windows. **Console** and **Files**
+open from the taskbar.
 Files uses Thunar with sortable details, breadcrumbs, and a frosted theme.
 
 Click the overview icon beside the workspace buttons or press **Super+Tab**
@@ -20,7 +28,7 @@ right edge to tile a window, or drag it to the top to maximize it. **Super+Left*
 and **Super+Right** tile the focused window. **Super+Up** toggles maximization.
 Repeating the same layout shortcut restores the window's floating size.
 **Super+Down** minimizes. Restore a minimized window from the overview, or
-click its dock icon for Console or Files.
+click its taskbar icon for Console or Files.
 
 ## Build on Debian 13
 
@@ -68,7 +76,7 @@ console and sign in as an administrator. Add this override in
 greeter-session=lightdm-gtk-greeter
 ```
 
-Open **Control Center** from the top-right controls or with **Super+C**.
+Open **Control Center** from the bottom-right controls or with **Super+C**.
 Drag the volume and brightness sliders, and use the tiles to open network,
 Bluetooth, or sound details and to turn Do Not Disturb or Battery saver on and
 off. The round buttons at the bottom open more audio and media controls,
@@ -78,7 +86,7 @@ search installed apps and jump to Settings categories such as Sound or Display.
 Use arrow keys to select a result, **Enter** to open it, and **Esc** to close search.
 Open **Task Manager** from app search or with **Ctrl+Shift+Esc** to see live CPU
 and memory use, search or sort processes, and end processes owned by your account.
-Settings opens as a single window; opening it again from search, the dock, or
+Settings opens as a single window; opening it again from search, the taskbar, or
 Control Center brings that window forward on the requested page. Settings save
 as soon as you change them.
 **Appearance** starts with six themes. Pick a card to preview the desktop,
@@ -87,7 +95,7 @@ restore the previous look. **My theme** saves your current colors, wallpapers
 and clock. Customize the palette, wallpaper and glass below the gallery.
 **Advanced** includes automatic color mode and theme import and export.
 
-**Display → Desktop scale** defaults to 125% for the bar, panels, dock and
+**Display → Desktop scale** defaults to 125% for the taskbar, panels and
 Vantage app text. Choose 100–200% and confirm within 15 seconds to keep a
 change. Settings suggests a scale when the display reports its physical size.
 **Accessibility** adjusts text size separately and offers
@@ -161,7 +169,7 @@ set `VANTAGE_DISPLAY_SIZE=1920x1080` in the session environment. Vantage
 reports when it cannot use the requested size and tries the remaining modes.
 Changes to this setting take effect at the next session start.
 
-The dock and top controls follow the selected desktop scale. On startup Vantage
+The taskbar and system controls follow the selected desktop scale. On startup Vantage
 reports the DRM device, output, renderer, logical CPUs available to the
 process, and Wayland socket. The Debian package selects EGL/GLES for a
 primary display using the `vmwgfx` driver, including VirtualBox VMSVGA. With VMSVGA 3D
@@ -197,11 +205,11 @@ resolution and simplifies reflections and grain; Reduced uses solid surfaces.
 The blur cache conservatively reuses a complete unchanged single-panel
 backdrop and invalidates on client commits, visual changes and lock transitions.
 
-The dock raises or restores matching windows across workspaces and shows which
-apps are running. Repeated clicks cycle matching windows. Right-click an app
+The taskbar raises or restores matching windows across workspaces and shows which
+apps are running. Click the focused app to minimize its single window. Repeated clicks cycle multiple matching windows. Hover over a running app to preview its last window on this workspace. Right-click an app
 to select a window by title and workspace, cycle windows, or request a new
 window (application-dependent). The menu lists up to eight matching windows
-when space permits. Use **Applications** to pin and unpin apps. Minimize and
+when space permits. Use **Start** to pin and unpin apps. Minimize and
 restore use a reversible shrink/fade transition unless reduced motion,
 fullscreen, or another incompatible transition requires an immediate change.
 In the native session, open **Alerts** or press **Super+N** to review

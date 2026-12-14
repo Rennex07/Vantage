@@ -65,7 +65,7 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 11] = [
         "desktop-controls",
         "Desktop Controls",
         "view-grid-symbolic",
-        "control center tiles order overview hot corner gestures touchpad mouse pointer sensitivity speed swipe pinch dock position size",
+        "control center tiles order overview hot corner gestures touchpad mouse pointer sensitivity speed swipe pinch dock taskbar position size",
     ),
     (
         "lock",
@@ -89,7 +89,7 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 11] = [
         "date-time",
         "Date & Time",
         "preferences-system-time-symbolic",
-        "clock battery pill top bar timezone time zone automatic 12-hour 24-hour seconds",
+        "clock battery pill taskbar timezone time zone automatic 12-hour 24-hour seconds",
     ),
     (
         "about",

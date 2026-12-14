@@ -252,6 +252,8 @@ impl State {
         self.status_focus = None;
         self.panel_swipe = None;
         self.close_tray_menu();
+        self.super_pending = false;
+        self.taskbar_revealed = false;
         self.dock_pressed = None;
         self.status_slider = None;
         self.dock_menu = None;

@@ -129,6 +129,17 @@ impl State {
             self.lock_pointer_moved();
             return;
         }
+        if self.desktop_controls.auto_hide
+            && let Some(mode) = self.output.current_mode()
+        {
+            let edge = location.y >= f64::from(mode.size.h - 2);
+            let on_bar = self
+                .status_hits
+                .is_some_and(|(bar, _)| bar.to_f64().to_logical(1.).contains(location));
+            let shown = edge || on_bar;
+            self.redraw |= self.taskbar_revealed != shown;
+            self.taskbar_revealed = shown;
+        }
         self.redraw |= self
             .dock_hits
             .as_ref()
@@ -232,6 +243,7 @@ impl State {
                 );
             }
             self.intercepted_keys.clear();
+            self.super_pending = false;
             self.cancel_lock_pointer_wake();
         }
     }
@@ -437,6 +449,16 @@ impl State {
                     serial,
                     event.time_msec(),
                     |data, modifiers, key| {
+                        let logo = matches!(
+                            key.modified_sym().raw(),
+                            keysyms::KEY_Super_L | keysyms::KEY_Super_R
+                        );
+                        if state == KeyState::Pressed {
+                            data.super_pending =
+                                logo && !modifiers.alt && !modifiers.ctrl && !modifiers.shift;
+                        } else if logo && std::mem::take(&mut data.super_pending) {
+                            data.apply_status_action(Action::Launch(Tool::Apps), &open_tool);
+                        }
                         if state == KeyState::Released && data.switching_windows && !modifiers.alt {
                             data.choose_overview(data.overview.selected);
                         }
@@ -468,7 +490,14 @@ impl State {
                                 && !modifiers.ctrl
                                 && !modifiers.alt
                                 && symbol == keysyms::KEY_Tab;
-                            let handled = if modifiers.ctrl
+                            let handled = if modifiers.logo
+                                && !modifiers.ctrl
+                                && !modifiers.alt
+                                && symbol == keysyms::KEY_d
+                            {
+                                data.show_desktop();
+                                true
+                            } else if modifiers.ctrl
                                 && modifiers.shift
                                 && !modifiers.alt
                                 && !modifiers.logo
@@ -675,6 +704,19 @@ impl State {
             }
             InputEvent::PointerButton { event } => {
                 let location = pointer.current_location();
+                if event.state() == ButtonState::Pressed && !pointer.is_grabbed() {
+                    self.super_pending = false;
+                    if (self.status_at(location) || self.window_under(location).is_none())
+                        && !matches!(
+                            self.dock_hits
+                                .as_ref()
+                                .and_then(|dock| dock.action_at(location)),
+                            Some(DockAction::Start)
+                        )
+                    {
+                        self.dismiss_start();
+                    }
+                }
                 if event.button_code() == BUTTON_RIGHT {
                     if event.state() == ButtonState::Released && self.dock_right_pressed {
                         self.dock_right_pressed = false;
@@ -828,6 +870,7 @@ impl State {
                         && !pointer.is_grabbed()
                         && let Some(action) = action
                     {
+                        self.status_panel = Panel::Closed;
                         self.dock_pressed = Some(action.clone());
                         self.redraw = true;
                         return;
@@ -841,10 +884,12 @@ impl State {
                             Some(DockAction::Launch(Target::Desktop(to))),
                         ) = (&pressed, action)
                             && from != to
+                            && self.dock_pins.iter().any(|pin| pin.id == *from)
+                            && self.dock_pins.iter().any(|pin| pin.id == *to)
                         {
                             if let Err(error) = crate::preferences::reorder_dock_pin(from, to) {
-                                eprintln!("Could not reorder dock pin: {error}");
-                                self.show_notice("Dock".into(), "Could not save dock order.");
+                                eprintln!("Could not reorder taskbar pin: {error}");
+                                self.show_notice("Taskbar".into(), "Could not save taskbar order.");
                             } else {
                                 self.dock_pins = crate::preferences::dock_pins();
                             }
@@ -856,7 +901,7 @@ impl State {
                                 DockAction::Launch(Target::Desktop(id)) => {
                                     self.start_pinned(id, open_app)
                                 }
-                                DockAction::Add => {
+                                DockAction::Start => {
                                     self.apply_status_action(Action::Launch(Tool::Apps), &open_tool)
                                 }
                             }
@@ -866,6 +911,9 @@ impl State {
                     }
                 }
                 if self.overview.open {
+                    return;
+                }
+                if event.state() == ButtonState::Pressed && self.status_at(location) {
                     return;
                 }
                 if event.state() == ButtonState::Pressed && !pointer.is_grabbed() {
@@ -1258,6 +1306,7 @@ impl State {
                 }
             }
             Action::Overview => self.toggle_overview(),
+            Action::ShowDesktop => self.show_desktop(),
             Action::Power => self.status_panel = Panel::Power,
             Action::Lock => {
                 let error = if super::lock::local_password_missing() {
@@ -1299,6 +1348,11 @@ impl State {
             Action::Launch(tool) => {
                 if self.overview.open {
                     self.toggle_overview();
+                }
+                if matches!(tool, Tool::Apps) && self.dismiss_start() {
+                    self.status_panel = Panel::Closed;
+                    self.redraw = true;
+                    return;
                 }
                 match open(tool) {
                     Ok(()) => self.status_panel = Panel::Closed,
