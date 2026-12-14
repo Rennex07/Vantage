@@ -44,6 +44,24 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 11] = [
         "brightness backlight dimming resolution refresh rate screen monitor scaling desktop scale size text",
     ),
     (
+        "desktop-controls",
+        "Desktop Controls",
+        "view-grid-symbolic",
+        "control center tiles order overview hot corner gestures touchpad mouse pointer sensitivity speed swipe pinch dock taskbar position size restore defaults reset undo",
+    ),
+    (
+        "lock",
+        "Lock Screen",
+        "system-lock-screen-symbolic",
+        "aod always-on display clock wake oled burn-in pixel shift ambient",
+    ),
+    (
+        "accessibility",
+        "Accessibility",
+        "preferences-desktop-accessibility-symbolic",
+        "motion animation transparency text size larger",
+    ),
+    (
         "sound",
         "Sound",
         "audio-volume-high-symbolic",
@@ -62,28 +80,10 @@ pub(super) const PAGES: [(&str, &str, &str, &str); 11] = [
         "devices pair wireless headphones mouse keyboard",
     ),
     (
-        "desktop-controls",
-        "Desktop Controls",
-        "view-grid-symbolic",
-        "control center tiles order overview hot corner gestures touchpad mouse pointer sensitivity speed swipe pinch dock taskbar position size restore defaults reset undo",
-    ),
-    (
-        "lock",
-        "Lock Screen",
-        "system-lock-screen-symbolic",
-        "aod always-on display clock wake oled burn-in pixel shift ambient",
-    ),
-    (
         "power",
         "Power",
         "battery-symbolic",
         "battery charge saver profile idle automatic lock",
-    ),
-    (
-        "accessibility",
-        "Accessibility",
-        "preferences-desktop-accessibility-symbolic",
-        "motion animation transparency text size larger",
     ),
     (
         "date-time",
@@ -108,6 +108,16 @@ fn page_title(id: &str) -> &'static str {
         .iter()
         .find(|page| page.0 == id)
         .map_or("Settings", |page| page.1)
+}
+
+// Navigation sections are labels, not selectable pages or search results.
+fn navigation_section(id: &str) -> Option<&'static str> {
+    match id {
+        "appearance" => Some("Personalize"),
+        "sound" => Some("Devices"),
+        "power" => Some("System"),
+        _ => None,
+    }
 }
 
 /// Raises the existing Settings window, switching to `page` when given, or opens one.
@@ -279,6 +289,14 @@ fn show(app: &gtk::Application, initial_page: &str) {
     for (id, title, icon, terms) in PAGES {
         let row = gtk::ListBoxRow::new();
         row.set_widget_name(id);
+        if let Some(section) = navigation_section(id) {
+            let heading = label(section);
+            heading.add_css_class("settings-group-title");
+            heading.set_margin_top(12);
+            heading.set_margin_bottom(6);
+            heading.set_margin_start(12);
+            row.set_header(Some(&heading));
+        }
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         item.append(&gtk::Image::from_icon_name(icon));
         item.append(&label(title));
@@ -468,6 +486,43 @@ fn show(app: &gtk::Application, initial_page: &str) {
 
 fn initial_page_id(id: &str) -> &'static str {
     page_id(id).unwrap_or(PAGES[0].0)
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn grouped_pages_are_unique_and_deep_links_remain_valid() {
+        let ids: Vec<_> = PAGES.iter().map(|page| page.0).collect();
+        assert_eq!(ids.len(), 11);
+        for (index, id) in ids.iter().enumerate() {
+            assert_eq!(page_id(id), Some(*id));
+            assert!(!ids[..index].contains(id));
+        }
+        assert_eq!(
+            ids,
+            [
+                "appearance",
+                "display",
+                "desktop-controls",
+                "lock",
+                "accessibility",
+                "sound",
+                "network",
+                "bluetooth",
+                "power",
+                "date-time",
+                "about",
+            ]
+        );
+        assert_eq!(
+            ids.iter()
+                .filter_map(|id| navigation_section(id))
+                .collect::<Vec<_>>(),
+            ["Personalize", "Devices", "System"]
+        );
+    }
 }
 
 fn default_size() -> (i32, i32) {
