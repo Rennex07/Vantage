@@ -515,6 +515,8 @@ pub struct View {
     pub brightness: u8,
     pub slider_preview: Option<(SliderKind, u8)>,
     pub slider_pending: [Option<u8>; 2],
+    // The panel texture is drawn at twice the logical resolution.
+    pub slider_pixels: [Option<u16>; 2],
     pub tray_request: Option<u64>,
     pub tray_path: Vec<i32>,
     pub tray_page: usize,
@@ -1251,7 +1253,8 @@ fn slider_row(
     theme::ink(context, colors.muted, 0.28);
     context.fill()?;
     if let Some(value) = value {
-        let fill = SLIDER_WIDTH * f64::from(value.saturating_sub(min)) / f64::from(100 - min);
+        let fill = view.slider_pixels[kind.index()]
+            .map_or_else(|| slider_fill(value, min), |pixels| f64::from(pixels) / 2.0);
         if fill > 0.0 {
             theme::rounded(context, (SLIDER_X, track, fill, 6.0), 3.0);
             theme::ink(context, colors.accent, if muted { 0.45 } else { 1.0 });
@@ -1579,6 +1582,59 @@ pub fn tray_entries<'a>(
             .filter(|entry| entry.visible)
             .collect(),
     ))
+}
+
+fn slider_fill(value: u8, min: u8) -> f64 {
+    SLIDER_WIDTH * f64::from(value.min(100).saturating_sub(min)) / f64::from(100 - min)
+}
+
+#[derive(Default)]
+pub struct SliderMotion {
+    tracks: [Option<super::timeline::Animation>; 2],
+}
+
+impl SliderMotion {
+    pub fn is_animating(&self) -> bool {
+        self.tracks
+            .iter()
+            .flatten()
+            .any(super::timeline::Animation::is_animating)
+    }
+
+    pub fn update(&mut self, view: &mut View, now: Instant, reduced: bool) {
+        view.slider_pixels = [None; 2];
+        for kind in [SliderKind::Brightness, SliderKind::Volume] {
+            let index = kind.index();
+            let (_, value, min, failed) = slider_value_for(view, kind);
+            let Some(value) = value.filter(|_| view.panel.has_sliders()) else {
+                self.tracks[index] = None;
+                continue;
+            };
+            // Keep the percentage and hardware commands immediate. Only interpolate
+            // the drawn track, and never let it trail a pointer drag.
+            let direct = reduced
+                || failed
+                || view.controls.battery_saver == Some(true)
+                || self.tracks[index].is_none()
+                || view
+                    .slider_preview
+                    .is_some_and(|(dragged, _)| dragged == kind);
+            let duration = if direct {
+                Duration::ZERO
+            } else {
+                vantage::ui_motion::SLIDER
+            };
+            let track = self.tracks[index].get_or_insert_with(Default::default);
+            track.retarget(
+                slider_fill(value, min),
+                now,
+                duration,
+                super::timeline::Ease::Out,
+            );
+            track.finish_frame(now);
+            view.slider_pixels[index] = Some((track.value(now) * 2.0).round() as u16);
+        }
+    }
 }
 
 fn slider_value_for(view: &View, kind: SliderKind) -> (&'static str, Option<u8>, u8, bool) {
@@ -2110,10 +2166,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn quick_panel_changes_only_invalidate_the_bar_when_visible_state_changes() {
-        let size = bounds(1920, 1.0).size;
-        let mut view = View {
+    fn panel_view() -> View {
+        View {
             desktop_controls: DesktopControls::default(),
             theme: Default::default(),
             status: Status {
@@ -2131,6 +2185,7 @@ mod tests {
             brightness: 80,
             slider_preview: None,
             slider_pending: [None; 2],
+            slider_pixels: [None; 2],
             tray_request: None,
             tray_path: Vec::new(),
             tray_page: 0,
@@ -2147,7 +2202,69 @@ mod tests {
             error: None,
             solid: false,
             full: true,
-        };
+        }
+    }
+
+    #[test]
+    fn slider_reversals_keep_the_visible_position_and_stop_at_rest() {
+        let mut view = panel_view();
+        let mut motion = SliderMotion::default();
+        let start = Instant::now();
+        let duration = vantage::ui_motion::SLIDER;
+        motion.update(&mut view, start, false);
+        let initial = view.slider_pixels[0].unwrap();
+        assert!(!motion.is_animating());
+        view.slider_pending[0] = Some(100);
+        motion.update(&mut view, start, false);
+        let mid = start + duration / 2;
+        motion.update(&mut view, mid, false);
+        let fill = view.slider_pixels[0].unwrap();
+        assert!(fill > initial && f64::from(fill) < SLIDER_WIDTH * 2.0);
+        view.slider_pending[0] = Some(35);
+        motion.update(&mut view, mid, false);
+        assert_eq!(view.slider_pixels[0], Some(fill));
+        motion.update(&mut view, mid + duration, false);
+        assert_eq!(view.slider_pixels[0], Some(0));
+        assert!(!motion.is_animating());
+    }
+
+    #[test]
+    fn sliders_snap_on_drag_saver_reduced_motion_and_reopen() {
+        let mut view = panel_view();
+        let mut motion = SliderMotion::default();
+        let now = Instant::now();
+        view.controls.volume = Some(0);
+        motion.update(&mut view, now, false);
+        view.controls.volume = Some(100);
+        motion.update(&mut view, now, false);
+        assert!(motion.is_animating());
+        view.slider_preview = Some((SliderKind::Volume, 50));
+        motion.update(&mut view, now, false);
+        assert_eq!(view.slider_pixels[1], Some(SLIDER_WIDTH as u16));
+        assert!(!motion.is_animating());
+        view.slider_preview = None;
+        view.controls.battery_saver = Some(true);
+        motion.update(&mut view, now, false);
+        assert_eq!(view.slider_pixels[1], Some((SLIDER_WIDTH * 2.0) as u16));
+        view.controls.battery_saver = Some(false);
+        view.controls.volume = Some(0);
+        motion.update(&mut view, now, true);
+        assert_eq!(view.slider_pixels[1], Some(0));
+        view.controls.volume = Some(50);
+        motion.update(&mut view, now, false);
+        view.panel = Panel::Closed;
+        motion.update(&mut view, now, false);
+        assert!(!motion.is_animating());
+        view.panel = Panel::Settings;
+        motion.update(&mut view, now, false);
+        assert_eq!(view.slider_pixels[1], Some(SLIDER_WIDTH as u16));
+        assert!(!motion.is_animating());
+    }
+
+    #[test]
+    fn quick_panel_changes_only_invalidate_the_bar_when_visible_state_changes() {
+        let size = bounds(1920, 1.0).size;
+        let mut view = panel_view();
         let original = BarView::new(size, &view);
         view.panel = Panel::Controls;
         view.slider_preview = Some((SliderKind::Volume, 35));

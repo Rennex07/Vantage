@@ -135,6 +135,7 @@ struct PanelMotion {
     visible: Panel,
     motion: Animation,
     switch: Animation,
+    sliders: status::SliderMotion,
 }
 
 type AlertAppearance = (
@@ -407,6 +408,7 @@ impl Scene {
                 || state.overview_animating()
                 || self.panel_motion.motion.is_animating()
                 || self.panel_motion.switch.is_animating()
+                || self.panel_motion.sliders.is_animating()
                 || self.fullscreen_motion.is_animating()
                 || self.wallpaper.animating(now)
                 || state.unlock_amount(now) > 0.0
@@ -973,6 +975,7 @@ impl Scene {
             controls: state.control_snapshot.clone(),
             brightness: state.display_brightness,
             slider_preview: state.status_slider,
+            slider_pixels: [None; 2],
             slider_pending: state
                 .pending_sliders
                 .map(|pending| pending.map(|(value, _)| value)),
@@ -991,6 +994,9 @@ impl Scene {
             quiet: state.notifications.borrow().quiet(),
             error: state.status_error,
         };
+        self.panel_motion
+            .sliders
+            .update(&mut status_view, now, state.appearance.reduce_motion);
         let theme = state.appearance.theme;
         let appearance_amount = self.wallpaper.transition_amount(now);
         if self.label_theme != theme {
