@@ -134,6 +134,7 @@ struct Notebook {
     save_timer: RefCell<Option<glib::SourceId>>,
     list: gtk::ListBox,
     editor: gtk::TextView,
+    empty_editor: gtk::Label,
     status: gtk::Label,
     export: gtk::Button,
     delete: gtk::Button,
@@ -177,6 +178,7 @@ impl Notebook {
         self.editor.buffer().set_text(&text);
         self.loading.set(false);
         self.editor.set_editable(true);
+        self.empty_editor.set_visible(false);
         self.export.set_sensitive(true);
         self.delete.set_sensitive(true);
         self.message("", false);
@@ -200,6 +202,7 @@ impl Notebook {
         self.editor.buffer().set_text("");
         self.loading.set(false);
         self.editor.set_editable(false);
+        self.empty_editor.set_visible(true);
         self.export.set_sensitive(false);
         self.delete.set_sensitive(false);
         self.notes.borrow_mut().remove(index);
@@ -341,6 +344,19 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
         .hexpand(true)
         .child(&editor)
         .build();
+    let empty_editor = gtk::Label::builder()
+        .label("Select a note on the left, or create a new note.")
+        .wrap(true)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .margin_start(22)
+        .margin_end(22)
+        .css_classes(["dim-label"])
+        .build();
+    empty_editor.set_can_target(false);
+    let editor_overlay = gtk::Overlay::new();
+    editor_overlay.set_child(Some(&paper));
+    editor_overlay.add_overlay(&empty_editor);
     let status = gtk::Label::builder()
         .xalign(0.0)
         .wrap(true)
@@ -350,7 +366,7 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
         .visible(false)
         .build();
     let writing = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    writing.append(&paper);
+    writing.append(&editor_overlay);
     writing.append(&status);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     body.append(&navigation);
@@ -401,6 +417,7 @@ fn show(app: &gtk::Application) -> gtk::ApplicationWindow {
         save_timer: RefCell::new(None),
         list,
         editor,
+        empty_editor,
         status,
         export,
         delete,
