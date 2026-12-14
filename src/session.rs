@@ -296,6 +296,7 @@ pub struct Scene {
     dock: Dock,
     status: StatusBar,
     panel_motion: PanelMotion,
+    overlay: crate::shell::overlay::Cache,
     fullscreen_motion: Animation,
     lockscreen: LockScreen,
     started: Instant,
@@ -348,6 +349,7 @@ impl Scene {
             dock: Dock::new(renderer)?,
             status: StatusBar::default(),
             panel_motion: PanelMotion::default(),
+            overlay: Default::default(),
             fullscreen_motion: Animation::default(),
             lockscreen: LockScreen::default(),
             started: Instant::now(),
@@ -408,6 +410,17 @@ impl Scene {
                 || state.overview_animating()
                 || self.panel_motion.motion.is_animating()
                 || self.panel_motion.switch.is_animating()
+                || state.overlay.animating()
+                || (self.notification_banner.is_some()
+                    && !state.reduced_feedback()
+                    && state
+                        .notifications
+                        .borrow()
+                        .banner_times()
+                        .is_some_and(|(start, end)| {
+                            now < start + Duration::from_millis(150)
+                                || now >= end - Duration::from_millis(180)
+                        }))
                 || self.panel_motion.sliders.is_animating()
                 || self.fullscreen_motion.is_animating()
                 || self.wallpaper.animating(now)
@@ -1199,7 +1212,7 @@ impl Scene {
                 }
                 self.notification_banner
                     .as_ref()
-                    .map(|(_, _, texture)| texture.clone())
+                    .map(|(_, _, texture)| (texture.clone(), entry.id))
             } else {
                 self.notification_banner = None;
                 None
@@ -1210,6 +1223,14 @@ impl Scene {
         if fullscreen || unlocking > 0.0 || overview > 0.0 {
             state.dock_menu = None;
         }
+        let reduced = state.reduced_feedback();
+        let overlay = if let Some((event, pixels, alpha)) = state.overlay.sample(now, reduced)
+            && alpha > 0.
+        {
+            Some((self.overlay.texture(renderer, theme, event, pixels)?, alpha))
+        } else {
+            None
+        };
         let (overview_cards, selected) = state.overview_cards();
         if overview > 0.0 {
             let style = (
@@ -1493,7 +1514,20 @@ impl Scene {
                 (panel_amount * mix) as f32,
             )?;
         }
-        if let Some(banner) = banner {
+        if let Some((banner, id)) = banner {
+            let alpha = if !reduced
+                && let Some((start, end)) = state.notifications.borrow().banner_times()
+            {
+                let enter = Ease::Out.sample(progress(now, start, Duration::from_millis(150)));
+                let exit = Ease::Smooth.sample(progress(
+                    now,
+                    end - Duration::from_millis(180),
+                    Duration::from_millis(180),
+                ));
+                enter.min(1. - exit)
+            } else {
+                1.
+            };
             let (w, h) = notification_ui::BANNER_SIZE;
             let scale = (f64::from(taskbar.size.h) / status::BAR_HEIGHT)
                 .min(f64::from((size.w - 16).max(1)) / f64::from(w));
@@ -1507,8 +1541,12 @@ impl Scene {
                     .into(),
                 (width, height).into(),
             );
-            draw_texture(&mut frame, &banner, position, bounds)?;
-            state.notification_hits.banner = position.intersection(bounds);
+            let mut position = position;
+            position.loc.y += ((1. - alpha) * 8. * scale).round() as i32;
+            draw_texture_with_opacity(&mut frame, &banner, position, bounds, alpha as f32)?;
+            if alpha > 0. {
+                state.notification_hits.banner = Some((position, id));
+            }
         }
         let dock_hits = if chrome_opacity == 0.0 {
             None
@@ -1607,6 +1645,19 @@ impl Scene {
                     [r as f32 * alpha, g as f32 * alpha, b as f32 * alpha, alpha].into()
                 })?;
             }
+        }
+        if let Some((texture, alpha)) = overlay {
+            let (w, h) = crate::shell::overlay::SIZE;
+            let factor = scale.min(f64::from((size.w - 16).max(1)) / f64::from(w));
+            let width = (f64::from(w) * factor).round().max(1.) as i32;
+            let height = (f64::from(h) * factor).round().max(1.) as i32;
+            let bottom = if hidden { size.h } else { taskbar.loc.y };
+            let gap = ((12. + 8. * f64::from(alpha)) * factor).round() as i32;
+            let rect = Rectangle::new(
+                ((size.w - width) / 2, (bottom - height - gap).max(0)).into(),
+                (width, height).into(),
+            );
+            draw_texture_with_opacity(&mut frame, &texture, rect, bounds, alpha)?;
         }
         if state.display_brightness < 100 {
             let opacity = 1.0 - f32::from(state.display_brightness) / 100.0;

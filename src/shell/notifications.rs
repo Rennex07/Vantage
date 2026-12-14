@@ -49,7 +49,7 @@ fn row_buttons(y: f64, actions: usize) -> [Rect; 5] {
 
 #[derive(Default)]
 pub struct Hits {
-    pub banner: Option<Rectangle<i32, Physical>>,
+    pub banner: Option<(Rectangle<i32, Physical>, u32)>,
     pub rows: Vec<(u32, usize, bool)>,
     pub any_muted: bool,
     pub revision: u64,
@@ -60,7 +60,23 @@ pub struct Hits {
 impl Hits {
     pub fn banner_contains(&self, point: Point<f64, Logical>) -> bool {
         self.banner
-            .is_some_and(|rect| rect.to_f64().to_logical(1.0).contains(point))
+            .is_some_and(|(rect, _)| rect.to_f64().to_logical(1.0).contains(point))
+    }
+
+    pub fn banner_action(&self, point: Point<f64, Logical>) -> Option<Action> {
+        let (rect, id) = self.banner?;
+        if !self.banner_contains(point) {
+            return None;
+        }
+        let x =
+            (point.x - f64::from(rect.loc.x)) * f64::from(BANNER_SIZE.0) / f64::from(rect.size.w);
+        let y =
+            (point.y - f64::from(rect.loc.y)) * f64::from(BANNER_SIZE.1) / f64::from(rect.size.h);
+        Some(if x >= 302. && y < 40. {
+            Action::NotificationDismiss(id)
+        } else {
+            Action::Notifications
+        })
     }
 
     pub fn action_at(
@@ -150,16 +166,24 @@ pub fn panel(
             colors.text,
             if solid { 1.0 } else { 0.26 },
         )?;
-        status::panel_header(context, theme, "Alerts");
+        status::panel_header(context, theme, "Notifications");
         status::switch_button(
             context,
             theme,
-            "Control Center",
+            "Quick settings",
             focused == Some(Action::ControlsFromAlerts),
             hovered == Some(Action::ControlsFromAlerts),
         )?;
         let draw_button = |rect: Rect, label: &str, action| {
-            button(context, colors, rect, label)?;
+            let active = action == Action::NotificationQuiet && center.quiet();
+            button(
+                context,
+                colors,
+                rect,
+                label,
+                active,
+                hovered == Some(action),
+            )?;
             if focused == Some(action) {
                 status::focus_ring(context, rect, 9.0, colors.accent)?;
             }
@@ -189,7 +213,7 @@ pub fn panel(
         }
         for (row, entry) in center.visible(page).take(VISIBLE_ROWS).enumerate() {
             let y = FIRST_ROW + row as f64 * ROW_HEIGHT;
-            theme::rounded(context, (INSET, y, ROW_WIDTH, ROW_HEIGHT - 6.0), 14.0);
+            theme::rounded(context, (INSET, y, ROW_WIDTH, ROW_HEIGHT - 6.0), 9.0);
             theme::ink(context, colors.surface, if solid { 1.0 } else { 0.88 });
             context.fill()?;
             let hidden = center.preview_hidden(&entry.app);
@@ -278,12 +302,16 @@ pub fn banner(
             theme::frost_surface(
                 context,
                 (1.0, 1.0, 340.0, 86.0),
-                15.0,
+                12.0,
                 colors.base,
                 colors.text,
                 0.98,
             )?;
-            text(context, colors, &entry.app, (16.0, 22.0), 306.0, false)?;
+            text(context, colors, &entry.app, (16.0, 23.0), 280.0, false)?;
+            theme::font(context, 20., FontWeight::Normal);
+            theme::ink(context, colors.text, 1.);
+            context.move_to(314., 27.);
+            context.show_text("×")?;
             if hide_preview {
                 text(
                     context,
@@ -294,8 +322,8 @@ pub fn banner(
                     true,
                 )
             } else {
-                text(context, colors, &entry.summary, (16.0, 42.0), 306.0, true)?;
-                text(context, colors, &entry.body, (16.0, 61.0), 306.0, false)
+                text(context, colors, &entry.summary, (16.0, 46.0), 306.0, true)?;
+                text(context, colors, &entry.body, (16.0, 68.0), 306.0, false)
             }
         },
     )
@@ -306,9 +334,23 @@ fn button(
     colors: Palette,
     (x, y, w, h): (f64, f64, f64, f64),
     label: &str,
+    active: bool,
+    hovered: bool,
 ) -> Result<(), CairoError> {
     theme::rounded(context, (x, y, w, h), 7.0);
-    theme::ink(context, colors.selected, 1.0);
+    theme::ink(
+        context,
+        if active || hovered {
+            crate::palette::mix(
+                colors.selected,
+                colors.accent,
+                if active { 0.32 } else { 0.15 },
+            )
+        } else {
+            colors.selected
+        },
+        1.0,
+    );
     context.fill()?;
     theme::font(context, 13.0, FontWeight::Normal);
     let width = (w - 8.0).max(1.0);
@@ -377,6 +419,16 @@ mod size_tests {
             Some(Action::NotificationQuiet)
         );
         assert_eq!(hits.action_at(popup, point(270.0, 60.0)), None);
+        hits.banner = Some((Rectangle::new((100, 50).into(), (684, 176).into()), 42));
+        assert_eq!(
+            hits.banner_action(point(319., 20.)),
+            Some(Action::NotificationDismiss(42))
+        );
+        assert_eq!(
+            hits.banner_action(point(240., 20.)),
+            Some(Action::Notifications)
+        );
+        assert_eq!(hits.banner_action(point(342., 20.)), None);
         hits.rows.push((11, 1, true));
         assert_eq!(
             hits.action_at(popup, point(270.0, FIRST_ROW + 54.0)),

@@ -133,6 +133,8 @@ pub struct State {
     pub controls: Option<crate::system_controls::Controls>,
     pub control_snapshot: crate::system_controls::Snapshot,
     pub display_brightness: u8,
+    pub overlay: crate::shell::overlay::Overlay,
+    held_control: Option<(u32, crate::system_controls::Action, Instant)>,
     pub appearance: Appearance,
 }
 
@@ -274,6 +276,8 @@ impl State {
             controls: None,
             control_snapshot: Default::default(),
             display_brightness: crate::preferences::brightness(),
+            overlay: Default::default(),
+            held_control: None,
             appearance: crate::console::desktop_appearance(),
             display: display.clone(),
             data_device: DataDeviceState::new::<Self>(display),
@@ -416,8 +420,8 @@ impl State {
     }
 
     fn status_action_at(&self, point: Point<f64, Logical>) -> Option<Action> {
-        if self.notification_hits.banner_contains(point) {
-            return Some(Action::Notifications);
+        if let Some(action) = self.notification_hits.banner_action(point) {
+            return Some(action);
         }
         self.status_hits.and_then(|hits| {
             if self.status_panel == Panel::Notifications
@@ -463,6 +467,11 @@ impl State {
                 }
                 Action::Notifications | Action::NotificationQuiet
                     if !self.notifications_available =>
+                {
+                    None
+                }
+                Action::System(crate::system_controls::Action::Mute)
+                    if self.control_snapshot.volume.is_none() =>
                 {
                     None
                 }

@@ -47,7 +47,7 @@ pub struct Center {
     unread: bool,
     muted_apps: HashSet<String>,
     hidden_previews: HashSet<String>,
-    banner: Option<(u32, Instant)>,
+    banner: Option<(u32, Instant, Instant)>,
     events: Vec<Event>,
 }
 
@@ -111,13 +111,17 @@ impl Center {
                 .entries
                 .iter()
                 .any(|entry| entry.id == id && self.app_muted(&entry.app))
-            && (replacement.is_none() || self.banner.is_some_and(|(shown, _)| shown == id))
+            && (replacement.is_none() || self.banner.is_some_and(|(shown, ..)| shown == id))
         {
             let visible_for = timeout
                 .unwrap_or(Duration::from_secs(5))
                 .min(Duration::from_secs(8));
-            self.banner = Some((id, now + visible_for));
-        } else if self.banner.is_some_and(|(shown, _)| shown == id) {
+            let start = self
+                .banner
+                .filter(|(shown, ..)| *shown == id)
+                .map_or(now, |(_, start, _)| start);
+            self.banner = Some((id, start, now + visible_for));
+        } else if self.banner.is_some_and(|(shown, ..)| shown == id) {
             self.banner = None;
         }
         self.changed();
@@ -184,7 +188,7 @@ impl Center {
                 reason,
             });
         }
-        if self.banner.is_some_and(|(id, _)| id == entry.id) {
+        if self.banner.is_some_and(|(id, ..)| id == entry.id) {
             self.banner = None;
         }
         self.changed();
@@ -204,7 +208,7 @@ impl Center {
                 changed = true;
             }
         }
-        if self.banner.is_some_and(|(_, until)| now >= until) {
+        if self.banner.is_some_and(|(_, _, until)| now >= until) {
             self.banner = None;
             changed = true;
         }
@@ -239,7 +243,12 @@ impl Center {
         self.unread && !self.private && !self.entries.is_empty()
     }
 
+    pub fn banner_times(&self) -> Option<(Instant, Instant)> {
+        self.banner.map(|(_, start, end)| (start, end))
+    }
+
     pub fn mark_read(&mut self) {
+        self.banner = None;
         self.unread = false;
     }
 
@@ -329,7 +338,7 @@ impl Center {
     }
 
     pub fn banner(&self) -> Option<&Entry> {
-        let (id, _) = self.banner?;
+        let (id, ..) = self.banner?;
         (!self.private)
             .then(|| self.entries.iter().find(|entry| entry.id == id))
             .flatten()
@@ -377,6 +386,21 @@ mod tests {
             }],
             timeout_ms,
         }
+    }
+
+    #[test]
+    fn replacement_extends_banner_and_reading_keeps_history() {
+        let mut center = Center::default();
+        let now = Instant::now();
+        let id = center.notify("app", request(0, 1000), now);
+        center.notify("app", request(id, 1000), now + Duration::from_millis(500));
+        assert_eq!(
+            center.banner_times(),
+            Some((now, now + Duration::from_millis(1500)))
+        );
+        center.mark_read();
+        assert!(center.banner().is_none());
+        assert_eq!(center.visible(0).count(), 1);
     }
 
     #[test]

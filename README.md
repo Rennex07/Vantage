@@ -76,10 +76,11 @@ console and sign in as an administrator. Add this override in
 greeter-session=lightdm-gtk-greeter
 ```
 
-Open **Control Center** from the bottom-right controls or with **Super+C**.
-Drag the volume and brightness sliders, and use the tiles to open network,
+Open **Quick settings** from the bottom-right controls or press **Super+A** or **Super+C**.
+Click the speaker to mute or unmute. Drag the sliders for volume and brightness.
+Use the tiles to open network,
 Bluetooth, or sound details and to turn Do Not Disturb or Battery saver on and
-off. The round buttons at the bottom open more audio and media controls,
+off. The buttons at the bottom open more audio and media controls,
 Settings, and Power. Use **Tab** or the arrow keys to move between controls,
 **Left** and **Right** to adjust a focused slider, and **Enter** to choose. Use **Super+Space** to
 search installed apps and jump to Settings categories such as Sound or Display.
@@ -87,7 +88,7 @@ Use arrow keys to select a result, **Enter** to open it, and **Esc** to close se
 Open **Task Manager** from app search or with **Ctrl+Shift+Esc** to see live CPU
 and memory use, search or sort processes, and end processes owned by your account.
 Settings opens as a single window; opening it again from search, the taskbar, or
-Control Center brings that window forward on the requested page. Settings save
+Quick settings brings that window forward on the requested page. Settings save
 as soon as you change them.
 **Appearance** starts with six themes. Pick a card to preview the desktop,
 lock screen and always-on display. Choose **Apply** to use it or **Undo** to
@@ -121,11 +122,14 @@ In a native Vantage session, laptop media keys control speaker volume and mute,
 microphone mute, display brightness, keyboard backlight, and playback when Linux
 exposes the corresponding keys and devices. Use the laptop's Fn or Fn Lock mode
 to select the printed shortcut functions.
+Hold a volume or brightness key to adjust the level continuously. A small panel
+above the taskbar shows the level or mute state and fades after you stop.
+Without a hardware backlight, the brightness keys adjust desktop dimming.
 The native session uses the keyboard layout chosen during installation, from
 `/etc/default/keyboard`. Touchpads use tap-to-click, natural scrolling, and
 disable-while-typing when the device supports them.
 
-Open **Control Center → Power** to lock, log out, or shut down. **F9** and **Super+L**
+Open **Quick settings → Power** to lock, log out, or shut down. **F9** and **Super+L**
 also lock the session. Native startup requires a local password and the installed Vantage PAM configuration, and starts at the authenticated lock screen. After 30 seconds on startup (three seconds after a normal lock or ambient wake), the wallpaper dims. While the always-on display is active, press a key or
 left double-click to wake it to the lock screen. The wake key is
 consumed. Enter the password after the field appears. Vantage verifies the password with Debian PAM. Set a Debian
@@ -212,12 +216,13 @@ window (application-dependent). The menu lists up to eight matching windows
 when space permits. Use **Start** to pin and unpin apps. Minimize and
 restore use a reversible shrink/fade transition unless reduced motion,
 fullscreen, or another incompatible transition requires an immediate change.
-In the native session, open **Alerts** or press **Super+N** to review
-notifications grouped by app label. A dot beside Alerts marks unread messages.
+In the native session, click the bell or press **Super+N** to review
+notifications grouped by app label. A dot beside the bell marks unread messages.
+Click a banner to open Notifications or its **×** to dismiss the message.
 Use **Tab** to move through panel controls. On touchpads that provide
 three-finger swipes, hover over the panel and swipe horizontally to change views.
 Use **Mute** to suppress banners and **Hide text** to hide notification text
-for that app during this session. Do Not Disturb hides banners, and Alerts
+for that app during this session. Do Not Disturb hides banners, and notification history
 stays private while locked. App labels are supplied by notification clients.
 
 Open **Notes** from search to create, find, and export offline notes. Notes

@@ -191,18 +191,28 @@ pub enum KeyboardBacklight {
     Cycle,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feedback {
+    Volume(Option<u8>, bool),
+    Microphone(Option<bool>),
+    Brightness(Option<u8>),
+    Keyboard(Option<u8>),
+}
+
+type FeedbackSender = smithay::reexports::calloop::channel::Sender<Feedback>;
+
 pub struct Controls {
     sender: SyncSender<Action>,
     snapshot: Arc<Mutex<Snapshot>>,
 }
 
 impl Controls {
-    pub fn start() -> Self {
+    pub fn start(feedback: FeedbackSender) -> Self {
         let (sender, receiver) = mpsc::sync_channel(16);
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let shared = snapshot.clone();
         thread::spawn(move || {
-            if let Err(error) = run(receiver, shared) {
+            if let Err(error) = run(receiver, shared, feedback) {
                 eprintln!("System controls unavailable: {error}");
             }
         });
@@ -796,11 +806,9 @@ fn keyboard_brightness_target(current: u32, max: u32, action: KeyboardBacklight)
     }
 }
 
-fn adjust_keyboard_backlight(action: KeyboardBacklight) {
-    let Ok(entries) = std::fs::read_dir("/sys/class/leds") else {
-        return;
-    };
-    if let Some(device) = entries
+fn adjust_keyboard_backlight(action: KeyboardBacklight) -> Option<u8> {
+    let device = std::fs::read_dir("/sys/class/leds")
+        .ok()?
         .flatten()
         .filter(|entry| {
             entry
@@ -809,13 +817,12 @@ fn adjust_keyboard_backlight(action: KeyboardBacklight) {
                 .ends_with(":kbd_backlight")
         })
         .filter_map(|entry| Backlight::read(&entry))
-        .min_by(|a, b| a.name.cmp(&b.name))
-    {
-        let target = keyboard_brightness_target(device.current, device.max, action);
-        if target != device.current {
-            let _ = set_brightness("leds", &device.name, target);
-        }
+        .min_by(|a, b| a.name.cmp(&b.name))?;
+    let target = keyboard_brightness_target(device.current, device.max, action);
+    if target != device.current && !set_brightness("leds", &device.name, target) {
+        return None;
     }
+    Some((u64::from(target) * 100 / u64::from(device.max)) as u8)
 }
 
 fn set_brightness(subsystem: &str, name: &str, value: u32) -> bool {
@@ -869,6 +876,14 @@ fn power_saver() -> Option<bool> {
         _ => None,
     }
 }
+fn mute_state(command: &str, device: &str) -> Option<bool> {
+    audio(&[command, device]).and_then(|s| match s.trim() {
+        "Mute: yes" => Some(true),
+        "Mute: no" => Some(false),
+        _ => None,
+    })
+}
+
 fn volume_percent(text: &str) -> Option<u8> {
     let values: Vec<u32> = text
         .split_whitespace()
@@ -894,6 +909,7 @@ fn audio_output() -> Option<String> {
 fn run(
     receiver: Receiver<Action>,
     shared: Arc<Mutex<Snapshot>>,
+    feedback: FeedbackSender,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let context = glib::MainContext::new();
     context.with_thread_default(|| -> Result<(), Box<dyn std::error::Error>> {
@@ -1042,6 +1058,7 @@ fn run(
                 Ok(action) => {
                     match action {
                         Action::Volume(delta) => {
+                            snapshot.volume_error = true;
                             if let Some(level) = audio(&["get-sink-volume", "@DEFAULT_SINK@"])
                                 .as_deref()
                                 .and_then(volume_percent)
@@ -1064,10 +1081,13 @@ fn run(
                             .is_none();
                         }
                         Action::Mute => {
-                            let _ = audio(&["set-sink-mute", "@DEFAULT_SINK@", "toggle"]);
+                            snapshot.volume_error =
+                                audio(&["set-sink-mute", "@DEFAULT_SINK@", "toggle"]).is_none();
                         }
                         Action::MicMute => {
-                            let _ = audio(&["set-source-mute", "@DEFAULT_SOURCE@", "toggle"]);
+                            let muted = audio(&["set-source-mute", "@DEFAULT_SOURCE@", "toggle"])
+                                .and_then(|_| mute_state("get-source-mute", "@DEFAULT_SOURCE@"));
+                            let _ = feedback.send(Feedback::Microphone(muted));
                         }
                         Action::Previous
                         | Action::PlayPause
@@ -1097,7 +1117,10 @@ fn run(
                                 control_command("powerprofilesctl", &["set", profile]).is_none()
                             });
                         }
-                        Action::KeyboardBacklight(action) => adjust_keyboard_backlight(action),
+                        Action::KeyboardBacklight(action) => {
+                            let _ = feedback
+                                .send(Feedback::Keyboard(adjust_keyboard_backlight(action)));
+                        }
                         Action::TrayMenu(action) => {
                             tray_menu_action(
                                 &bus,
@@ -1109,8 +1132,40 @@ fn run(
                             publish_menu = true;
                         }
                     }
-                    if !matches!(action, Action::TrayMenu(_)) {
-                        refresh = Instant::now();
+                    // Publish level changes before the slower network, player and tray scan.
+                    match action {
+                        Action::Volume(_) | Action::Mute | Action::SetVolume(_) => {
+                            snapshot.volume = audio(&["get-sink-volume", "@DEFAULT_SINK@"])
+                                .as_deref()
+                                .and_then(volume_percent);
+                            snapshot.muted = mute_state("get-sink-mute", "@DEFAULT_SINK@");
+                            if !matches!(action, Action::SetVolume(_)) {
+                                let level = if snapshot.volume_error || snapshot.muted.is_none() {
+                                    None
+                                } else {
+                                    snapshot.volume
+                                };
+                                let _ = feedback
+                                    .send(Feedback::Volume(level, snapshot.muted == Some(true)));
+                            }
+                        }
+                        Action::Backlight(_) | Action::SetBacklight(_) => {
+                            snapshot.backlight = backlight_level();
+                            if matches!(action, Action::Backlight(_)) {
+                                let _ = feedback.send(Feedback::Brightness(
+                                    if snapshot.backlight_error {
+                                        None
+                                    } else {
+                                        snapshot.backlight
+                                    },
+                                ));
+                            }
+                        }
+                        Action::MicMute | Action::KeyboardBacklight(_) | Action::TrayMenu(_) => {}
+                        _ => refresh = Instant::now(),
+                    }
+                    if !publish_menu && let Ok(mut latest) = shared.lock() {
+                        *latest = snapshot.clone();
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1215,12 +1270,7 @@ fn run(
                 snapshot.volume = audio(&["get-sink-volume", "@DEFAULT_SINK@"])
                     .as_deref()
                     .and_then(volume_percent);
-                snapshot.muted =
-                    audio(&["get-sink-mute", "@DEFAULT_SINK@"]).and_then(|s| match s.trim() {
-                        "Mute: yes" => Some(true),
-                        "Mute: no" => Some(false),
-                        _ => None,
-                    });
+                snapshot.muted = mute_state("get-sink-mute", "@DEFAULT_SINK@");
                 snapshot.output = snapshot.volume.and_then(|_| audio_output());
                 snapshot.wifi_enabled =
                     control_command("nmcli", &["radio", "wifi"]).and_then(|value| {

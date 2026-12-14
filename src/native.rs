@@ -188,7 +188,13 @@ pub fn run() -> Result<()> {
     if !authenticated {
         state.start_boot_locker()?;
     }
-    state.controls = Some(crate::system_controls::Controls::start());
+    let (feedback, events) = smithay::reexports::calloop::channel::channel();
+    handle.insert_source(events, |event, _, native| {
+        if let smithay::reexports::calloop::channel::Event::Msg(event) = event {
+            native.state.control_feedback(event);
+        }
+    })?;
+    state.controls = Some(crate::system_controls::Controls::start(feedback));
     match crate::notification_bus::Service::start(state.notifications.clone()) {
         Ok(service) => {
             state.notifications_available = true;
@@ -198,7 +204,16 @@ pub fn run() -> Result<()> {
                 let now = Instant::now();
                 let private = state.notifications_private(now);
                 let privacy_changed = state.notifications.borrow_mut().set_private(private);
-                if (service.dispatch(&state.notifications, now) || privacy_changed) && !private {
+                let changed = service.dispatch(&state.notifications, now);
+                let fading = !state.reduced_feedback()
+                    && state
+                        .notifications
+                        .borrow()
+                        .banner_times()
+                        .is_some_and(|(_, end)| {
+                            end.saturating_duration_since(now) <= Duration::from_millis(180)
+                        });
+                if (changed || privacy_changed || fading) && !private {
                     state.redraw = true;
                 }
                 TimeoutAction::ToDuration(interval)
@@ -391,6 +406,7 @@ pub fn run() -> Result<()> {
             }
             native.vt_deadline = None;
         }
+        native.state.tick_controls(Instant::now());
         let animating = native.kms.scene.is_animating(&native.state);
         let wallpaper_due = native
             .kms
@@ -459,6 +475,15 @@ pub fn run() -> Result<()> {
         } else {
             wait
         };
+        let wait = wait
+            .into_iter()
+            .chain(
+                native
+                    .state
+                    .control_deadline()
+                    .map(|due| due.saturating_duration_since(Instant::now())),
+            )
+            .min();
         event_loop.dispatch(wait, &mut native)?;
     }
     Ok(())

@@ -1,4 +1,7 @@
-use std::{io, time::Instant};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::input::{
@@ -243,6 +246,8 @@ impl State {
                 );
             }
             self.intercepted_keys.clear();
+            self.held_control = None;
+            self.overlay = Default::default();
             self.super_pending = false;
             self.cancel_lock_pointer_wake();
         }
@@ -462,6 +467,13 @@ impl State {
                         if state == KeyState::Released && data.switching_windows && !modifiers.alt {
                             data.choose_overview(data.overview.selected);
                         }
+                        if state == KeyState::Released
+                            && data
+                                .held_control
+                                .is_some_and(|(key, _, _)| key == code.raw())
+                        {
+                            data.held_control = None;
+                        }
                         if state == KeyState::Released && data.intercepted_keys.remove(&code.raw())
                         {
                             return FilterResult::Intercept(None);
@@ -471,9 +483,8 @@ impl State {
                             if data.native_session
                                 && let Some(action) = laptop_hotkey(symbol)
                             {
-                                let new_press = data.intercepted_keys.insert(code.raw());
-                                if new_press
-                                    || matches!(
+                                if data.intercepted_keys.insert(code.raw()) {
+                                    data.held_control = matches!(
                                         action,
                                         SystemAction::Volume(_)
                                             | SystemAction::Backlight(_)
@@ -481,8 +492,14 @@ impl State {
                                                 KeyboardBacklight::Down | KeyboardBacklight::Up
                                             )
                                     )
-                                {
-                                    data.apply_status_action(Action::System(action), &open_tool);
+                                    .then(|| {
+                                        (
+                                            code.raw(),
+                                            action,
+                                            Instant::now() + Duration::from_millis(360),
+                                        )
+                                    });
+                                    data.hardware_control(action);
                                 }
                                 return FilterResult::Intercept(None);
                             }
@@ -550,7 +567,7 @@ impl State {
                             } else if modifiers.logo
                                 && !modifiers.ctrl
                                 && !modifiers.alt
-                                && symbol == keysyms::KEY_c
+                                && matches!(symbol, keysyms::KEY_c | keysyms::KEY_a)
                             {
                                 data.apply_status_action(Action::Toggle, &open_tool);
                                 data.focus_status();
@@ -1063,6 +1080,77 @@ impl State {
         }
     }
 
+    pub fn reduced_feedback(&self) -> bool {
+        self.appearance.reduce_motion || self.control_snapshot.battery_saver == Some(true)
+    }
+
+    pub fn control_feedback(&mut self, event: crate::system_controls::Feedback) {
+        use crate::system_controls::Feedback;
+        let now = Instant::now();
+        if !self.host_focused || self.notifications_private(now) {
+            return;
+        }
+        let previous = match event {
+            Feedback::Volume(_, _) => self.control_snapshot.volume,
+            Feedback::Brightness(_) => self.control_snapshot.backlight,
+            _ => None,
+        };
+        self.overlay
+            .show(event, previous, now, self.reduced_feedback());
+        self.redraw = true;
+    }
+
+    fn hardware_control(&mut self, action: SystemAction) {
+        if let SystemAction::Backlight(delta) = action
+            && self.control_snapshot.backlight.is_none()
+        {
+            let old = self.display_brightness;
+            let target = old.saturating_add_signed(delta).clamp(35, 100);
+            if target != old {
+                self.apply_slider(SliderKind::Brightness, target);
+            }
+            let value = (self.display_brightness == target).then_some(target);
+            self.overlay.show(
+                crate::system_controls::Feedback::Brightness(value),
+                Some(old),
+                Instant::now(),
+                self.reduced_feedback(),
+            );
+            self.redraw = true;
+        } else if !self
+            .controls
+            .as_ref()
+            .is_some_and(|controls| controls.send(action))
+        {
+            self.held_control = None;
+            self.show_notice("System controls".into(), "Control unavailable or busy.");
+            self.redraw = true;
+        }
+    }
+
+    pub fn control_deadline(&self) -> Option<Instant> {
+        self.held_control
+            .map(|(_, _, due)| due)
+            .into_iter()
+            .chain(self.overlay.deadline())
+            .min()
+    }
+
+    pub fn tick_controls(&mut self, now: Instant) {
+        if !self.host_focused || self.lock_active() {
+            self.held_control = None;
+            self.overlay = Default::default();
+            return;
+        }
+        if let Some((key, action, due)) = self.held_control
+            && now >= due
+        {
+            self.held_control = Some((key, action, now + Duration::from_millis(95)));
+            self.hardware_control(action);
+        }
+        self.redraw |= self.overlay.expire(now, self.reduced_feedback());
+    }
+
     fn apply_slider(&mut self, kind: SliderKind, value: u8) {
         use crate::system_controls::Action as Sys;
         let command = match kind {
@@ -1113,6 +1201,12 @@ impl State {
                         || self.control_snapshot.volume.is_some())
                         && (action != Action::System(SystemAction::BatterySaver)
                             || self.control_snapshot.battery_saver.is_some())
+                })
+                .flat_map(|action| {
+                    std::iter::once(action).chain(
+                        (action == Action::Slider(SliderKind::Volume))
+                            .then_some(Action::System(SystemAction::Mute)),
+                    )
                 })
                 .chain(
                     self.notifications_available

@@ -21,18 +21,18 @@ pub const PANEL_WIDTH: i32 = 380;
 pub const CENTER_HEIGHT: i32 = 510;
 pub const SWITCH_DURATION: Duration = vantage::ui_motion::NAVIGATION;
 pub type Rect = (f64, f64, f64, f64);
-pub const PANEL_RADIUS: f32 = 24.0;
+pub const PANEL_RADIUS: f32 = 14.0;
 const INSET: f64 = 16.0;
 const INNER_WIDTH: f64 = PANEL_WIDTH as f64 - 2.0 * INSET;
 const HEADER_HEIGHT: f64 = 60.0;
 const GAP: f64 = 10.0;
-const CARD_RADIUS: f64 = 14.0;
+const CARD_RADIUS: f64 = 9.0;
 const SLIDER_HEIGHT: f64 = 64.0;
 const TILE_WIDTH: f64 = (INNER_WIDTH - GAP) / 2.0;
 const TILE_HEIGHT: f64 = 68.0;
 const FOOTER_BUTTON: f64 = 38.0;
 const FOOTER_Y: f64 = CENTER_HEIGHT as f64 - INSET - FOOTER_BUTTON;
-pub const SWITCH_RECT: Rect = (PANEL_WIDTH as f64 - INSET - 112.0, 14.0, 112.0, 32.0);
+pub const SWITCH_RECT: Rect = (PANEL_WIDTH as f64 - INSET - 128.0, 14.0, 128.0, 32.0);
 const FIRST_ROW: f64 = HEADER_HEIGHT;
 const ROW_HEIGHT: f64 = 50.0;
 const ROW_TARGET_HEIGHT: f64 = 44.0;
@@ -46,7 +46,7 @@ pub const POWER_ROWS: [(Action, &str, &str); 4] = [
     (Action::Lock, "Lock screen", "F9"),
     (Action::Logout, "Log out", "Return to sign-in"),
     (Action::Shutdown, "Shut down", "Power off"),
-    (Action::Cancel, "Back", "Control Center"),
+    (Action::Cancel, "Back", "Quick settings"),
 ];
 const CONTROLS_ROW: f64 = HEADER_HEIGHT + 2.0 * (SLIDER_HEIGHT + GAP);
 const MEDIA_ROW: f64 = CONTROLS_ROW + ROW_HEIGHT + 30.0;
@@ -175,7 +175,7 @@ fn slot(action: Action) -> Slot {
     }
 }
 
-/// Control Center targets in visual and keyboard order: slider cards, the tile
+/// Quick settings targets in visual and keyboard order: slider cards, the tile
 /// grid, then the round footer buttons.
 pub fn center_layout(layout: &DesktopControls, native: bool) -> Vec<(Action, Rect)> {
     let actions: Vec<_> = control_rows(layout, native).collect();
@@ -813,7 +813,15 @@ pub fn action_at(
             return center_layout(layout, native)
                 .into_iter()
                 .find(|&(_, rect)| contains(rect, x, y))
-                .map(|(action, _)| action);
+                .map(|(action, rect)| {
+                    if action == Action::Slider(SliderKind::Volume)
+                        && contains(mute_rect(rect.1), x, y)
+                    {
+                        Action::System(crate::system_controls::Action::Mute)
+                    } else {
+                        action
+                    }
+                });
         }
         if panel == Panel::Controls {
             return controls_layout()
@@ -1185,6 +1193,10 @@ fn card(
     Ok(())
 }
 
+fn mute_rect(y: f64) -> Rect {
+    (SLIDER_X - 7., y + 5., 32., 32.)
+}
+
 fn slider_row(
     context: &Context,
     view: &View,
@@ -1213,6 +1225,18 @@ fn slider_row(
         SliderKind::Volume => Icon::Volume,
         SliderKind::Brightness => Icon::Brightness,
     };
+    if kind == SliderKind::Volume && view.panel == Panel::Settings && value.is_some() {
+        let mute = Action::System(crate::system_controls::Action::Mute);
+        let rect = mute_rect(y);
+        if view.hovered == Some(mute) || muted {
+            theme::rounded(context, rect, 6.);
+            theme::ink(context, colors.selected, 1.);
+            context.fill()?;
+        }
+        if view.focused == Some(mute) {
+            focus_ring(context, rect, 6., colors.accent)?;
+        }
+    }
     draw_icon(context, icon, SLIDER_X + 9.0, y + 22.0, colors.text)?;
     theme::font(context, 14.0, FontWeight::Bold);
     theme::ink(context, colors.text, 1.0);
@@ -1284,9 +1308,11 @@ pub fn focus_ring(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Icon {
+pub(super) enum Icon {
     Volume,
     VolumeMuted,
+    Keyboard,
+    Microphone,
     Brightness,
     Wifi,
     WifiOff,
@@ -1300,7 +1326,7 @@ enum Icon {
     Sliders,
 }
 
-fn draw_icon(
+pub(super) fn draw_icon(
     context: &Context,
     icon: Icon,
     cx: f64,
@@ -1315,6 +1341,24 @@ fn draw_icon(
     context.set_line_width(1.8);
     theme::ink(context, color, 1.0);
     match icon {
+        Icon::Keyboard => {
+            theme::rounded(context, (cx - 10., cy - 6., 20., 12.), 2.);
+            for row in [-3., 0.] {
+                for offset in [-6., -2., 2., 6.] {
+                    context.move_to(cx + offset, cy + row);
+                    context.line_to(cx + offset + 0.3, cy + row);
+                }
+            }
+            context.move_to(cx - 4., cy + 3.);
+            context.line_to(cx + 4., cy + 3.);
+        }
+        Icon::Microphone => {
+            theme::rounded(context, (cx - 3., cy - 9., 6., 12.), 3.);
+            context.new_sub_path();
+            context.arc(cx, cy, 6., 0., PI);
+            context.move_to(cx, cy + 6.);
+            context.line_to(cx, cy + 9.);
+        }
         Icon::Volume | Icon::VolumeMuted => {
             context.move_to(cx - 8.0, cy - 3.0);
             context.line_to(cx - 4.5, cy - 3.0);
@@ -1439,22 +1483,24 @@ fn tile(
     let colors = view.theme.colors();
     card(context, view, rect, action, active)?;
     let (x, y, w, h) = rect;
-    let bubble = (x + 14.0 + 17.0, y + h / 2.0);
-    if active {
-        theme::ink(context, colors.accent, 1.0);
-    } else {
-        theme::ink(context, colors.text, 0.10);
-    }
-    theme::dot(context, bubble.0, bubble.1, 17.0)?;
     draw_icon(
         context,
         icon,
-        bubble.0,
-        bubble.1,
-        if active { colors.base } else { colors.text },
+        x + 22.,
+        y + h / 2.,
+        if active { colors.accent } else { colors.text },
     )?;
-    let left = x + 60.0;
-    let width = w - 60.0 - 12.0;
+    let opens = matches!(action, Action::Launch(_));
+    if opens {
+        theme::ink(context, colors.muted, 1.);
+        context.set_line_width(1.6);
+        context.move_to(x + w - 17., y + h / 2. - 4.);
+        context.rel_line_to(4., 4.);
+        context.rel_line_to(-4., 4.);
+        context.stroke()?;
+    }
+    let left = x + 42.;
+    let width = w - 42. - if opens { 26. } else { 9. };
     theme::font(context, 14.0, FontWeight::Bold);
     theme::ink(context, colors.text, 1.0);
     context.move_to(left, y + 30.0);
@@ -1477,7 +1523,7 @@ fn footer_button(
     theme::frost_surface(
         context,
         (x, y, w, h),
-        w / 2.0,
+        8.,
         if hovered {
             colors.selected
         } else {
@@ -1487,7 +1533,7 @@ fn footer_button(
         if view.solid || hovered { 0.96 } else { 0.80 },
     )?;
     if view.focused == Some(action) {
-        focus_ring(context, (x, y, w, h), w / 2.0, colors.accent)?;
+        focus_ring(context, (x, y, w, h), 8., colors.accent)?;
     }
     draw_icon(context, icon, x + w / 2.0, y + h / 2.0, colors.text)
 }
@@ -1704,18 +1750,18 @@ fn tile_content(view: &View, action: Action) -> (Icon, &'static str, &str, bool)
             },
             view.controls.battery_saver == Some(true),
         ),
-        _ => unreachable!("unknown Control Center tile"),
+        _ => unreachable!("unknown Quick settings tile"),
     }
 }
 
 fn paint_center(context: &Context, view: &View) -> Result<(), CairoError> {
     let colors = view.theme.colors();
-    panel_header(context, view.theme, "Control Center");
+    panel_header(context, view.theme, "Quick settings");
     if view.notifications {
         switch_button(
             context,
             view.theme,
-            "Alerts",
+            "Notifications",
             view.focused == Some(Action::Notifications),
             view.hovered == Some(Action::Notifications),
         )?;
@@ -1818,7 +1864,7 @@ fn paint_controls(context: &Context, view: &View) -> Result<(), CairoError> {
                 "System tray",
                 "Background apps",
             )?,
-            _ => panel_row(context, view, rect.1, action, "Back", "Control Center")?,
+            _ => panel_row(context, view, rect.1, action, "Back", "Quick settings")?,
         }
     }
     theme::font(context, 13.0, FontWeight::Normal);
@@ -2045,7 +2091,7 @@ fn paint_panel(context: &Context, view: &View) -> Result<(), CairoError> {
             FIRST_ROW + 8.0 * ROW_HEIGHT,
             Action::QuickBack,
             "Back",
-            "Control Center",
+            "Quick settings",
         );
     }
     paint_center(context, view)
@@ -2063,7 +2109,7 @@ pub fn switch_button(
     theme::frost_surface(
         context,
         rect,
-        rect.3 / 2.0,
+        8.,
         if hovered {
             colors.selected
         } else {
@@ -2073,7 +2119,7 @@ pub fn switch_button(
         0.92,
     )?;
     if focused {
-        focus_ring(context, rect, rect.3 / 2.0, colors.accent)?;
+        focus_ring(context, rect, 8., colors.accent)?;
     }
     theme::font(context, 13.0, FontWeight::Bold);
     theme::ink(context, colors.text, 1.0);
@@ -2333,7 +2379,7 @@ mod tests {
                     && other.0 < x + w
                     && y < other.1 + other.3
                     && other.1 < y + h;
-                assert!(!overlap, "Control Center targets overlap");
+                assert!(!overlap, "Quick settings targets overlap");
             }
         }
         let tiles: Vec<_> = placed
@@ -2418,9 +2464,31 @@ mod tests {
             let (_, (x, y, w, h)) = center_layout(&DesktopControls::default(), true)
                 .into_iter()
                 .find(|&(action, _)| action == target)
-                .expect("default Control Center target");
+                .expect("default Quick settings target");
             point(x + w / 2.0, y + h / 2.0)
         };
+        let (_, volume) = center_layout(&DesktopControls::default(), true)
+            .into_iter()
+            .find(|(action, _)| *action == Action::Slider(SliderKind::Volume))
+            .unwrap();
+        assert_eq!(
+            action_at(
+                hits,
+                point(SLIDER_X + 9., volume.1 + 22.),
+                Panel::Settings,
+                true
+            ),
+            Some(Action::System(crate::system_controls::Action::Mute))
+        );
+        assert_eq!(
+            action_at(
+                hits,
+                point(SLIDER_X + 9., volume.1 + 44.),
+                Panel::Settings,
+                true
+            ),
+            Some(Action::Slider(SliderKind::Volume))
+        );
         let network = center(Action::Launch(Tool::Network));
         let power = center(Action::Power);
         assert_eq!(

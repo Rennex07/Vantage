@@ -61,7 +61,7 @@ pub(super) fn page() -> gtk::Box {
     );
     let current = preferences::desktop_controls();
 
-    let tiles_list = widgets::group(&content, Some("Control Center tiles"));
+    let tiles_list = widgets::group(&content, Some("Quick settings tiles"));
     widgets::group_note(
         &tiles_list,
         "Turn off tiles you don't need and use the arrows to change their order.",
@@ -203,7 +203,9 @@ pub(super) fn page() -> gtk::Box {
     let (_, panel) = widgets::switch_row(
         &gestures,
         "Switch panels",
-        Some("Swipe with three fingers over Control Center to reach Alerts."),
+        Some(
+            "Use Super+A for Quick settings and Super+N for notifications. Swipe with three fingers to switch between them.",
+        ),
         current.panel_swipe,
         |active| save(|controls| controls.panel_swipe = active),
     );
@@ -257,7 +259,7 @@ pub(super) fn page() -> gtk::Box {
     let (_, compact_tray) = widgets::switch_row(
         &dock,
         "Compact system tray",
-        Some("Hide USB and Bluetooth icons. Their controls stay in Control Center."),
+        Some("Hide USB and Bluetooth icons. Their controls stay in Quick settings."),
         current.compact_tray,
         |active| save(|controls| controls.compact_tray = active),
     );

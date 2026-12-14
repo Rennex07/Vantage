@@ -6,6 +6,7 @@ pub mod launch;
 pub mod lockscreen;
 pub mod motion;
 pub mod notifications;
+pub mod overlay;
 pub mod theme;
 pub mod timeline;
 
